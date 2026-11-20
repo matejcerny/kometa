@@ -24,7 +24,9 @@ class SbtEndToEndTest extends Test[Any]:
       root = modules.filter(module => !module.isSbtBuild && module.id.uri.endsWith("/Compile"))
       events <- AtomicRef.init(Chunk.empty[CompileProgress])
       _ <- Console.printLineErr(s"KOMETA modules=$modules sources=$sources")
-      first <- Abort.run[JsonRpcError | Closed](client.compile(root.map(_.id), onProgress = event => events.updateAndGet(_.append(event)).unit))
+      first <- Abort.run[JsonRpcError | Closed](
+        client.compile(root.map(_.id), onProgress = event => events.updateAndGet(_.append(event)).unit)
+      )
       _ <- Console.printLineErr(s"KOMETA first=$first")
       afterFirst <- severities(client)
       progress <- events.get
@@ -45,7 +47,10 @@ class SbtEndToEndTest extends Test[Any]:
       _ <- connection.importBuild
       _ <- connection.client
     yield
-      assert(false, s"first=$first\nafterFirst=$afterFirst\nfailed=$failed\nafterFailed=$afterFailed\nfixed=$fixed\nafterFixed=$afterFixed\nprogress=$progress\nreload=$brokenReload\nmodules=$modules\nsources=$sources")
+      assert(
+        false,
+        s"first=$first\nafterFirst=$afterFirst\nfailed=$failed\nafterFailed=$afterFailed\nfixed=$fixed\nafterFixed=$afterFixed\nprogress=$progress\nreload=$brokenReload\nmodules=$modules\nsources=$sources"
+      )
       assert(root.size == 1, modules.toString)
       assert(modules.exists(_.isSbtBuild), modules.toString)
       assert(owner.map(_.id) == Present(root.head.id), s"$owner\n$sources")
@@ -76,7 +81,8 @@ class SbtEndToEndTest extends Test[Any]:
 
   private def logged(transport: JsonRpcTransport): JsonRpcTransport =
     new JsonRpcTransport:
-      def send(envelope: JsonRpcEnvelope)(using Frame) = Console.printLineErr(s"KOMETA >> $envelope").andThen(transport.send(envelope))
+      def send(envelope: JsonRpcEnvelope)(using Frame) =
+        Console.printLineErr(s"KOMETA >> $envelope").andThen(transport.send(envelope))
       def incoming(using Frame) = transport.incoming.tap(envelope =>
         envelope match
           case JsonRpcNotification(method, _, _) if method.startsWith("build/task") => ()
@@ -87,7 +93,12 @@ class SbtEndToEndTest extends Test[Any]:
   "C: sbt.json present, broken build, no server".slow.timeout(10.minutes) in {
     for
       workspace <- project(buildSbt)
-      _ <- Command("sbt", "bspConfig").cwd(workspace).stdin("").redirectErrorStream(true).textWithExitCode.map(out => Console.printLineErr(s"KOMETA C bspConfig=$out"))
+      _ <- Command("sbt", "bspConfig")
+        .cwd(workspace)
+        .stdin("")
+        .redirectErrorStream(true)
+        .textWithExitCode
+        .map(out => Console.printLineErr(s"KOMETA C bspConfig=$out"))
       _ <- write(workspace / "build.sbt", brokenBuildSbt)
       connection <- BspConnection.init(SbtConnector.connect(workspace).map(logged), workspace)
       failed <- Abort.run[ConnectionFailed](connection.client)

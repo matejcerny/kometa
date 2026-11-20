@@ -4,6 +4,8 @@ ThisBuild / scalaVersion := "3.9.0"
 ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:all", "-Wvalue-discard")
 ThisBuild / testFrameworks += new TestFramework("kyo.test.runner.SbtFramework")
 
+addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll")
+
 lazy val root = project
   .in(file("."))
   .aggregate(core, langScala3, buildBsp, server)
