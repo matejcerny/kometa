@@ -1,0 +1,109 @@
+package kometa.bsp
+
+import kyo.*
+
+/** The sbt side of a BSP connection, answering requests with canned JSON. */
+final class FakeBspServer(log: AtomicRef[Chunk[FakeBspServer.Received]]):
+  def received(using Frame): Chunk[FakeBspServer.Received] < Sync = log.get
+
+  /** Waits until `method` arrives: inbound notifications are handled on a separate fiber. */
+  def awaitReceived(method: String)(using Frame): Unit < Async =
+    log.get.map(entries =>
+      if entries.exists(_.method == method) then () else Async.sleep(1.millis).andThen(awaitReceived(method))
+    )
+
+object FakeBspServer:
+  final case class Received(method: String, params: Structure.Value)
+
+  private val requests =
+    Chunk(
+      "build/initialize",
+      "workspace/buildTargets",
+      "buildTarget/sources",
+      "buildTarget/compile",
+      "workspace/reload",
+      "build/shutdown"
+    )
+  private val notifications = Chunk("build/initialized", "build/exit")
+
+  private val defaultReplies = Map(
+    "build/initialize" -> """{"displayName":"sbt","version":"2.1.0","bspVersion":"2.1.0","capabilities":{}}""",
+    "buildTarget/compile" -> """{"statusCode":1}"""
+  )
+
+  /** `replies` maps a request method to its JSON result, overriding the defaults. `errors` maps a request method to the
+    * message of the error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far,
+    * the current one last, and returns the notifications (method, JSON params) to push before the compile reply.
+    * `holdReply` runs before each reply, given the request method.
+    */
+  def init(
+      transport: JsonRpcTransport,
+      replies: Map[String, String] = Map.empty,
+      errors: Map[String, String] = Map.empty,
+      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
+      holdReply: String => Unit < Async = _ => ()
+  )(using Frame): FakeBspServer < (Async & Scope) =
+    for
+      log <- AtomicRef.init(Chunk.empty[Received])
+      handlerPromise <- Promise.init[JsonRpcHandler, Any]
+      record = (method: String, params: Structure.Value) => log.updateAndGet(_.append(Received(method, params)))
+      allReplies = defaultReplies ++ replies
+      reply = (method: String) =>
+        errors.get(method) match
+          // sbt reports load failures as internal errors; a custom error keeps the message unprefixed.
+          case Some(message) => Abort.fail(JsonRpcCustomError(-32603, message))
+          case None          => json(allReplies.getOrElse(method, "null")): Structure.Value < Abort[JsonRpcError]
+      push = (entries: Chunk[Received]) =>
+        val originIds = entries.filter(_.method == "buildTarget/compile").map(entry => originId(entry.params))
+        handlerPromise.get.map(handler =>
+          Kyo.foreachDiscard(beforeCompileReply(originIds)) { case (notification, json) =>
+            Abort.run[Closed](handler.notify(notification, FakeBspServer.json(json))).unit
+          }
+        )
+      requestRoutes = requests.map(method =>
+        JsonRpcRoute.request[Structure.Value, Structure.Value](method)((params, _) =>
+          record(method, params)
+            .map(entries => if method == "buildTarget/compile" then push(entries) else (): Unit < Async)
+            .andThen(holdReply(method))
+            .andThen(reply(method))
+        )
+      )
+      notificationRoutes = notifications.map(method =>
+        JsonRpcRoute.notification[Structure.Value](method)((params, _) => record(method, params).unit)
+      )
+      handler <- JsonRpcHandler.init(transport, requestRoutes ++ notificationRoutes)
+      _ <- handlerPromise.complete(Result.succeed(handler))
+    yield FakeBspServer(log)
+
+  /** A client connected to a fake server, with the handshake done. */
+  def connect(
+      replies: Map[String, String] = Map.empty,
+      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty
+  )(using Frame): (BspClient, FakeBspServer) < (Async & Scope & Abort[JsonRpcError | Closed]) =
+    for
+      (clientSide, serverSide) <- WirePair.init
+      server <- init(serverSide, replies, beforeCompileReply = beforeCompileReply)
+      client <- BspClient.init(clientSide, workspace = Path("/work"))
+    yield (client, server)
+
+  /** A `build/publishDiagnostics` notification for `file` in the `core` module, one error per message. */
+  def publishDiagnostics(file: String, originId: String, reset: Boolean, messages: String*): (String, String) =
+    val diagnostics = messages
+      .map(message => s"""{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":5}},"severity":1,
+           |"source":"sbt","code":"7","message":"$message","relatedInformation":[],
+           |"dataKind":"scala","data":{"actions":[]}}""".stripMargin)
+      .mkString("[", ",", "]")
+    "build/publishDiagnostics" ->
+      s"""{"textDocument":{"uri":"file:/work/core/src/main/scala/$file"},
+         |"buildTarget":{"uri":"file:/work/#core/Compile"},"originId":"$originId","reset":$reset,
+         |"diagnostics":$diagnostics}""".stripMargin
+
+  def json(text: String)(using Frame): Structure.Value =
+    Json.decode[Structure.Value](text).getOrThrow
+
+  private def originId(params: Structure.Value): String =
+    params match
+      case Structure.Value.Record(fields) =>
+        fields.collectFirst { case ("originId", Structure.Value.Str(id)) => id }.getOrElse("")
+      case _ => ""
+end FakeBspServer

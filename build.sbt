@@ -1,7 +1,7 @@
 ThisBuild / organization := "io.github.matejcerny"
 ThisBuild / version := "0.1.0-SNAPSHOT"
 ThisBuild / scalaVersion := "3.9.0"
-ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:all")
+ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:all", "-Wvalue-discard")
 ThisBuild / testFrameworks += new TestFramework("kyo.test.runner.SbtFramework")
 
 lazy val root = project
@@ -29,7 +29,7 @@ lazy val buildBsp = project
   .dependsOn(core)
   .settings(
     name := "kometa-build-bsp",
-    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc)
+    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
   )
 
 lazy val server = project

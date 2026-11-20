@@ -1,0 +1,46 @@
+package kometa.bsp
+
+import kyo.*
+
+/** A connector that starts a new fake server on each connection attempt. */
+final class FakeSbt private (
+    attempts: AtomicInt,
+    started: AtomicRef[Chunk[FakeBspServer]],
+    closed: AtomicInt,
+    failedAttempts: Set[Int],
+    errors: Map[String, String],
+    holdReply: String => Unit < Async
+):
+  /** Attempts are numbered from 1; those in `failedAttempts` fail with `FakeSbt.loadError`. */
+  def connector(using Frame): JsonRpcTransport < (Async & Scope & Abort[ConnectionFailed]) =
+    attempts.incrementAndGet.map(attempt =>
+      if failedAttempts.contains(attempt) then Abort.fail(FakeSbt.loadError)
+      else
+        for
+          (clientSide, serverSide) <- WirePair.init
+          server <- FakeBspServer.init(serverSide, errors = errors, holdReply = holdReply)
+          _ <- started.updateAndGet(_.append(server))
+          _ <- Scope.ensure(closed.incrementAndGet)
+        yield clientSide
+    )
+
+  def servers(using Frame): Chunk[FakeBspServer] < Sync = started.get
+
+  /** Waits until `count` connections have closed: interrupted scopes close on another fiber. */
+  def awaitClosed(count: Int)(using Frame): Unit < Async =
+    closed.get.map(current => if current >= count then Kyo.unit else Async.sleep(1.millis).andThen(awaitClosed(count)))
+end FakeSbt
+
+object FakeSbt:
+  val loadError: ConnectionFailed = ConnectionFailed("build.sbt:3: error: not found: value foo")
+
+  def init(
+      failedAttempts: Set[Int] = Set.empty,
+      errors: Map[String, String] = Map.empty,
+      holdReply: String => Unit < Async = _ => ()
+  )(using Frame): FakeSbt < Sync =
+    for
+      attempts <- AtomicInt.init
+      started <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      closed <- AtomicInt.init
+    yield FakeSbt(attempts, started, closed, failedAttempts, errors, holdReply)
