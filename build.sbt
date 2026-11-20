@@ -1,0 +1,41 @@
+ThisBuild / organization := "io.github.matejcerny"
+ThisBuild / version := "0.1.0-SNAPSHOT"
+ThisBuild / scalaVersion := "3.9.0"
+ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:all")
+ThisBuild / testFrameworks += new TestFramework("kyo.test.runner.SbtFramework")
+
+lazy val root = project
+  .in(file("."))
+  .aggregate(core, langScala3, buildBsp, server)
+  .settings(name := "kometa", publish / skip := true)
+
+lazy val core = project
+  .in(file("core"))
+  .settings(
+    name := "kometa-core",
+    libraryDependencies ++= Seq(Dependencies.kyoCore, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
+  )
+
+lazy val langScala3 = project
+  .in(file("modules/lang/scala3"))
+  .dependsOn(core)
+  .settings(
+    name := "kometa-lang-scala3",
+    libraryDependencies ++= Seq(Dependencies.scalameta)
+  )
+
+lazy val buildBsp = project
+  .in(file("modules/build/bsp"))
+  .dependsOn(core)
+  .settings(
+    name := "kometa-build-bsp",
+    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc)
+  )
+
+lazy val server = project
+  .in(file("server"))
+  .dependsOn(core, langScala3, buildBsp)
+  .settings(
+    name := "kometa-server",
+    libraryDependencies ++= Seq(Dependencies.kyoMcp)
+  )
