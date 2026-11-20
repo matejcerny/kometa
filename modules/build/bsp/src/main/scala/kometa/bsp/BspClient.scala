@@ -42,9 +42,11 @@ final class BspClient private (
     compileCount.incrementAndGet.map(count =>
       val originId = s"kometa-$count"
       progress.listen(originId, targets, onProgress)(
-        handler
-          .call[CompileParams, CompileResult]("buildTarget/compile", CompileParams(targets, originId))
-          .map(result => BspClient.compileStatus(result.statusCode))
+        Abort.recover[JsonRpcInternalError](error => CompileStatus.Failed(BspClient.internalErrorMessage(error)))(
+          handler
+            .call[CompileParams, CompileResult]("buildTarget/compile", CompileParams(targets, originId))
+            .map(result => BspClient.compileStatus(result.statusCode))
+        )
       )
     )
 
@@ -60,6 +62,12 @@ end BspClient
 
 object BspClient:
   private val kometaVersion = "0.1.0-SNAPSHOT"
+
+  // kyo RC7 prefixes a received -32603 message once per decode; sbt sends task failures as -32603.
+  private val internalErrorPrefix = "^(Internal error during internal operation: )+".r
+
+  private[bsp] def internalErrorMessage(error: JsonRpcInternalError): String =
+    internalErrorPrefix.replaceFirstIn(error.message, "")
 
   def init(transport: JsonRpcTransport, workspace: Path)(using
       Frame

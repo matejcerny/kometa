@@ -5,6 +5,9 @@ import kyo.*
 enum CompileStatus derives CanEqual:
   case Ok, Error, Cancelled
 
+  /** sbt failed the request; sbt 1.x reports compile errors this way. */
+  case Failed(message: String)
+
 /** A `build/taskStart`, `build/taskProgress` or `build/taskFinish` of a compile. */
 enum CompileProgress derives CanEqual:
   case Started(taskId: String, message: Maybe[String])

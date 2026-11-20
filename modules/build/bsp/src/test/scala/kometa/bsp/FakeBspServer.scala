@@ -34,13 +34,15 @@ object FakeBspServer:
   /** `replies` maps a request method to its JSON result, overriding the defaults. `errors` maps a request method to the
     * message of the error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far,
     * the current one last, and returns the notifications (method, JSON params) to push before the compile reply.
-    * `holdReply` runs before each reply, given the request method.
+    * `beforeReloadReply` are the notifications to push before each reload reply. `holdReply` runs before each reply,
+    * given the request method.
     */
   def init(
       transport: JsonRpcTransport,
       replies: Map[String, String] = Map.empty,
       errors: Map[String, String] = Map.empty,
       beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
+      beforeReloadReply: Chunk[(String, String)] = Chunk.empty,
       holdReply: String => Unit < Async = _ => ()
   )(using Frame): FakeBspServer < (Async & Scope) =
     for
@@ -53,17 +55,22 @@ object FakeBspServer:
           // sbt reports load failures as internal errors; a custom error keeps the message unprefixed.
           case Some(message) => Abort.fail(JsonRpcCustomError(-32603, message))
           case None          => json(allReplies.getOrElse(method, "null")): Structure.Value < Abort[JsonRpcError]
-      push = (entries: Chunk[Received]) =>
-        val originIds = entries.filter(_.method == "buildTarget/compile").map(entry => originId(entry.params))
+      push = (pushed: Chunk[(String, String)]) =>
         handlerPromise.get.map(handler =>
-          Kyo.foreachDiscard(beforeCompileReply(originIds)) { case (notification, json) =>
+          Kyo.foreachDiscard(pushed) { case (notification, json) =>
             Abort.run[Closed](handler.notify(notification, FakeBspServer.json(json))).unit
           }
         )
+      beforeReply = (method: String, entries: Chunk[Received]) =>
+        method match
+          case "buildTarget/compile" =>
+            push(beforeCompileReply(entries.filter(_.method == method).map(entry => originId(entry.params))))
+          case "workspace/reload" => push(beforeReloadReply)
+          case _                  => (): Unit < Async
       requestRoutes = requests.map(method =>
         JsonRpcRoute.request[Structure.Value, Structure.Value](method)((params, _) =>
           record(method, params)
-            .map(entries => if method == "buildTarget/compile" then push(entries) else (): Unit < Async)
+            .map(entries => beforeReply(method, entries))
             .andThen(holdReply(method))
             .andThen(reply(method))
         )
@@ -78,11 +85,12 @@ object FakeBspServer:
   /** A client connected to a fake server, with the handshake done. */
   def connect(
       replies: Map[String, String] = Map.empty,
+      errors: Map[String, String] = Map.empty,
       beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty
   )(using Frame): (BspClient, FakeBspServer) < (Async & Scope & Abort[JsonRpcError | Closed]) =
     for
       (clientSide, serverSide) <- WirePair.init
-      server <- init(serverSide, replies, beforeCompileReply = beforeCompileReply)
+      server <- init(serverSide, replies, errors, beforeCompileReply)
       client <- BspClient.init(clientSide, workspace = Path("/work"))
     yield (client, server)
 

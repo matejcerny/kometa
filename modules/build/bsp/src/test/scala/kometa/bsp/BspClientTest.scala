@@ -67,6 +67,14 @@ class BspClientTest extends Test[Any]:
     yield assert(result.failure.map(_.id) == Present(BuildTargetId("file:/work/#core/Compile")))
   }
 
+  "a compile request that sbt fails reports Failed with sbt's message" in {
+    val message = "(Compile / compileIncremental) Compilation failed"
+    for
+      (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> message))
+      status <- client.compile(Chunk(BuildTargetId("file:/work/#core/Compile")))
+    yield assert(status == CompileStatus.Failed(message), status.toString)
+  }
+
   "reload asks sbt to reload the build" in {
     for
       (client, server) <- FakeBspServer.connect()

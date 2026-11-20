@@ -1,11 +1,11 @@
 package kometa.bsp
 
+import kometa.bsp.FakeBspServer.publishDiagnostics
 import kyo.*
 import kyo.test.*
 
 class BspConnectionTest extends Test[Any]:
   private val workspace = Path("/work")
-  private val reloadFails = Map("workspace/reload" -> FakeSbt.loadError.message)
 
   "calls wait while connecting" in {
     for
@@ -33,14 +33,18 @@ class BspConnectionTest extends Test[Any]:
     yield succeed
   }
 
-  "a failed connection fails calls at once, until import-build reconnects" in {
+  "a failed connection fails calls at once, until import-build reconnects and reloads" in {
     for
       sbt <- FakeSbt.init(failedAttempts = Set(1))
       connection <- BspConnection.init(sbt.connector, workspace)
       failed <- Abort.run(connection.client)
       _ <- connection.importBuild
       _ <- connection.client
-    yield assert(failed.failure == Present(FakeSbt.loadError), failed.toString)
+      servers <- sbt.servers
+      received <- servers.head.received
+    yield
+      assert(failed.failure == Present(FakeSbt.loadError), failed.toString)
+      assert(received.count(_.method == "workspace/reload") == 1, received.toString)
   }
 
   "import-build reloads a ready build" in {
@@ -53,12 +57,12 @@ class BspConnectionTest extends Test[Any]:
       received <- servers.head.received
     yield
       assert(servers.size == 1)
-      assert(received.map(_.method).contains("workspace/reload"))
+      assert(received.count(_.method == "workspace/reload") == 1, received.toString)
   }
 
   "a failed reload fails calls with sbt's error, until import-build reconnects and closes the old connection" in {
     for
-      sbt <- FakeSbt.init(errors = reloadFails)
+      sbt <- FakeSbt.init(failedReloads = Set(1))
       connection <- BspConnection.init(sbt.connector, workspace)
       _ <- connection.client
       reload <- Abort.run(connection.importBuild)
@@ -70,6 +74,45 @@ class BspConnectionTest extends Test[Any]:
       assert(reload.failure == Present(FakeSbt.loadError), reload.toString)
       assert(call.failure == reload.failure, call.toString)
       assert(servers.size == 2)
+  }
+
+  "a reconnect to a still-broken build fails, because sbt keeps serving the last build it loaded" in {
+    for
+      sbt <- FakeSbt.init(failedReloads = Set(1, 2))
+      connection <- BspConnection.init(sbt.connector, workspace)
+      _ <- connection.client
+      _ <- Abort.run(connection.importBuild)
+      stillBroken <- Abort.run(connection.importBuild)
+      _ <- connection.importBuild
+      _ <- connection.client
+      servers <- sbt.servers
+    yield
+      assert(stillBroken.failure == Present(FakeSbt.loadError), stillBroken.toString)
+      assert(servers.size == 3)
+  }
+
+  "a failed reload reports the errors sbt published during it, not earlier ones" in {
+    val connector =
+      WirePair.init.map((clientSide, serverSide) =>
+        FakeBspServer
+          .init(
+            serverSide,
+            errors = Map("workspace/reload" -> "Type error in expression"),
+            beforeCompileReply = originIds => Chunk(publishDiagnostics("A.scala", originIds.last, reset = true, "a1")),
+            beforeReloadReply = Chunk(publishDiagnostics("build.sbt", originId = "", reset = true, "not found: foo"))
+          )
+          .andThen(clientSide)
+      )
+    for
+      connection <- BspConnection.init(connector, workspace)
+      client <- connection.client
+      _ <- client.compile(Chunk(BuildTargetId("file:/work/#core/Compile")))
+      reload <- Abort.run(connection.importBuild)
+    yield assert(
+      reload.failure.map(_.message) ==
+        Present("Type error in expression\n/work/core/src/main/scala/build.sbt:2:3: not found: foo"),
+      reload.toString
+    )
   }
 
   "cancelling import-build still finishes the reload" in {

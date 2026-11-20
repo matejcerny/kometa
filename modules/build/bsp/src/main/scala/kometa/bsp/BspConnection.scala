@@ -19,7 +19,7 @@ final class BspConnection private (
   def client(using Frame): BspClient < (Async & Abort[ConnectionFailed]) =
     state.get.map(_.uninterruptible.map(_.get))
 
-  /** Reloads a ready build, or reconnects after a failure. A call during a connect or import joins it. */
+  /** Reloads a ready build, or reconnects and reloads after a failure. A call during a connect or import joins it. */
   def importBuild(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
     for
       current <- state.get
@@ -41,23 +41,29 @@ final class BspConnection private (
       using Frame
   ): Unit < Async =
     outcome match
-      case Result.Success(client) =>
-        Abort.run[JsonRpcError | Closed](client.reload).map(result => settle(next, result.map(_ => client)))
-      case _ => reconnect(next)
+      case Result.Success(client) => Abort.run[ConnectionFailed](BspConnection.reload(client)).map(settle(next, _))
+      case _                      => reconnect(next, reload = true)
 
-  private def reconnect(next: Promise[BspClient, Abort[ConnectionFailed]])(using Frame): Unit < Async =
+  private def reconnect(next: Promise[BspClient, Abort[ConnectionFailed]], reload: Boolean)(using
+      Frame
+  ): Unit < Async =
     for
       previous <- connection.get
       _ <- previous.interrupt
-      opened <- Fiber.initUnscoped(Scope.run(open(next)))
+      opened <- Fiber.initUnscoped(Scope.run(open(next, reload)))
       _ <- connection.set(opened)
     yield ()
 
   /** Keeps the connection open until its fiber is interrupted. */
-  private def open(next: Promise[BspClient, Abort[ConnectionFailed]])(using Frame): Unit < (Async & Scope) =
+  private def open(next: Promise[BspClient, Abort[ConnectionFailed]], reload: Boolean)(using
+      Frame
+  ): Unit < (Async & Scope) =
     Abort
       .run[JsonRpcError | Closed | ConnectionFailed](
-        connector.map(transport => BspClient.init(transport, workspace))
+        connector
+          .map(transport => BspClient.init(transport, workspace))
+          // sbt keeps serving the last build that loaded, even after a failed reload.
+          .map(client => if reload then BspConnection.reload(client) else client)
       )
       .map {
         case Result.Success(client) => settle(next, Result.succeed(client)).andThen(Async.never[Unit])
@@ -85,16 +91,40 @@ object BspConnection:
       connection <- AtomicRef.init(Fiber.unit)
       bsp = BspConnection(connector, workspace, state, connection)
       _ <- Scope.ensure(bsp.close)
-      _ <- bsp.reconnect(first)
+      _ <- bsp.reconnect(first, reload = false)
     yield bsp
 
-  // kyo RC7 prefixes a received -32603 message once per decode; sbt sends load failures as -32603.
-  private val internalErrorPrefix = "^(Internal error during internal operation: )+".r
+  private def reload(client: BspClient)(using Frame): BspClient < (Async & Abort[ConnectionFailed]) =
+    for
+      before <- client.diagnostics
+      reloaded <- Abort.run[JsonRpcError | Closed](client.reload)
+      after <- client.diagnostics
+      _ <- Abort.get(reloaded.mapError(error => reloadFailed(error, before, after)))
+    yield client
+
+  /** sbt's reply says only e.g. `Type error in expression`; the errors arrive as diagnostics. */
+  private def reloadFailed(
+      error: Result.Error[Any],
+      before: Chunk[FileDiagnostics],
+      after: Chunk[FileDiagnostics]
+  ): ConnectionFailed =
+    val published = after
+      .filterNot(before.contains)
+      .flatMap(file =>
+        val location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
+        file.diagnostics
+          .filter(_.severity == Severity.Error)
+          .map(diagnostic =>
+            s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
+          )
+      )
+    ConnectionFailed((failed(error).message +: published).mkString("\n"))
+  end reloadFailed
 
   private def failed(error: Result.Error[Any]): ConnectionFailed =
     error.failureOrPanic match
       case failed: ConnectionFailed    => failed
-      case error: JsonRpcInternalError => ConnectionFailed(internalErrorPrefix.replaceFirstIn(error.message, ""))
+      case error: JsonRpcInternalError => ConnectionFailed(BspClient.internalErrorMessage(error))
       case error: JsonRpcError         => ConnectionFailed(error.message)
       case error: Throwable            => ConnectionFailed(error.getMessage)
       case error                       => ConnectionFailed(error.toString)

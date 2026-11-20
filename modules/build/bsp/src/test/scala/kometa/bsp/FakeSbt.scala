@@ -8,16 +8,19 @@ final class FakeSbt private (
     started: AtomicRef[Chunk[FakeBspServer]],
     closed: AtomicInt,
     failedAttempts: Set[Int],
-    errors: Map[String, String],
+    failedReloads: Set[Int],
     holdReply: String => Unit < Async
 ):
-  /** Attempts are numbered from 1; those in `failedAttempts` fail with `FakeSbt.loadError`. */
+  /** Attempts are numbered from 1; those in `failedAttempts` fail with `FakeSbt.loadError`. Servers of attempts in
+    * `failedReloads` answer `workspace/reload` with its message.
+    */
   def connector(using Frame): JsonRpcTransport < (Async & Scope & Abort[ConnectionFailed]) =
     attempts.incrementAndGet.map(attempt =>
       if failedAttempts.contains(attempt) then Abort.fail(FakeSbt.loadError)
       else
         for
           (clientSide, serverSide) <- WirePair.init
+          errors = if failedReloads.contains(attempt) then FakeSbt.reloadFails else Map.empty[String, String]
           server <- FakeBspServer.init(serverSide, errors = errors, holdReply = holdReply)
           _ <- started.updateAndGet(_.append(server))
           _ <- Scope.ensure(closed.incrementAndGet)
@@ -33,14 +36,15 @@ end FakeSbt
 
 object FakeSbt:
   val loadError: ConnectionFailed = ConnectionFailed("build.sbt:3: error: not found: value foo")
+  private val reloadFails = Map("workspace/reload" -> loadError.message)
 
   def init(
       failedAttempts: Set[Int] = Set.empty,
-      errors: Map[String, String] = Map.empty,
+      failedReloads: Set[Int] = Set.empty,
       holdReply: String => Unit < Async = _ => ()
   )(using Frame): FakeSbt < Sync =
     for
       attempts <- AtomicInt.init
       started <- AtomicRef.init(Chunk.empty[FakeBspServer])
       closed <- AtomicInt.init
-    yield FakeSbt(attempts, started, closed, failedAttempts, errors, holdReply)
+    yield FakeSbt(attempts, started, closed, failedAttempts, failedReloads, holdReply)
