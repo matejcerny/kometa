@@ -50,7 +50,7 @@ object SbtConnector:
         else Abort.fail(ConnectionFailed(s"`${argv.mkString(" ")}` failed with exit code ${exitCode.toInt}:\n$output"))
     yield ()
 
-  private def checkVersion(workspace: Path)(using Frame): Unit < (Sync & Abort[ConnectionFailed]) =
+  private[bsp] def checkVersion(workspace: Path)(using Frame): Unit < (Sync & Abort[ConnectionFailed]) =
     val properties = workspace / "project" / "build.properties"
     readFile(properties.exists).map(exists =>
       if !exists then Kyo.unit

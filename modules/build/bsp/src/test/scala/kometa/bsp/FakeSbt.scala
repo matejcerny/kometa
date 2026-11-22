@@ -20,7 +20,7 @@ final class FakeSbt private (
       else
         for
           (clientSide, serverSide) <- WirePair.init
-          errors = if failedReloads.contains(attempt) then FakeSbt.reloadFails else Map.empty[String, String]
+          errors = if failedReloads.contains(attempt) then FakeSbt.reloadFails else Map.empty[String, JsonRpcError]
           server <- FakeBspServer.init(serverSide, errors = errors, holdReply = holdReply)
           _ <- started.updateAndGet(_.append(server))
           _ <- Scope.ensure(closed.incrementAndGet)
@@ -36,7 +36,8 @@ end FakeSbt
 
 object FakeSbt:
   val loadError: ConnectionFailed = ConnectionFailed("build.sbt:3: error: not found: value foo")
-  private val reloadFails = Map("workspace/reload" -> loadError.message)
+  private def reloadFails(using Frame): Map[String, JsonRpcError] =
+    Map("workspace/reload" -> FakeBspServer.sbtError(loadError.message))
 
   def init(
       failedAttempts: Set[Int] = Set.empty,

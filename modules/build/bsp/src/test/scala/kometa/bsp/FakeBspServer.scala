@@ -32,7 +32,7 @@ object FakeBspServer:
   )
 
   /** `replies` maps a request method to its JSON result, overriding the defaults. `errors` maps a request method to the
-    * message of the error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far,
+    * error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far,
     * the current one last, and returns the notifications (method, JSON params) to push before the compile reply.
     * `beforeReloadReply` are the notifications to push before each reload reply. `holdReply` runs before each reply,
     * given the request method.
@@ -40,7 +40,7 @@ object FakeBspServer:
   def init(
       transport: JsonRpcTransport,
       replies: Map[String, String] = Map.empty,
-      errors: Map[String, String] = Map.empty,
+      errors: Map[String, JsonRpcError] = Map.empty,
       beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
       beforeReloadReply: Chunk[(String, String)] = Chunk.empty,
       holdReply: String => Unit < Async = _ => ()
@@ -52,9 +52,8 @@ object FakeBspServer:
       allReplies = defaultReplies ++ replies
       reply = (method: String) =>
         errors.get(method) match
-          // sbt reports load failures as internal errors; a custom error keeps the message unprefixed.
-          case Some(message) => Abort.fail(JsonRpcCustomError(-32603, message))
-          case None          => json(allReplies.getOrElse(method, "null")): Structure.Value < Abort[JsonRpcError]
+          case Some(error) => Abort.fail(error)
+          case None        => json(allReplies.getOrElse(method, "null")): Structure.Value < Abort[JsonRpcError]
       push = (pushed: Chunk[(String, String)]) =>
         handlerPromise.get.map(handler =>
           Kyo.foreachDiscard(pushed) { case (notification, json) =>
@@ -85,7 +84,7 @@ object FakeBspServer:
   /** A client connected to a fake server, with the handshake done. */
   def connect(
       replies: Map[String, String] = Map.empty,
-      errors: Map[String, String] = Map.empty,
+      errors: Map[String, JsonRpcError] = Map.empty,
       beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty
   )(using Frame): (BspClient, FakeBspServer) < (Async & Scope & Abort[JsonRpcError | Closed]) =
     for
@@ -105,6 +104,9 @@ object FakeBspServer:
       s"""{"textDocument":{"uri":"file:/work/core/src/main/scala/$file"},
          |"buildTarget":{"uri":"file:/work/#core/Compile"},"originId":"$originId","reset":$reset,
          |"diagnostics":$diagnostics}""".stripMargin
+
+  /** sbt reports failures as internal errors; a custom error keeps the message unprefixed. */
+  def sbtError(message: String)(using Frame): JsonRpcError = JsonRpcCustomError(-32603, message)
 
   def json(text: String)(using Frame): Structure.Value =
     Json.decode[Structure.Value](text).getOrThrow

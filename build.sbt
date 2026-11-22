@@ -13,9 +13,11 @@ lazy val root = project
 
 lazy val core = project
   .in(file("core"))
+  .enablePlugins(JavaAgent)
   .settings(
     name := "kometa-core",
-    libraryDependencies ++= Seq(Dependencies.kyoCore, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
+    libraryDependencies ++= Seq(Dependencies.kyoCore, Dependencies.kyoTestApi, Dependencies.kyoTestRunner),
+    javaAgents += Dependencies.slothAgent
   )
 
 lazy val langScala3 = project
@@ -29,9 +31,11 @@ lazy val langScala3 = project
 lazy val buildBsp = project
   .in(file("modules/build/bsp"))
   .dependsOn(core)
+  .enablePlugins(JavaAgent)
   .settings(
     name := "kometa-build-bsp",
-    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
+    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc, Dependencies.kyoTestApi, Dependencies.kyoTestRunner),
+    javaAgents += Dependencies.slothAgent
   )
 
 lazy val server = project

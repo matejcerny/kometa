@@ -44,14 +44,6 @@ class CompileProgressTest extends Test[Any]:
   }
 
   "a compile's reply hands its target's next tasks to the following compile" in {
-    def compileRequest(requestId: Long, originId: String) =
-      JsonRpcRequest(
-        JsonRpcId(requestId),
-        "buildTarget/compile",
-        Present(FakeBspServer.json(s"""{"targets":[{"uri":"file:/work/#core/Compile"}],"originId":"$originId"}""")),
-        extras = Absent
-      )
-    val (method, params) = task("taskStart", "8", s""""message":"Compiling core",${data("compile-task", "core")}""")
     for
       listeners <- ProgressListeners.init
       first <- AtomicRef.init(Chunk.empty[CompileProgress])
@@ -66,7 +58,9 @@ class CompileProgressTest extends Test[Any]:
               listeners.deliver(JsonRpcResponse.success(JsonRpcId(1), FakeBspServer.json("""{"statusCode":1}""")))
             )
             .andThen(
-              listeners.deliver(JsonRpcNotification(method, Present(FakeBspServer.json(params)), extras = Absent))
+              listeners.deliver(
+                notification(task("taskStart", "8", s""""message":"Compiling core",${data("compile-task", "core")}"""))
+              )
             )
         )
       )
@@ -78,4 +72,46 @@ class CompileProgressTest extends Test[Any]:
     )
     end for
   }
+
+  "a listener gets no events after its compile returns" in {
+    for
+      listeners <- ProgressListeners.init
+      events <- AtomicRef.init(Chunk.empty[CompileProgress])
+      _ <- listeners.listen("kometa-1", core, event => events.updateAndGet(_.append(event)).unit)(
+        listeners
+          .sent(compileRequest(1, "kometa-1"))
+          .andThen(listeners.deliver(notification(task("taskStart", "7", data("compile-task", "core")))))
+      )
+      _ <- listeners.deliver(notification(task("taskProgress", "7", """"progress":1,"total":2""")))
+      _ <- listeners.deliver(notification(task("taskFinish", "7", """"status":1""")))
+      _ <- listeners.deliver(notification(task("taskStart", "8", data("compile-task", "core"))))
+      reported <- events.get
+    yield assert(reported == Chunk(Started("7", message = Absent)), reported.toString)
+  }
+
+  "a listener is removed when its compile aborts" in {
+    for
+      listeners <- ProgressListeners.init
+      events <- AtomicRef.init(Chunk.empty[CompileProgress])
+      _ <- Abort.run[String](
+        listeners.listen("kometa-1", core, event => events.updateAndGet(_.append(event)).unit)(
+          listeners.sent(compileRequest(1, "kometa-1")).andThen(Abort.fail("sbt died"))
+        )
+      )
+      _ <- listeners.deliver(notification(task("taskStart", "7", data("compile-task", "core"))))
+      reported <- events.get
+    yield assert(reported.isEmpty, reported.toString)
+  }
+
+  private def compileRequest(requestId: Long, originId: String)(using Frame): JsonRpcRequest =
+    JsonRpcRequest(
+      JsonRpcId(requestId),
+      "buildTarget/compile",
+      Present(FakeBspServer.json(s"""{"targets":[{"uri":"file:/work/#core/Compile"}],"originId":"$originId"}""")),
+      extras = Absent
+    )
+
+  private def notification(methodAndParams: (String, String))(using Frame): JsonRpcNotification =
+    val (method, params) = methodAndParams
+    JsonRpcNotification(method, Present(FakeBspServer.json(params)), extras = Absent)
 end CompileProgressTest

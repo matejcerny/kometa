@@ -4,6 +4,9 @@ import kyo.*
 import kyo.test.*
 
 class BspClientTest extends Test[Any]:
+  private val core = Chunk(BuildTargetId("file:/work/#core/Compile"))
+  private val internalErrorPrefix = "Internal error during internal operation: "
+
   "handshake sends initialize with the workspace URI, then initialized" in {
     for
       (clientSide, serverSide) <- WirePair.init
@@ -70,9 +73,58 @@ class BspClientTest extends Test[Any]:
   "a compile request that sbt fails reports Failed with sbt's message" in {
     val message = "(Compile / compileIncremental) Compilation failed"
     for
-      (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> message))
-      status <- client.compile(Chunk(BuildTargetId("file:/work/#core/Compile")))
+      (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> FakeBspServer.sbtError(message)))
+      status <- client.compile(core)
     yield assert(status == CompileStatus.Failed(message), status.toString)
+  }
+
+  "internalErrorMessage strips the prefix however often it repeats, only at the start" in {
+    def stripped(operation: JsonRpcInternalError.Operation, message: String): String =
+      BspClient.internalErrorMessage(JsonRpcInternalError(operation, RuntimeException(message)))
+    val other = JsonRpcInternalError.Operation.Other
+    val decodeResult = JsonRpcInternalError.Operation.DecodeResult
+    assert(stripped(decodeResult, "boom") == "Internal error during result decode: boom")
+    assert(stripped(other, "boom") == "boom")
+    assert(stripped(other, internalErrorPrefix + "boom") == "boom")
+    assert(stripped(other, s"boom: ${internalErrorPrefix}bang") == s"boom: ${internalErrorPrefix}bang")
+  }
+
+  "a compile failed with a real internal error reports Failed without the prefix" in {
+    val message = "(Compile / compileIncremental) Compilation failed"
+    val error = JsonRpcInternalError(JsonRpcInternalError.Operation.Other, RuntimeException(message))
+    for
+      (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> error))
+      status <- client.compile(core)
+    yield assert(status == CompileStatus.Failed(message), status.toString)
+  }
+
+  "compile statusCode 3 is Cancelled; 0 and unknown codes are Error" in {
+    def statusOf(code: Int): CompileStatus < (Async & Scope & Abort[JsonRpcError | Closed]) =
+      FakeBspServer
+        .connect(replies = Map("buildTarget/compile" -> s"""{"statusCode":$code}"""))
+        .map((client, _) => client.compile(core))
+    for
+      cancelled <- statusOf(3)
+      zero <- statusOf(0)
+      unknown <- statusOf(99)
+    yield
+      assert(cancelled == CompileStatus.Cancelled, cancelled.toString)
+      assert(zero == CompileStatus.Error, zero.toString)
+      assert(unknown == CompileStatus.Error, unknown.toString)
+  }
+
+  "a compile failed with a non-internal error aborts" in {
+    val error = JsonRpcMethodNotFoundError("buildTarget/compile", available = Chunk.empty)
+    for
+      (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> error))
+      result <- Abort.run[JsonRpcError | Closed](client.compile(core))
+    yield assert(
+      result.failure.exists {
+        case error: JsonRpcError => error.code == -32601
+        case _: Closed           => false
+      },
+      result.toString
+    )
   }
 
   "reload asks sbt to reload the build" in {

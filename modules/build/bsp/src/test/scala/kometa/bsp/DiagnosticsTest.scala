@@ -77,6 +77,30 @@ class DiagnosticsTest extends Test[Any]:
     yield assert(messagesByFile(stored) == Map.empty)
   }
 
+  "severity 2, 3 and 4 are Warning, Information and Hint; a missing or unknown one is Error" in {
+    def diagnostic(severity: Maybe[Int]): String =
+      val severityField = severity.fold("")(code => s""""severity":$code,""")
+      s"""{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},$severityField"message":"m"}"""
+    val diagnostics =
+      Chunk(Present(2), Present(3), Present(4), Absent, Present(5)).map(diagnostic).mkString("[", ",", "]")
+    val params =
+      s"""{"textDocument":{"uri":"file:/work/A.scala"},"buildTarget":{"uri":"file:/work/#core/Compile"},
+         |"reset":true,"diagnostics":$diagnostics}""".stripMargin
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(
+        JsonRpcNotification("build/publishDiagnostics", Present(FakeBspServer.json(params)), extras = Absent)
+      )
+      stored <- store.snapshot
+    yield
+      val severities = stored.flatMap(_.diagnostics.map(_.severity))
+      assert(
+        severities == Chunk(Severity.Warning, Severity.Information, Severity.Hint, Severity.Error, Severity.Error),
+        severities.toString
+      )
+    end for
+  }
+
   private def messagesByFile(stored: Chunk[FileDiagnostics]): Map[String, Chunk[String]] =
     stored.map(file => file.fileUri.split('/').last -> file.diagnostics.map(_.message)).toMap
 end DiagnosticsTest

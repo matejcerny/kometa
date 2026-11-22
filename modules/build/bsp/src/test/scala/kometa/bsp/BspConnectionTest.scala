@@ -97,7 +97,7 @@ class BspConnectionTest extends Test[Any]:
         FakeBspServer
           .init(
             serverSide,
-            errors = Map("workspace/reload" -> "Type error in expression"),
+            errors = Map("workspace/reload" -> FakeBspServer.sbtError("Type error in expression")),
             beforeCompileReply = originIds => Chunk(publishDiagnostics("A.scala", originIds.last, reset = true, "a1")),
             beforeReloadReply = Chunk(publishDiagnostics("build.sbt", originId = "", reset = true, "not found: foo"))
           )
@@ -148,6 +148,37 @@ class BspConnectionTest extends Test[Any]:
       _ <- second.get
       received <- servers.head.received
     yield assert(received.count(_.method == "workspace/reload") == 1, received.toString)
+  }
+
+  "a connector that panics fails calls with the exception's message" in {
+    for
+      connection <- BspConnection.init(Abort.panic(RuntimeException("sbt crashed")), workspace)
+      failed <- Abort.run(connection.client)
+    yield assert(failed.failure == Present(ConnectionFailed("sbt crashed")), failed.toString)
+  }
+
+  "an initialize error fails calls with sbt's message, without the internal-error prefix" in {
+    val connector =
+      WirePair.init.map((clientSide, serverSide) =>
+        FakeBspServer
+          .init(serverSide, errors = Map("build/initialize" -> FakeBspServer.sbtError(FakeSbt.loadError.message)))
+          .andThen(clientSide)
+      )
+    for
+      connection <- BspConnection.init(connector, workspace)
+      failed <- Abort.run(connection.client)
+    yield assert(failed.failure == Present(FakeSbt.loadError), failed.toString)
+  }
+
+  "two concurrent import-builds after a failed reload reconnect once" in {
+    for
+      sbt <- FakeSbt.init(failedReloads = Set(1))
+      connection <- BspConnection.init(sbt.connector, workspace)
+      _ <- connection.client
+      _ <- Abort.run(connection.importBuild)
+      _ <- Async.zip(connection.importBuild, connection.importBuild)
+      servers <- sbt.servers
+    yield assert(servers.size == 2, servers.size.toString)
   }
 
   "closing the scope closes the connection" in {
