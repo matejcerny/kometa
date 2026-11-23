@@ -118,7 +118,7 @@ class BspConnectionTest extends Test[Any]:
   "cancelling import-build still finishes the reload" in {
     for
       release <- Latch.init(1)
-      sbt <- FakeSbt.init(holdReply = holdReload(release))
+      sbt <- FakeSbt.init(holdReply = holdReply("workspace/reload", release))
       connection <- BspConnection.init(sbt.connector, workspace)
       _ <- connection.client
       importing <- Fiber.initUnscoped(connection.importBuild)
@@ -134,7 +134,7 @@ class BspConnectionTest extends Test[Any]:
   "an import-build during another joins its reload" in {
     for
       release <- Latch.init(1)
-      sbt <- FakeSbt.init(holdReply = holdReload(release))
+      sbt <- FakeSbt.init(holdReply = holdReply("workspace/reload", release))
       connection <- BspConnection.init(sbt.connector, workspace)
       _ <- connection.client
       first <- Fiber.initUnscoped(connection.importBuild)
@@ -190,6 +190,145 @@ class BspConnectionTest extends Test[Any]:
     yield assert(servers.size == 1)
   }
 
-  private def holdReload(release: Latch)(method: String)(using Frame): Unit < Async =
-    if method == "workspace/reload" then release.await else ()
+  "an import-build during the first connect joins it, without a reload" in {
+    for
+      sbt <- FakeSbt.init()
+      release <- Latch.init(1)
+      connection <- BspConnection.init(release.await.andThen(sbt.connector), workspace)
+      importing <- Fiber.initUnscoped(connection.importBuild)
+      // Lets `importing` find the connect running.
+      _ <- Async.sleep(50.millis)
+      _ <- release.release
+      _ <- importing.get
+      servers <- sbt.servers
+      received <- servers.head.received
+    yield
+      assert(servers.size == 1, servers.size.toString)
+      assert(!received.exists(_.method == "workspace/reload"), received.toString)
+  }
+
+  "concurrent calls while connecting all get the same client" in {
+    for
+      sbt <- FakeSbt.init()
+      release <- Latch.init(1)
+      connection <- BspConnection.init(release.await.andThen(sbt.connector), workspace)
+      waiting <- Kyo.foreach(Chunk.from(1 to 10))(_ => Fiber.initUnscoped(connection.client))
+      _ <- release.release
+      clients <- Kyo.foreach(waiting)(_.get)
+      servers <- sbt.servers
+    yield
+      assert(clients.forall(_ eq clients.head))
+      assert(servers.size == 1, servers.size.toString)
+  }
+
+  "a reload that loses sbt fails, and the next import-build reconnects" in {
+    for
+      attempts <- AtomicInt.init
+      connector = attempts.incrementAndGet.map(attempt =>
+        WirePair.init.map((clientSide, serverSide) =>
+          FakeBspServer
+            .init(
+              serverSide,
+              holdReply = method => if attempt == 1 && method == "workspace/reload" then serverSide.close else ()
+            )
+            .andThen(clientSide)
+        )
+      )
+      connection <- BspConnection.init(connector, workspace)
+      _ <- connection.client
+      lost <- Abort.run(connection.importBuild)
+      _ <- connection.importBuild
+      _ <- connection.client
+      attempted <- attempts.get
+    yield
+      assert(lost.failure.isDefined, lost.toString)
+      assert(attempted == 2, attempted.toString)
+  }
+
+  "a failed reload's message skips warnings" in {
+    for result <- reloadFailure(published("file:/work/build.sbt", 2 -> "unused", 1 -> "not found: foo"))
+    yield assert(
+      result.failure.map(_.message) == Present("Type error in expression\n/work/build.sbt:1:1: not found: foo"),
+      result.toString
+    )
+  }
+
+  "a failed reload's message shows a non-file URI as it is" in {
+    for result <- reloadFailure(published("untitled:build.sbt", 1 -> "not found: foo"))
+    yield assert(
+      result.failure.map(_.message) == Present("Type error in expression\nuntitled:build.sbt:1:1: not found: foo"),
+      result.toString
+    )
+  }
+
+  "a failed reload's message lists errors from several files" in {
+    for result <- reloadFailure(
+        published("file:/work/build.sbt", 1 -> "not found: foo"),
+        published("file:/work/project/Deps.scala", 1 -> "not found: bar")
+      )
+    yield assert(
+      result.failure.map(_.message.split('\n').toSet) == Present(
+        Set(
+          "Type error in expression",
+          "/work/build.sbt:1:1: not found: foo",
+          "/work/project/Deps.scala:1:1: not found: bar"
+        )
+      ),
+      result.toString
+    )
+  }
+
+  "closing the scope while connecting releases the connector's scope" in {
+    for
+      release <- Latch.init(1)
+      sbt <- FakeSbt.init(holdReply = holdReply("build/initialize", release))
+      _ <- Scope.run(
+        BspConnection
+          .init(sbt.connector, workspace)
+          .andThen(firstServer(sbt))
+          .map(_.awaitReceived("build/initialize"))
+      )
+      _ <- sbt.awaitClosed(1)
+    yield succeed
+  }
+
+  /** Imports a ready build whose server fails the reload after publishing `diagnostics`. */
+  private def reloadFailure(diagnostics: (String, String)*)(using
+      Frame
+  ): Result[ConnectionFailed, Unit] < (Async & Scope & Abort[ConnectionFailed]) =
+    val connector = WirePair.init.map((clientSide, serverSide) =>
+      FakeBspServer
+        .init(
+          serverSide,
+          errors = Map("workspace/reload" -> FakeBspServer.sbtError("Type error in expression")),
+          beforeReloadReply = Chunk.from(diagnostics)
+        )
+        .andThen(clientSide)
+    )
+    for
+      connection <- BspConnection.init(connector, workspace)
+      _ <- connection.client
+      result <- Abort.run(connection.importBuild)
+    yield result
+  end reloadFailure
+
+  /** A `build/publishDiagnostics` resetting `uri`, one diagnostic per (severity, message) at its start. */
+  private def published(uri: String, diagnostics: (Int, String)*): (String, String) =
+    val items = diagnostics
+      .map((severity, message) => s"""{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+           |"severity":$severity,"message":"$message"}""".stripMargin)
+      .mkString("[", ",", "]")
+    "build/publishDiagnostics" ->
+      s"""{"textDocument":{"uri":"$uri"},"buildTarget":{"uri":"file:/work/#core/Compile"},
+         |"reset":true,"diagnostics":$items}""".stripMargin
+
+  private def firstServer(sbt: FakeSbt)(using Frame): FakeBspServer < Async =
+    sbt.servers.map(servers =>
+      servers.headOption match
+        case Some(server) => server
+        case None         => Async.sleep(1.millis).andThen(firstServer(sbt))
+    )
+
+  private def holdReply(held: String, release: Latch)(method: String)(using Frame): Unit < Async =
+    if method == held then release.await else ()
 end BspConnectionTest

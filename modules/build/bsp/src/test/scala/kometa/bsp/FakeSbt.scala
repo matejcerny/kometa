@@ -49,3 +49,4 @@ object FakeSbt:
       started <- AtomicRef.init(Chunk.empty[FakeBspServer])
       closed <- AtomicInt.init
     yield FakeSbt(attempts, started, closed, failedAttempts, failedReloads, holdReply)
+end FakeSbt

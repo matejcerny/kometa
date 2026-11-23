@@ -32,10 +32,10 @@ object FakeBspServer:
   )
 
   /** `replies` maps a request method to its JSON result, overriding the defaults. `errors` maps a request method to the
-    * error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far,
-    * the current one last, and returns the notifications (method, JSON params) to push before the compile reply.
-    * `beforeReloadReply` are the notifications to push before each reload reply. `holdReply` runs before each reply,
-    * given the request method.
+    * error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far, the current one
+    * last, and returns the notifications (method, JSON params) to push before the compile reply. `beforeReloadReply`
+    * are the notifications to push before each reload reply. `holdReply` runs before each reply, given the request
+    * method.
     */
   def init(
       transport: JsonRpcTransport,

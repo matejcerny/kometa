@@ -98,8 +98,76 @@ class DiagnosticsTest extends Test[Any]:
         severities == Chunk(Severity.Warning, Severity.Information, Severity.Hint, Severity.Error, Severity.Error),
         severities.toString
       )
-    end for
   }
+
+  "the same file in two build targets is stored separately" in {
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(published("core", "A.scala", Present("kometa-1"), reset = true, "core"))
+      _ <- store.record(published("coreJS", "A.scala", Present("kometa-2"), reset = true, "js"))
+      stored <- store.snapshot
+    yield assert(
+      messagesByTarget(stored) == Map("core" -> Chunk("core"), "coreJS" -> Chunk("js")),
+      stored.toString
+    )
+  }
+
+  "a publish without reset or originId appends after a reset that had one" in {
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(published("core", "A.scala", Present("kometa-1"), reset = true, "a1"))
+      _ <- store.record(published("core", "A.scala", originId = Absent, reset = false, "a2"))
+      stored <- store.snapshot
+    yield assert(messagesByFile(stored) == Map("A.scala" -> Chunk("a1", "a2")), stored.toString)
+  }
+
+  "a publish without reset creates a file never seen" in {
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(published("core", "A.scala", Present("kometa-1"), reset = false, "a1"))
+      stored <- store.snapshot
+    yield assert(messagesByFile(stored) == Map("A.scala" -> Chunk("a1")), stored.toString)
+  }
+
+  "malformed publishDiagnostics params are ignored" in {
+    val malformed = JsonRpcNotification(
+      "build/publishDiagnostics",
+      Present(
+        FakeBspServer.json(
+          """{"textDocument":{"uri":"file:/work/A.scala"},"buildTarget":{"uri":"file:/work/#core/Compile"},
+          |"reset":true,"diagnostics":[{"message":"no range"}]}""".stripMargin
+        )
+      ),
+      extras = Absent
+    )
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(published("core", "A.scala", Present("kometa-1"), reset = true, "a1"))
+      _ <- store.record(malformed)
+      stored <- store.snapshot
+    yield assert(messagesByFile(stored) == Map("A.scala" -> Chunk("a1")), stored.toString)
+  }
+
+  private def published(target: String, file: String, originId: Maybe[String], reset: Boolean, messages: String*)(using
+      Frame
+  ): JsonRpcEnvelope =
+    val diagnostics = messages
+      .map(message =>
+        s"""{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"$message"}"""
+      )
+      .mkString("[", ",", "]")
+    val originIdField = originId.fold("")(id => s""""originId":"$id",""")
+    val params =
+      s"""{"textDocument":{"uri":"file:/work/$file"},"buildTarget":{"uri":"file:/work/#$target/Compile"},
+         |$originIdField"reset":$reset,"diagnostics":$diagnostics}""".stripMargin
+    JsonRpcNotification("build/publishDiagnostics", Present(FakeBspServer.json(params)), extras = Absent)
+
+  private def messagesByTarget(stored: Chunk[FileDiagnostics]): Map[String, Chunk[String]] =
+    stored
+      .map(file =>
+        file.target.uri.stripPrefix("file:/work/#").stripSuffix("/Compile") -> file.diagnostics.map(_.message)
+      )
+      .toMap
 
   private def messagesByFile(stored: Chunk[FileDiagnostics]): Map[String, Chunk[String]] =
     stored.map(file => file.fileUri.split('/').last -> file.diagnostics.map(_.message)).toMap

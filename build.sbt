@@ -1,10 +1,20 @@
 ThisBuild / organization := "io.github.matejcerny"
 ThisBuild / version := "0.1.0-SNAPSHOT"
 ThisBuild / scalaVersion := "3.9.0"
-ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:all", "-Wvalue-discard")
+ThisBuild / scalacOptions ++= Seq(
+  "-deprecation",
+  "-feature",
+  "-Wunused:all",
+  "-Wvalue-discard",
+  "-Wconf:msg=@nowarn annotation does not suppress any warnings:s"
+)
 ThisBuild / testFrameworks += new TestFramework("kyo.test.runner.SbtFramework")
+// Silences the JDK warning about sun.misc.Unsafe in pre-3.8 Scala lazy vals.
+ThisBuild / Test / fork := true
+ThisBuild / Test / javaOptions += "--sun-misc-unsafe-memory-access=allow"
 
 addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll")
+addCommandAlias("testAll", "test; buildBspIt/test")
 
 lazy val root = project
   .in(file("."))
@@ -13,11 +23,9 @@ lazy val root = project
 
 lazy val core = project
   .in(file("core"))
-  .enablePlugins(JavaAgent)
   .settings(
     name := "kometa-core",
-    libraryDependencies ++= Seq(Dependencies.kyoCore, Dependencies.kyoTestApi, Dependencies.kyoTestRunner),
-    javaAgents += Dependencies.slothAgent
+    libraryDependencies ++= Seq(Dependencies.kyoCore, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
   )
 
 lazy val langScala3 = project
@@ -31,11 +39,18 @@ lazy val langScala3 = project
 lazy val buildBsp = project
   .in(file("modules/build/bsp"))
   .dependsOn(core)
-  .enablePlugins(JavaAgent)
   .settings(
     name := "kometa-build-bsp",
-    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc, Dependencies.kyoTestApi, Dependencies.kyoTestRunner),
-    javaAgents += Dependencies.slothAgent
+    libraryDependencies ++= Seq(Dependencies.kyoJsonRpc, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
+  )
+
+lazy val buildBspIt = project
+  .in(file("modules/build/bsp-it"))
+  .dependsOn(buildBsp)
+  .settings(
+    name := "kometa-build-bsp-it",
+    publish / skip := true,
+    libraryDependencies ++= Seq(Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
   )
 
 lazy val server = project

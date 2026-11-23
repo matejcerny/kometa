@@ -78,7 +78,7 @@ object SbtConnector:
       Abort.fail(ConnectionFailed(s"Could not run `${argv.mkString(" ")}`: ${error.getMessage}"))
     )(program)
 
-  private def wire(process: Process)(using Frame): JsonRpcWireTransport =
+  private[bsp] def wire(process: Process)(using Frame): JsonRpcWireTransport =
     new JsonRpcWireTransport:
       def send(bytes: Chunk[Byte])(using Frame): Unit < (Async & Abort[Closed]) =
         Abort.recover[IOException](error => Abort.fail(Closed("sbt", summon[Frame], error.getMessage)))(

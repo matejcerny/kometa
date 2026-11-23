@@ -1,5 +1,6 @@
 package kometa.bsp
 
+import kometa.bsp.Protocol.{CompileParams, InitializeBuildParams, SourcesParams}
 import kyo.*
 import kyo.test.*
 
@@ -17,6 +18,33 @@ class BspClientTest extends Test[Any]:
     yield
       assert(received.map(_.method) == Chunk("build/initialize", "build/initialized"))
       assert(field(received.head.params, "rootUri") == Present(Structure.Value.Str("file:///work/my%20space")))
+  }
+
+  "handshake sends the client's name and version, BSP 2.1.0, and the scala and java languages" in {
+    for
+      (_, server) <- FakeBspServer.connect()
+      received <- server.received
+    yield Structure.decode[InitializeBuildParams](received.head.params) match
+      case Result.Success(params) =>
+        assert(params.displayName == "kometa")
+        assert(params.version.nonEmpty)
+        assert(params.bspVersion == "2.1.0")
+        assert(params.capabilities.languageIds == List("scala", "java"))
+      case other => fail(other.toString)
+  }
+
+  "init aborts when initialize answers with an error" in {
+    for
+      (clientSide, serverSide) <- WirePair.init
+      _ <- FakeBspServer.init(serverSide, errors = Map("build/initialize" -> FakeBspServer.sbtError("boom")))
+      result <- Abort.run[JsonRpcError | Closed](BspClient.init(clientSide, workspace = Path("/work")))
+    yield assert(
+      result.failure.exists {
+        case error: JsonRpcError => error.message.endsWith("boom")
+        case _: Closed           => false
+      },
+      result.toString
+    )
   }
 
   "modules decode platform, Scala version and the sbt build module" in {
@@ -68,6 +96,79 @@ class BspClientTest extends Test[Any]:
       (client, _) <- FakeBspServer.connect(replies = Map("workspace/buildTargets" -> targets))
       result <- Abort.run[UnsupportedBuildTarget](client.modules)
     yield assert(result.failure.map(_.id) == Present(BuildTargetId("file:/work/#core/Compile")))
+  }
+
+  "platform 3 is Native; an unknown platform is rejected" in {
+    for
+      native <- modulesOf("scala", """{"scalaVersion":"3.9.0","platform":3}""")
+      unknown <- modulesOf("scala", """{"scalaVersion":"3.9.0","platform":7}""")
+    yield
+      assert(native.toMaybe.map(_.map(_.platform)) == Present(Chunk(Platform.Native)), native.toString)
+      assert(unknown.failure.exists(_.reason.contains("unknown platform")), unknown.toString)
+  }
+
+  "scala data without scalaVersion is rejected" in {
+    for result <- modulesOf("scala", """{"platform":1}""")
+    yield assert(result.failure.map(_.id) == Present(core.head), result.toString)
+  }
+
+  "sbt data without a Scala build target is rejected" in {
+    for result <- modulesOf("sbt", """{"sbtVersion":"1.10.0"}""")
+    yield assert(result.failure.map(_.id) == Present(core.head), result.toString)
+  }
+
+  "an unknown dataKind with data is rejected" in {
+    for result <- modulesOf("jvm", """{"javaHome":"file:/jdk/"}""")
+    yield assert(result.failure.exists(_.reason.contains("no Scala data")), result.toString)
+  }
+
+  "sources drop non-file URIs and send the requested targets" in {
+    val targets = core.append(BuildTargetId("file:/work/#other/Compile"))
+    val sources =
+      """{"items":[{"target":{"uri":"file:/work/#core/Compile"},"sources":[
+        |  {"uri":"jar:file:///work/lib.jar!/","kind":2,"generated":false},
+        |  {"uri":"http://example.com/A.scala","kind":1,"generated":false},
+        |  {"uri":"file:/work/A.scala","kind":1,"generated":false}]}]}""".stripMargin
+    for
+      (client, server) <- FakeBspServer.connect(replies = Map("buildTarget/sources" -> sources))
+      items <- client.sources(targets)
+      received <- server.received
+    yield
+      val sent = received
+        .filter(_.method == "buildTarget/sources")
+        .map(entry => Structure.decode[SourcesParams](entry.params).toMaybe)
+      assert(sent == Chunk(Present(SourcesParams(targets))), sent.toString)
+      assert(
+        items == Chunk(
+          ModuleSources(core.head, Chunk(SourceEntry(Path("/work/A.scala"), isDirectory = false, generated = false)))
+        ),
+        items.toString
+      )
+    end for
+  }
+
+  "diagnostics are empty before any compile" in {
+    for
+      (client, _) <- FakeBspServer.connect()
+      stored <- client.diagnostics
+    yield assert(stored.isEmpty, stored.toString)
+  }
+
+  "each compile sends its targets and a fresh originId" in {
+    val other = Chunk(BuildTargetId("file:/work/#other/Compile"))
+    for
+      (client, server) <- FakeBspServer.connect()
+      _ <- client.compile(core)
+      _ <- client.compile(other)
+      received <- server.received
+    yield
+      val sent = received
+        .filter(_.method == "buildTarget/compile")
+        .map(entry => Structure.decode[CompileParams](entry.params).toMaybe)
+      assert(
+        sent == Chunk(Present(CompileParams(core, "kometa-1")), Present(CompileParams(other, "kometa-2"))),
+        sent.toString
+      )
   }
 
   "a compile request that sbt fails reports Failed with sbt's message" in {
@@ -143,6 +244,32 @@ class BspClientTest extends Test[Any]:
       received <- server.received
     yield assert(received.map(_.method).takeRight(2) == Chunk("build/shutdown", "build/exit"))
   }
+
+  "calls fail with Closed after the server side closes the transport" in {
+    for
+      (clientSide, serverSide) <- WirePair.init
+      _ <- FakeBspServer.init(serverSide)
+      client <- BspClient.init(clientSide, workspace = Path("/work"))
+      _ <- serverSide.close
+      result <- Abort.run[JsonRpcError | Closed](client.reload)
+    yield assert(
+      result.failure.exists {
+        case _: Closed       => true
+        case _: JsonRpcError => false
+      },
+      result.toString
+    )
+  }
+
+  private def modulesOf(dataKind: String, data: String)(using
+      Frame
+  ): Result[UnsupportedBuildTarget, Chunk[Module]] < (Async & Scope & Abort[JsonRpcError | Closed]) =
+    val targets =
+      s"""{"targets":[{"id":{"uri":"file:/work/#core/Compile"},"tags":[],"languageIds":["scala"],
+         |  "dependencies":[],"capabilities":{},"dataKind":"$dataKind","data":$data}]}""".stripMargin
+    FakeBspServer
+      .connect(replies = Map("workspace/buildTargets" -> targets))
+      .map((client, _) => Abort.run[UnsupportedBuildTarget](client.modules))
 
   private def field(value: Structure.Value, name: String): Maybe[Structure.Value] =
     value match
