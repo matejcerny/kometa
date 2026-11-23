@@ -14,7 +14,9 @@ final class FakeSbt private (
   /** Attempts are numbered from 1; those in `failedAttempts` fail with `FakeSbt.loadError`. Servers of attempts in
     * `failedReloads` answer `workspace/reload` with its message.
     */
-  def connector(using Frame): JsonRpcTransport < (Async & Scope & Abort[ConnectionFailed]) =
+  def connector(workspace: Path)(using
+      Frame
+  ): BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]) =
     attempts.incrementAndGet.map: attempt =>
       if failedAttempts.contains(attempt) then Abort.fail(FakeSbt.loadError)
       else
@@ -24,7 +26,8 @@ final class FakeSbt private (
           server <- FakeBspServer.init(serverSide, errors = errors, holdReply = holdReply)
           _ <- started.updateAndGet(_.append(server))
           _ <- Scope.ensure(closed.incrementAndGet)
-        yield clientSide
+          client <- BspClient.init(clientSide, workspace)
+        yield client
 
   def servers(using Frame): Chunk[FakeBspServer] < Sync = started.get
 

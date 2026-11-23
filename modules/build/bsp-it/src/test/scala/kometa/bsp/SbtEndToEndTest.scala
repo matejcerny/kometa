@@ -3,9 +3,20 @@ package kometa.bsp
 import kyo.*
 import kyo.test.*
 
+class Sbt1EndToEndTest
+    extends SbtEndToEndTest(
+      "1.12.9",
+      // sbt 1.x fails the request instead of answering `statusCode: 2`.
+      failedCompile = CompileStatus.Failed("(Compile / compileIncremental) Compilation failed"),
+      notFound = "not found: value notASetting"
+    )
+
+class Sbt2EndToEndTest
+    extends SbtEndToEndTest("2.1.0", failedCompile = CompileStatus.Error, notFound = "Not found: notASetting")
+
 /** Runs against a real sbt: slow, and needs `sbt` on the `PATH`. */
-class SbtEndToEndTest extends Test[Any]:
-  private val buildProperties = "sbt.version=1.12.9\n"
+abstract class SbtEndToEndTest(sbtVersion: String, failedCompile: CompileStatus, notFound: String) extends Test[Any]:
+  private val buildProperties = s"sbt.version=$sbtVersion\n"
   private val buildSbt = "scalaVersion := \"3.9.0\"\nscalacOptions += \"-Wunused:imports\"\n"
   private val brokenBuildSbt = buildSbt + "notASetting\n"
   private val warned = "import scala.collection.mutable\n\nobject Warned\n"
@@ -15,7 +26,7 @@ class SbtEndToEndTest extends Test[Any]:
   "connects, compiles and reloads".slow.timeout(10.minutes) in:
     for
       workspace <- project(buildSbt)
-      connection <- BspConnection.init(SbtConnector.connect(workspace), workspace)
+      connection <- BspConnection.init(SbtConnector.connect(workspace))
       client <- connection.client
       modules <- client.modules
       sources <- client.sources(modules.map(_.id))
@@ -44,13 +55,12 @@ class SbtEndToEndTest extends Test[Any]:
       assert(owner.map(_.id) == Present(root.head.id), s"$owner\n$sources")
       assert(afterFirst == Map("Warned.scala" -> Chunk(Severity.Warning)), afterFirst.toString)
       assert(progress.nonEmpty, progress.toString)
-      // sbt 1.x fails the request instead of answering `statusCode: 2`.
-      assert(failed == CompileStatus.Failed("(Compile / compileIncremental) Compilation failed"), failed.toString)
+      assert(failed == failedCompile, failed.toString)
       // sbt clears the warnings of files it did not recompile.
       assert(afterFailed == Map("Clean.scala" -> Chunk(Severity.Error)), afterFailed.toString)
       assert(fixed == CompileStatus.Ok, fixed.toString)
       assert(afterFixed == Map("Warned.scala" -> Chunk(Severity.Warning)), afterFixed.toString)
-      val loadError = s"${workspace / "build.sbt"}:3:1: not found: value notASetting"
+      val loadError = s"${workspace / "build.sbt"}:3:1: $notFound"
       assert(brokenReload.failure.exists(_.message.contains(loadError)), brokenReload.toString)
       // A reconnect reloads too: sbt still serves the last build that loaded.
       assert(brokenReconnect.failure.exists(_.message.contains(loadError)), brokenReconnect.toString)
@@ -59,7 +69,7 @@ class SbtEndToEndTest extends Test[Any]:
   "a build that fails to load fails the first connect, until import-build after the fix".slow.timeout(10.minutes) in:
     for
       workspace <- project(brokenBuildSbt)
-      connection <- BspConnection.init(SbtConnector.connect(workspace), workspace)
+      connection <- BspConnection.init(SbtConnector.connect(workspace))
       failed <- Abort.run[ConnectionFailed](connection.client)
       _ <- write(workspace / "build.sbt", buildSbt)
       _ <- connection.importBuild

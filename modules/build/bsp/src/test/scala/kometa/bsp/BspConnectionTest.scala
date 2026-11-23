@@ -11,7 +11,7 @@ class BspConnectionTest extends Test[Any]:
     for
       sbt <- FakeSbt.init()
       release <- Latch.init(1)
-      connection <- BspConnection.init(release.await.andThen(sbt.connector), workspace)
+      connection <- BspConnection.init(release.await.andThen(sbt.connector(workspace)))
       waiting <- Fiber.initUnscoped(connection.client)
       doneBeforeRelease <- waiting.done
       _ <- release.release
@@ -22,7 +22,7 @@ class BspConnectionTest extends Test[Any]:
     for
       sbt <- FakeSbt.init()
       release <- Latch.init(1)
-      connection <- BspConnection.init(release.await.andThen(sbt.connector), workspace)
+      connection <- BspConnection.init(release.await.andThen(sbt.connector(workspace)))
       waiting <- Fiber.initUnscoped(connection.client)
       // Lets `waiting` start waiting.
       _ <- Async.sleep(50.millis)
@@ -34,7 +34,7 @@ class BspConnectionTest extends Test[Any]:
   "a failed connection fails calls at once, until import-build reconnects and reloads" in:
     for
       sbt <- FakeSbt.init(failedAttempts = Set(1))
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       failed <- Abort.run(connection.client)
       _ <- connection.importBuild
       _ <- connection.client
@@ -47,7 +47,7 @@ class BspConnectionTest extends Test[Any]:
   "import-build reloads a ready build" in:
     for
       sbt <- FakeSbt.init()
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       _ <- connection.client
       _ <- connection.importBuild
       servers <- sbt.servers
@@ -59,7 +59,7 @@ class BspConnectionTest extends Test[Any]:
   "a failed reload fails calls with sbt's error, until import-build reconnects and closes the old connection" in:
     for
       sbt <- FakeSbt.init(failedReloads = Set(1))
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       _ <- connection.client
       reload <- Abort.run(connection.importBuild)
       call <- Abort.run(connection.client)
@@ -74,7 +74,7 @@ class BspConnectionTest extends Test[Any]:
   "a reconnect to a still-broken build fails, because sbt keeps serving the last build it loaded" in:
     for
       sbt <- FakeSbt.init(failedReloads = Set(1, 2))
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       _ <- connection.client
       _ <- Abort.run(connection.importBuild)
       stillBroken <- Abort.run(connection.importBuild)
@@ -95,9 +95,9 @@ class BspConnectionTest extends Test[Any]:
             beforeCompileReply = _ => Chunk(publishDiagnostics("A.scala", reset = true, "a1")),
             beforeReloadReply = Chunk(publishDiagnostics("build.sbt", reset = true, "not found: foo"))
           )
-          .andThen(clientSide)
+          .andThen(BspClient.init(clientSide, workspace))
     for
-      connection <- BspConnection.init(connector, workspace)
+      connection <- BspConnection.init(connector)
       client <- connection.client
       _ <- client.compile(Chunk(BuildTargetId("file:/work/#core/Compile")))
       reload <- Abort.run(connection.importBuild)
@@ -111,7 +111,7 @@ class BspConnectionTest extends Test[Any]:
     for
       release <- Latch.init(1)
       sbt <- FakeSbt.init(holdReply = holdReply("workspace/reload", release))
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       _ <- connection.client
       importing <- Fiber.initUnscoped(connection.importBuild)
       servers <- sbt.servers
@@ -126,7 +126,7 @@ class BspConnectionTest extends Test[Any]:
     for
       release <- Latch.init(1)
       sbt <- FakeSbt.init(holdReply = holdReply("workspace/reload", release))
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       _ <- connection.client
       first <- Fiber.initUnscoped(connection.importBuild)
       servers <- sbt.servers
@@ -142,7 +142,7 @@ class BspConnectionTest extends Test[Any]:
 
   "a connector that panics fails calls with the exception's message" in:
     for
-      connection <- BspConnection.init(Abort.panic(RuntimeException("sbt crashed")), workspace)
+      connection <- BspConnection.init(Abort.panic(RuntimeException("sbt crashed")))
       failed <- Abort.run(connection.client)
     yield assert(failed.failure == Present(ConnectionFailed("sbt crashed")), failed.toString)
 
@@ -151,16 +151,16 @@ class BspConnectionTest extends Test[Any]:
       WirePair.init.map: (clientSide, serverSide) =>
         FakeBspServer
           .init(serverSide, errors = Map("build/initialize" -> FakeBspServer.sbtError(FakeSbt.loadError.message)))
-          .andThen(clientSide)
+          .andThen(BspClient.init(clientSide, workspace))
     for
-      connection <- BspConnection.init(connector, workspace)
+      connection <- BspConnection.init(connector)
       failed <- Abort.run(connection.client)
     yield assert(failed.failure == Present(FakeSbt.loadError), failed.toString)
 
   "two concurrent import-builds after a failed reload reconnect once" in:
     for
       sbt <- FakeSbt.init(failedReloads = Set(1))
-      connection <- BspConnection.init(sbt.connector, workspace)
+      connection <- BspConnection.init(sbt.connector(workspace))
       _ <- connection.client
       _ <- Abort.run(connection.importBuild)
       _ <- Async.zip(connection.importBuild, connection.importBuild)
@@ -170,7 +170,7 @@ class BspConnectionTest extends Test[Any]:
   "closing the scope closes the connection" in:
     for
       sbt <- FakeSbt.init()
-      _ <- Scope.run(BspConnection.init(sbt.connector, workspace).map(_.client))
+      _ <- Scope.run(BspConnection.init(sbt.connector(workspace)).map(_.client))
       _ <- sbt.awaitClosed(1)
       servers <- sbt.servers
     yield assert(servers.size == 1)
@@ -179,7 +179,7 @@ class BspConnectionTest extends Test[Any]:
     for
       sbt <- FakeSbt.init()
       release <- Latch.init(1)
-      connection <- BspConnection.init(release.await.andThen(sbt.connector), workspace)
+      connection <- BspConnection.init(release.await.andThen(sbt.connector(workspace)))
       importing <- Fiber.initUnscoped(connection.importBuild)
       // Lets `importing` find the connect running.
       _ <- Async.sleep(50.millis)
@@ -195,7 +195,7 @@ class BspConnectionTest extends Test[Any]:
     for
       sbt <- FakeSbt.init()
       release <- Latch.init(1)
-      connection <- BspConnection.init(release.await.andThen(sbt.connector), workspace)
+      connection <- BspConnection.init(release.await.andThen(sbt.connector(workspace)))
       waiting <- Kyo.foreach(Chunk.from(1 to 10))(_ => Fiber.initUnscoped(connection.client))
       _ <- release.release
       clients <- Kyo.foreach(waiting)(_.get)
@@ -214,8 +214,8 @@ class BspConnectionTest extends Test[Any]:
               serverSide,
               holdReply = method => if attempt == 1 && method == "workspace/reload" then serverSide.close else ()
             )
-            .andThen(clientSide)
-      connection <- BspConnection.init(connector, workspace)
+            .andThen(BspClient.init(clientSide, workspace))
+      connection <- BspConnection.init(connector)
       _ <- connection.client
       lost <- Abort.run(connection.importBuild)
       _ <- connection.importBuild
@@ -261,7 +261,7 @@ class BspConnectionTest extends Test[Any]:
       sbt <- FakeSbt.init(holdReply = holdReply("build/initialize", release))
       _ <- Scope.run(
         BspConnection
-          .init(sbt.connector, workspace)
+          .init(sbt.connector(workspace))
           .andThen(firstServer(sbt))
           .map(_.awaitReceived("build/initialize"))
       )
@@ -279,9 +279,9 @@ class BspConnectionTest extends Test[Any]:
           errors = Map("workspace/reload" -> FakeBspServer.sbtError("Type error in expression")),
           beforeReloadReply = Chunk.from(diagnostics)
         )
-        .andThen(clientSide)
+        .andThen(BspClient.init(clientSide, workspace))
     for
-      connection <- BspConnection.init(connector, workspace)
+      connection <- BspConnection.init(connector)
       _ <- connection.client
       result <- Abort.run(connection.importBuild)
     yield result

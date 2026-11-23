@@ -1,6 +1,7 @@
 package kometa.bsp
 
 import java.io.IOException
+import java.nio.charset.StandardCharsets.UTF_8
 import kyo.*
 
 /** Starts or joins the workspace's sbt server, then connects over the command in `.bsp/sbt.json`. */
@@ -9,17 +10,50 @@ object SbtConnector:
 
   private final case class ConnectionDetails(argv: Chunk[String]) derives Schema
 
+  // Bounds what a long session keeps of sbt's output.
+  private val outputLimit = 64 * 1024
+  private val exitWait = 5.seconds
+
   /** Generates `.bsp/sbt.json` first when it is missing. */
-  def connect(workspace: Path)(using Frame): JsonRpcTransport < (Async & Scope & Abort[ConnectionFailed]) =
+  def connect(workspace: Path)(using
+      Frame
+  ): BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]) =
     for
       _ <- checkVersion(workspace)
       _ <- bootServer(workspace)
       argv <- bspCommand(workspace)
       process <- launchFailed(argv)(Command(argv*).cwd(workspace).pipeStdin.spawn)
+      output <- AtomicRef.init(Chunk.empty[Byte])
       // sbt blocks once a full stderr pipe stops being read.
-      _ <- Fiber.init(Scope.run(process.stderr.discard))
-      transport <- JsonRpcTransport.fromWire(wire(process), JsonRpcFramer.contentLength)
-    yield transport
+      stderr <- Fiber.init(Scope.run(process.stderr.foreachChunk(record(output, _))))
+      transport <- JsonRpcTransport.fromWire(wire(process, record(output, _)), JsonRpcFramer.contentLength)
+      client <- Abort.recover[Closed](closed => quit(argv, process, stderr, output, closed))(
+        BspClient.init(transport, workspace)
+      )
+    yield client
+
+  /** kyo replaces why the connection closed with its own `Closed`, so sbt's exit code and output say why. */
+  private def quit(
+      argv: Chunk[String],
+      process: Process,
+      stderr: Fiber[Unit, Any],
+      output: AtomicRef[Chunk[Byte]],
+      closed: Closed
+  )(using Frame): Nothing < (Async & Abort[Closed | ConnectionFailed]) =
+    for
+      exitCode <- process.waitFor(exitWait)
+      // Reads stderr to its end first.
+      _ <- Async.timeout(exitWait)(stderr.getResult).handle(Abort.run[Timeout])
+      bytes <- output.get
+    yield Abort.fail[ConnectionFailed | Closed](exitCode match
+      case Present(code) if !code.isSuccess => exitFailed(argv, code, String(bytes.toArray, UTF_8))
+      case _                                => closed)
+
+  private def record(output: AtomicRef[Chunk[Byte]], bytes: Chunk[Byte])(using Frame): Unit < Sync =
+    output.updateAndGet(kept => kept.concat(bytes.take(outputLimit - kept.size))).unit
+
+  private def exitFailed(argv: Chunk[String], exitCode: Process.ExitCode, output: String): ConnectionFailed =
+    ConnectionFailed(s"`${argv.mkString(" ")}` failed with exit code ${exitCode.toInt}:\n$output")
 
   private def bspCommand(workspace: Path)(using Frame): Chunk[String] < (Async & Abort[ConnectionFailed]) =
     val file = workspace / ".bsp" / "sbt.json"
@@ -47,7 +81,7 @@ object SbtConnector:
       )
       _ <-
         if exitCode.isSuccess then Kyo.unit
-        else Abort.fail(ConnectionFailed(s"`${argv.mkString(" ")}` failed with exit code ${exitCode.toInt}:\n$output"))
+        else Abort.fail(exitFailed(argv, exitCode, output))
     yield ()
 
   private[bsp] def checkVersion(workspace: Path)(using Frame): Unit < (Sync & Abort[ConnectionFailed]) =
@@ -76,7 +110,8 @@ object SbtConnector:
       Abort.fail(ConnectionFailed(s"Could not run `${argv.mkString(" ")}`: ${error.getMessage}"))
     )(program)
 
-  private[bsp] def wire(process: Process)(using Frame): JsonRpcWireTransport =
+  /** `record` sees every stdout chunk before the framer does. */
+  private[bsp] def wire(process: Process, record: Chunk[Byte] => Unit < Sync)(using Frame): JsonRpcWireTransport =
     new JsonRpcWireTransport:
       def send(bytes: Chunk[Byte])(using Frame): Unit < (Async & Abort[Closed]) =
         Abort.recover[IOException](error => Abort.fail(Closed("sbt", summon[Frame], error.getMessage)))(
@@ -88,7 +123,7 @@ object SbtConnector:
         )
 
       def incoming(using Frame): Stream[Chunk[Byte], Async & Abort[Closed]] =
-        process.stdout.mapChunk(chunk => Chunk(chunk)).handle(Scope.run)
+        process.stdout.mapChunk(chunk => record(chunk).andThen(Chunk(chunk))).handle(Scope.run)
 
       def close(using Frame): Unit < Async =
         Abort.run[IOException](Abort.catching[IOException](Sync.Unsafe.defer(process.unsafe.stdinJava.close()))).unit

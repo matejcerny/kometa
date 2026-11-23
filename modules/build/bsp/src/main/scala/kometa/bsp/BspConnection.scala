@@ -7,8 +7,7 @@ final case class ConnectionFailed(message: String) derives CanEqual
 
 /** The BSP connection's state: calls wait while it connects and fail at once after it failed. */
 final class BspConnection private (
-    connector: JsonRpcTransport < (Async & Scope & Abort[ConnectionFailed]),
-    workspace: Path,
+    connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]),
     // Pending while connecting or reloading, then the client or the error.
     state: AtomicRef[Promise[BspClient, Abort[ConnectionFailed]]],
     // Owns the open connection's scope; interrupting it closes the connection.
@@ -61,7 +60,6 @@ final class BspConnection private (
     Abort
       .run[JsonRpcError | Closed | ConnectionFailed](
         connector
-          .map(transport => BspClient.init(transport, workspace))
           // sbt keeps serving the last build that loaded, even after a failed reload.
           .map(client => if reload then BspConnection.reload(client) else client)
       )
@@ -80,15 +78,15 @@ end BspConnection
 
 object BspConnection:
 
-  /** Starts connecting in the background. `connector` runs again on each reconnect. */
-  def init(connector: JsonRpcTransport < (Async & Scope & Abort[ConnectionFailed]), workspace: Path)(using
+  /** Starts connecting in the background. `connector` opens a client and runs again on each reconnect. */
+  def init(connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]))(using
       Frame
   ): BspConnection < (Async & Scope) =
     for
       first <- Promise.init[BspClient, Abort[ConnectionFailed]]
       state <- AtomicRef.init(first)
       connection <- AtomicRef.init(Fiber.unit)
-      bsp = BspConnection(connector, workspace, state, connection)
+      bsp = BspConnection(connector, state, connection)
       _ <- Scope.ensure(bsp.close)
       _ <- bsp.reconnect(first, reload = false)
     yield bsp

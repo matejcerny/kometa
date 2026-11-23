@@ -38,7 +38,7 @@ class SbtConnectorTest extends Test[Any]:
     val frame = Chunk.from(("Content-Length: 100000\r\n\r\n" + "x" * 100000).getBytes(UTF_8))
     for
       process <- Command("cat").pipeStdin.spawn
-      wire = SbtConnector.wire(process)
+      wire = SbtConnector.wire(process, record = _ => ())
       reading <- Fiber.initUnscoped(wire.incoming.run)
       _ <- wire.send(frame)
       _ <- wire.close
@@ -49,7 +49,7 @@ class SbtConnectorTest extends Test[Any]:
     for
       process <- Command("true").pipeStdin.spawn
       _ <- process.waitFor
-      result <- Abort.run[Closed](SbtConnector.wire(process).send(Chunk.from("{}".getBytes(UTF_8))))
+      result <- Abort.run[Closed](SbtConnector.wire(process, record = _ => ()).send(Chunk.from("{}".getBytes(UTF_8))))
     yield assert(result.failure.isDefined, result.toString)
 
   private def checkVersion(version: String)(using
