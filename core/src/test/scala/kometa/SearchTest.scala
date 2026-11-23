@@ -1,0 +1,49 @@
+package kometa
+
+import kyo.*
+import kyo.test.*
+
+class SearchTest extends Test[Any]:
+  private val flatMap = definition("cats.effect.IO.flatMap", Kind.Method)
+  private val flatMapOrElse = definition("cats.effect.IO.flatMapOrElse", Kind.Method)
+  private val flatten = definition("cats.effect.IO.flatten", Kind.Method)
+  private val stackFlatMap = definition("cats.effect.Stack.stackFlatMap", Kind.Method)
+  private val flatMapClass = definition("cats.FlatMap", Kind.Trait)
+  private val givenOrdering = definition("kometa.given_Ordering_Version", Kind.Given)
+
+  private val all = Chunk(stackFlatMap, flatMapOrElse, flatten, flatMap, flatMapClass, givenOrdering)
+
+  "exact matches come before prefix matches, then contains matches" in:
+    val found = Search(all, query = "flatMap", kinds = Set.empty)
+    assert(found == Chunk(flatMap, flatMapClass, flatMapOrElse, stackFlatMap), found.toString)
+
+  "matching ignores case" in:
+    val found = Search(all, query = "FLATTEN", kinds = Set.empty)
+    assert(found == Chunk(flatten), found.toString)
+
+  "the full name matches exactly and as a prefix" in:
+    val exact = Search(all, query = "cats.effect.IO.flatten", kinds = Set.empty)
+    val prefix = Search(all, query = "cats.effect.IO.", kinds = Set.empty)
+    assert(exact == Chunk(flatten), exact.toString)
+    assert(prefix == Chunk(flatMapOrElse, flatten, flatMap), prefix.toString)
+
+  "an anonymous given is found by its type arguments" in:
+    val found = Search(all, query = "version", kinds = Set.empty)
+    assert(found == Chunk(givenOrdering), found.toString)
+
+  "kinds filter the matches" in:
+    val found = Search(all, query = "flatMap", kinds = Set(Kind.Trait, Kind.Given))
+    assert(found == Chunk(flatMapClass), found.toString)
+
+  "limit keeps the best matches" in:
+    val found = Search(all, query = "flatMap", kinds = Set.empty, limit = 2)
+    assert(found == Chunk(flatMap, flatMapClass), found.toString)
+
+  "the default limit is 50" in:
+    val many = Chunk.from((1 to 60).map(number => definition(s"kometa.Value$number", Kind.Val)))
+    val found = Search(many, query = "value", kinds = Set.empty)
+    assert(found == many.take(50), found.size.toString)
+
+  private def definition(name: String, kind: Kind): Definition =
+    Definition(name, kind, Path("src/A.scala"), line = 1, signature = name)
+end SearchTest
