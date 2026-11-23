@@ -1,5 +1,6 @@
 package kometa
 
+import kometa.TestRepository.*
 import kyo.*
 import kyo.test.*
 
@@ -40,22 +41,4 @@ class GitFilesTest extends Test[Any]:
       folder <- Path.run(Path.tempDir("kometa-no-git"))
       result <- Abort.run[GitFailed](GitFiles.list(folder))
     yield assert(result.failure.exists(_.message.contains("not a git repository")), result.toString)
-
-  private def gitRepository(using
-      Frame
-  ): Path < (Async & Scope & Abort[FileSystemException | CommandException | Process.ExitCode]) =
-    for
-      repository <- Path.run(Path.tempDir("kometa-git"))
-      _ <- git(repository, "init", "-q")
-    yield repository
-
-  private def git(repository: Path, arguments: String*)(using
-      Frame
-  ): Unit < (Async & Abort[CommandException | Process.ExitCode]) =
-    Command(("git" +: arguments)*).cwd(repository).stdin("").waitForSuccess
-
-  private def write(repository: Path, file: String, text: String = "")(using
-      Frame
-  ): Unit < (Sync & Abort[FileSystemException]) =
-    Path.run((repository / file).write(text, Path.WriteOptions(createFolders = true)))
 end GitFilesTest
