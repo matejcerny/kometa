@@ -12,7 +12,7 @@ class SbtEndToEndTest extends Test[Any]:
   private val clean = "object Clean:\n  val number: Int = 1\n"
   private val broken = "object Clean:\n  val number: Int = \"one\"\n"
 
-  "connects, compiles and reloads".slow.timeout(10.minutes) in {
+  "connects, compiles and reloads".slow.timeout(10.minutes) in:
     for
       workspace <- project(buildSbt)
       connection <- BspConnection.init(SbtConnector.connect(workspace), workspace)
@@ -27,13 +27,13 @@ class SbtEndToEndTest extends Test[Any]:
       afterFirst <- severities(client)
       progress <- events.get
       _ <- write(cleanFile, broken)
-      failed <- Abort.run[JsonRpcError | Closed](client.compile(root.map(_.id)))
+      failed <- client.compile(root.map(_.id))
       afterFailed <- severities(client)
       _ <- write(cleanFile, clean)
-      fixed <- Abort.run[JsonRpcError | Closed](client.compile(root.map(_.id)))
+      fixed <- client.compile(root.map(_.id))
       afterFixed <- severities(client)
       _ <- write(workspace / "build.sbt", brokenBuildSbt)
-      brokenReload <- Abort.run(connection.importBuild)
+      brokenReload <- Abort.run[ConnectionFailed](connection.importBuild)
       brokenReconnect <- Abort.run[ConnectionFailed](connection.importBuild)
       _ <- write(workspace / "build.sbt", buildSbt)
       _ <- connection.importBuild
@@ -44,26 +44,27 @@ class SbtEndToEndTest extends Test[Any]:
       assert(owner.map(_.id) == Present(root.head.id), s"$owner\n$sources")
       assert(afterFirst == Map("Warned.scala" -> Chunk(Severity.Warning)), afterFirst.toString)
       assert(progress.nonEmpty, progress.toString)
-      assert(failed.toString.contains("Compilation failed"), failed.toString)
+      // sbt 1.x fails the request instead of answering `statusCode: 2`.
+      assert(failed == CompileStatus.Failed("(Compile / compileIncremental) Compilation failed"), failed.toString)
       // sbt clears the warnings of files it did not recompile.
       assert(afterFailed == Map("Clean.scala" -> Chunk(Severity.Error)), afterFailed.toString)
-      assert(fixed.toString.contains("Ok"), fixed.toString)
+      assert(fixed == CompileStatus.Ok, fixed.toString)
       assert(afterFixed == Map("Warned.scala" -> Chunk(Severity.Warning)), afterFixed.toString)
-      assert(brokenReload.failure.exists(_.message.contains("notASetting")), brokenReload.toString)
-      assert(brokenReconnect.failure.exists(_.message.contains("notASetting")), brokenReconnect.toString)
+      val loadError = s"${workspace / "build.sbt"}:3:1: not found: value notASetting"
+      assert(brokenReload.failure.exists(_.message.contains(loadError)), brokenReload.toString)
+      // A reconnect reloads too: sbt still serves the last build that loaded.
+      assert(brokenReconnect.failure.exists(_.message.contains(loadError)), brokenReconnect.toString)
     end for
-  }
 
-  "a build that fails to load fails the first connect, until import-build after the fix".slow.timeout(10.minutes) in {
+  "a build that fails to load fails the first connect, until import-build after the fix".slow.timeout(10.minutes) in:
     for
       workspace <- project(brokenBuildSbt)
       connection <- BspConnection.init(SbtConnector.connect(workspace), workspace)
-      failed <- Abort.run(connection.client)
+      failed <- Abort.run[ConnectionFailed](connection.client)
       _ <- write(workspace / "build.sbt", buildSbt)
       _ <- connection.importBuild
       _ <- connection.client
     yield assert(failed.failure.exists(_.message.contains("notASetting")), failed.toString)
-  }
 
   /** A fresh sbt project; its sbt server shuts down when the scope closes. */
   private def project(build: String)(using Frame): Path < (Async & Scope & Abort[FileSystemException]) =
@@ -84,7 +85,6 @@ class SbtEndToEndTest extends Test[Any]:
     Path.run(file.write(text, Path.WriteOptions(createFolders = true)))
 
   private def severities(client: BspClient)(using Frame): Map[String, Chunk[Severity]] < Sync =
-    client.diagnostics.map(files =>
-      files.map(file => file.fileUri.split('/').last -> file.diagnostics.map(_.severity)).toMap
-    )
+    client.diagnostics.map:
+      _.map(file => file.fileUri.split('/').last -> file.diagnostics.map(_.severity)).toMap
 end SbtEndToEndTest

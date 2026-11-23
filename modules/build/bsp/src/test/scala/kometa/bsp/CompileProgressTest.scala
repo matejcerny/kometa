@@ -9,12 +9,12 @@ class CompileProgressTest extends Test[Any]:
   private val other = Chunk(BuildTargetId("file:/work/#other/Compile"))
 
   // Shaped like sbt's: no `originId`, the target in `data`.
-  private def task(method: String, taskId: String, fields: String) =
+  private def task(method: String, taskId: String, fields: String): (String, String) =
     s"build/$method" -> s"""{"taskId":{"id":"$taskId","parents":[]},"eventTime":1,$fields}"""
-  private def data(dataKind: String, target: String) =
+  private def data(dataKind: String, target: String): String =
     s""""dataKind":"$dataKind","data":{"target":{"uri":"file:/work/#$target/Compile"}}"""
 
-  "compile reports the progress of its own targets' tasks only" in {
+  "compile reports the progress of its own targets' tasks only" in:
     for
       (client, _) <- FakeBspServer.connect(beforeCompileReply =
         _ =>
@@ -42,9 +42,8 @@ class CompileProgressTest extends Test[Any]:
       reported.toString
     )
     end for
-  }
 
-  "a compile's reply hands its target's next tasks to the following compile" in {
+  "a compile's reply hands its target's next tasks to the following compile" in:
     for
       listeners <- ProgressListeners.init
       first <- AtomicRef.init(Chunk.empty[CompileProgress])
@@ -72,9 +71,8 @@ class CompileProgressTest extends Test[Any]:
       s"first: $firstReported, second: $secondReported"
     )
     end for
-  }
 
-  "a listener gets no events after its compile returns" in {
+  "a listener gets no events after its compile returns" in:
     for
       listeners <- ProgressListeners.init
       events <- AtomicRef.init(Chunk.empty[CompileProgress])
@@ -88,9 +86,8 @@ class CompileProgressTest extends Test[Any]:
       _ <- listeners.deliver(notification(task("taskStart", "8", data("compile-task", "core"))))
       reported <- events.get
     yield assert(reported == Chunk(Started("7", message = Absent)), reported.toString)
-  }
 
-  "a listener is removed when its compile aborts" in {
+  "a listener is removed when its compile aborts" in:
     for
       listeners <- ProgressListeners.init
       events <- AtomicRef.init(Chunk.empty[CompileProgress])
@@ -102,9 +99,8 @@ class CompileProgressTest extends Test[Any]:
       _ <- listeners.deliver(notification(task("taskStart", "7", data("compile-task", "core"))))
       reported <- events.get
     yield assert(reported.isEmpty, reported.toString)
-  }
 
-  "a taskStart without compile-task data routes nowhere, nor do its later events" in {
+  "a taskStart without compile-task data routes nowhere, nor do its later events" in:
     for events <- reported(core)(listeners =>
         deliverAll(listeners)(
           task("taskStart", "7", data("compile-progress", "core")),
@@ -116,9 +112,8 @@ class CompileProgressTest extends Test[Any]:
         )
       )
     yield assert(events.isEmpty, events.toString)
-  }
 
-  "progress or finish for an unknown task ID is dropped" in {
+  "progress or finish for an unknown task ID is dropped" in:
     for events <- reported(core)(listeners =>
         deliverAll(listeners)(
           task("taskStart", "7", data("compile-task", "core")),
@@ -127,9 +122,8 @@ class CompileProgressTest extends Test[Any]:
         )
       )
     yield assert(events == Chunk(Started("7", message = Absent)), events.toString)
-  }
 
-  "progress after a task's finish is dropped" in {
+  "progress after a task's finish is dropped" in:
     for events <- reported(core)(listeners =>
         deliverAll(listeners)(
           task("taskStart", "7", data("compile-task", "core")),
@@ -138,9 +132,8 @@ class CompileProgressTest extends Test[Any]:
         )
       )
     yield assert(events == Chunk(Started("7", message = Absent), Finished("7", message = Absent)), events.toString)
-  }
 
-  "overlapping compiles of different targets each get only their own tasks" in {
+  "overlapping compiles of different targets each get only their own tasks" in:
     for (first, second) <- reportedByTwo(core, other)(listeners =>
         deliverAll(listeners)(
           task("taskStart", "7", data("compile-task", "core")),
@@ -152,16 +145,14 @@ class CompileProgressTest extends Test[Any]:
     yield
       assert(first == Chunk(Started("7", message = Absent), Finished("7", message = Absent)), first.toString)
       assert(second == Chunk(Started("8", message = Absent), Finished("8", message = Absent)), second.toString)
-  }
 
-  "of two compiles of the same target, the oldest claims the task" in {
+  "of two compiles of the same target, the oldest claims the task" in:
     for (first, second) <- reportedByTwo(core, core)(listeners =>
         deliverAll(listeners)(task("taskStart", "7", data("compile-task", "core")))
       )
     yield assert(first == Chunk(Started("7", message = Absent)) && second.isEmpty, s"first: $first, second: $second")
-  }
 
-  "a malformed reply with an ID retires its compile like a response" in {
+  "a malformed reply with an ID retires its compile like a response" in:
     val malformed = JsonRpcMalformedMessage(
       Present(JsonRpcId(1)),
       reason = "null result",
@@ -175,9 +166,8 @@ class CompileProgressTest extends Test[Any]:
           .andThen(deliverAll(listeners)(task("taskStart", "8", data("compile-task", "core"))))
       )
     yield assert(first.isEmpty && second == Chunk(Started("8", message = Absent)), s"first: $first, second: $second")
-  }
 
-  "sent ignores other requests and compile requests whose params don't decode" in {
+  "sent ignores other requests and compile requests whose params don't decode" in:
     for events <- reported(core)(listeners =>
         listeners
           .sent(request(1, "buildTarget/test", """{"targets":[],"originId":"kometa-1"}"""))
@@ -187,9 +177,8 @@ class CompileProgressTest extends Test[Any]:
           .andThen(deliverAll(listeners)(task("taskStart", "7", data("compile-task", "core"))))
       )
     yield assert(events == Chunk(Started("7", message = Absent)), events.toString)
-  }
 
-  "malformed task params are ignored" in {
+  "malformed task params are ignored" in:
     for events <- reported(core)(listeners =>
         deliverAll(listeners)(
           "build/taskStart" -> """{"taskId":"8"}""",
@@ -199,7 +188,6 @@ class CompileProgressTest extends Test[Any]:
         )
       )
     yield assert(events == Chunk(Started("7", message = Absent), Finished("7", message = Absent)), events.toString)
-  }
 
   /** Runs `body` inside a compile `kometa-1` of `targets` and returns the events it got. */
   private def reported(targets: Chunk[BuildTargetId])(body: ProgressListeners => Unit < Async)(using

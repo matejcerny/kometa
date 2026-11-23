@@ -65,10 +65,9 @@ final class BspConnection private (
           // sbt keeps serving the last build that loaded, even after a failed reload.
           .map(client => if reload then BspConnection.reload(client) else client)
       )
-      .map {
+      .map:
         case Result.Success(client) => settle(next, Result.succeed(client)).andThen(Async.never[Unit])
         case failure                => settle(next, failure)
-      }
 
   private def settle(next: Promise[BspClient, Abort[ConnectionFailed]], result: Result[Any, BspClient])(using
       Frame
@@ -110,16 +109,13 @@ object BspConnection:
   ): ConnectionFailed =
     val published = after
       .filterNot(before.contains)
-      .flatMap(file =>
+      .flatMap: file =>
         val location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
         file.diagnostics
           .filter(_.severity == Severity.Error)
-          .map(diagnostic =>
+          .map: diagnostic =>
             s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
-          )
-      )
     ConnectionFailed((failed(error).message +: published).mkString("\n"))
-  end reloadFailed
 
   private def failed(error: Result.Error[Any]): ConnectionFailed =
     error.failureOrPanic match

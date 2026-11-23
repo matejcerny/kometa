@@ -8,9 +8,8 @@ final class FakeBspServer(log: AtomicRef[Chunk[FakeBspServer.Received]]):
 
   /** Waits until `method` arrives: inbound notifications are handled on a separate fiber. */
   def awaitReceived(method: String)(using Frame): Unit < Async =
-    log.get.map(entries =>
+    log.get.map: entries =>
       if entries.exists(_.method == method) then () else Async.sleep(1.millis).andThen(awaitReceived(method))
-    )
 
 object FakeBspServer:
   final case class Received(method: String, params: Structure.Value)
@@ -55,28 +54,24 @@ object FakeBspServer:
           case Some(error) => Abort.fail(error)
           case None        => json(allReplies.getOrElse(method, "null")): Structure.Value < Abort[JsonRpcError]
       push = (pushed: Chunk[(String, String)]) =>
-        handlerPromise.get.map(handler =>
-          Kyo.foreachDiscard(pushed) { case (notification, json) =>
-            Abort.run[Closed](handler.notify(notification, FakeBspServer.json(json))).unit
-          }
-        )
+        handlerPromise.get.map: handler =>
+          Kyo.foreachDiscard(pushed):
+            case (notification, json) =>
+              Abort.run[Closed](handler.notify(notification, FakeBspServer.json(json))).unit
       beforeReply = (method: String, entries: Chunk[Received]) =>
         method match
           case "buildTarget/compile" =>
             push(beforeCompileReply(entries.filter(_.method == method).map(entry => originId(entry.params))))
           case "workspace/reload" => push(beforeReloadReply)
           case _                  => (): Unit < Async
-      requestRoutes = requests.map(method =>
-        JsonRpcRoute.request[Structure.Value, Structure.Value](method)((params, _) =>
+      requestRoutes = requests.map: method =>
+        JsonRpcRoute.request[Structure.Value, Structure.Value](method): (params, _) =>
           record(method, params)
             .map(entries => beforeReply(method, entries))
             .andThen(holdReply(method))
             .andThen(reply(method))
-        )
-      )
-      notificationRoutes = notifications.map(method =>
+      notificationRoutes = notifications.map: method =>
         JsonRpcRoute.notification[Structure.Value](method)((params, _) => record(method, params).unit)
-      )
       handler <- JsonRpcHandler.init(transport, requestRoutes ++ notificationRoutes)
       _ <- handlerPromise.complete(Result.succeed(handler))
     yield FakeBspServer(log)
@@ -93,8 +88,10 @@ object FakeBspServer:
       client <- BspClient.init(clientSide, workspace = Path("/work"))
     yield (client, server)
 
-  /** A `build/publishDiagnostics` notification for `file` in the `core` module, one error per message. */
-  def publishDiagnostics(file: String, originId: String, reset: Boolean, messages: String*): (String, String) =
+  /** A `build/publishDiagnostics` notification for `file` in the `core` module, one error per message; no `originId`,
+    * as sbt.
+    */
+  def publishDiagnostics(file: String, reset: Boolean, messages: String*): (String, String) =
     val diagnostics = messages
       .map(message => s"""{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":5}},"severity":1,
            |"source":"sbt","code":"7","message":"$message","relatedInformation":[],
@@ -102,7 +99,7 @@ object FakeBspServer:
       .mkString("[", ",", "]")
     "build/publishDiagnostics" ->
       s"""{"textDocument":{"uri":"file:/work/core/src/main/scala/$file"},
-         |"buildTarget":{"uri":"file:/work/#core/Compile"},"originId":"$originId","reset":$reset,
+         |"buildTarget":{"uri":"file:/work/#core/Compile"},"reset":$reset,
          |"diagnostics":$diagnostics}""".stripMargin
 
   /** sbt reports failures as internal errors; a custom error keeps the message unprefixed. */

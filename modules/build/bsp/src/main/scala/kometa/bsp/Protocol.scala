@@ -74,7 +74,6 @@ private[bsp] object Protocol:
   final case class PublishDiagnosticsParams(
       textDocument: TextDocumentIdentifier,
       buildTarget: BuildTargetId,
-      originId: Maybe[String] = Absent,
       diagnostics: Chunk[Diagnostic],
       reset: Boolean
   ) derives Schema

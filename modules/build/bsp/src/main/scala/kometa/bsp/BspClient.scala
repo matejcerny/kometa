@@ -21,25 +21,22 @@ final class BspClient private (
   )(using Frame): Chunk[ModuleSources] < (Async & Abort[JsonRpcError | Closed]) =
     handler
       .call[SourcesParams, SourcesResult]("buildTarget/sources", SourcesParams(targets))
-      .map(result =>
-        result.items.map(item =>
+      .map:
+        _.items.map: item =>
           ModuleSources(
             item.target,
-            item.sources.flatMap(source =>
+            item.sources.flatMap: source =>
               FileUri
                 .toPath(source.uri)
                 .map(path => SourceEntry(path, isDirectory = source.kind == 2, generated = source.generated))
                 .toChunk
-            )
           )
-        )
-      )
 
   /** `onProgress` runs on the connection's reader, so it must not block. */
   def compile(targets: Chunk[BuildTargetId], onProgress: CompileProgress => Unit < Async = _ => ())(using
       Frame
   ): CompileStatus < (Async & Abort[JsonRpcError | Closed]) =
-    compileCount.incrementAndGet.map(count =>
+    compileCount.incrementAndGet.map: count =>
       val originId = s"kometa-$count"
       progress.listen(originId, targets, onProgress)(
         Abort.recover[JsonRpcInternalError](error => CompileStatus.Failed(BspClient.internalErrorMessage(error)))(
@@ -48,7 +45,6 @@ final class BspClient private (
             .map(result => BspClient.compileStatus(result.statusCode))
         )
       )
-    )
 
   def diagnostics(using Frame): Chunk[FileDiagnostics] < Sync = store.snapshot
 
@@ -93,14 +89,15 @@ object BspClient:
     *
     * `JsonRpcHandler` completes a call on its reply but runs notification routes on another fiber.
     */
-  private def tap(transport: JsonRpcTransport, store: DiagnosticsStore, progress: ProgressListeners) =
+  private def tap(transport: JsonRpcTransport, store: DiagnosticsStore, progress: ProgressListeners): JsonRpcTransport =
     new JsonRpcTransport:
-      def send(envelope: JsonRpcEnvelope)(using Frame) = progress.sent(envelope).andThen(transport.send(envelope))
-      def incoming(using Frame) = transport.incoming.map(received =>
-        val envelope = NullResult.repair(received)
-        store.record(envelope).andThen(progress.deliver(envelope)).andThen(envelope)
-      )
-      def close(using Frame) = transport.close
+      def send(envelope: JsonRpcEnvelope)(using Frame): Unit < (Async & Abort[Closed | JsonRpcError]) =
+        progress.sent(envelope).andThen(transport.send(envelope))
+      def incoming(using Frame): Stream[JsonRpcEnvelope, Async & Abort[Closed]] =
+        transport.incoming.map: received =>
+          val envelope = NullResult.repair(received)
+          store.record(envelope).andThen(progress.deliver(envelope)).andThen(envelope)
+      def close(using Frame): Unit < Async = transport.close
 
   private def compileStatus(statusCode: Int): CompileStatus = statusCode match
     case 1 => CompileStatus.Ok
@@ -108,13 +105,12 @@ object BspClient:
     case _ => CompileStatus.Error
 
   private def toModule(target: BuildTarget)(using Frame): Module < Abort[UnsupportedBuildTarget] =
-    def unsupported(reason: String) = UnsupportedBuildTarget(target.id, reason)
-    def decode[A: Schema](data: Structure.Value) =
+    def unsupported(reason: String): UnsupportedBuildTarget = UnsupportedBuildTarget(target.id, reason)
+    def decode[A: Schema](data: Structure.Value): A < Abort[UnsupportedBuildTarget] =
       Abort.get(Structure.decode[A](data).mapFailure(error => unsupported(error.getMessage)))
-    def module(scala: ScalaBuildTarget, isSbtBuild: Boolean) =
-      platform(scala.platform).map(platform =>
+    def module(scala: ScalaBuildTarget, isSbtBuild: Boolean): Module < Abort[UnsupportedBuildTarget] =
+      platform(scala.platform).map: platform =>
         Module(target.id, target.displayName.getOrElse(target.id.uri), platform, scala.scalaVersion, isSbtBuild)
-      )
     def platform(code: Int): Platform < Abort[UnsupportedBuildTarget] = code match
       case 1 => Platform.Jvm
       case 2 => Platform.Js

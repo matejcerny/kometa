@@ -30,23 +30,19 @@ final class ProgressListeners private (state: AtomicRef[State]):
       case JsonRpcResponse(id, _, _, _)                               => state.updateAndGet(_.replied(id)).unit
       case JsonRpcMalformedMessage(Present(id), _, _)                 => state.updateAndGet(_.replied(id)).unit
       case JsonRpcNotification("build/taskStart", Present(params), _) =>
-        decoded[TaskStartParams](params)(task =>
+        decoded[TaskStartParams](params): task =>
           state
             .updateAndGet(_.claimed(task.taskId.id, compiledTarget(task)))
             .map(current => send(current, task.taskId.id, Started(task.taskId.id, task.message)))
-        )
       case JsonRpcNotification("build/taskProgress", Present(params), _) =>
-        decoded[TaskProgressParams](params)(task =>
-          state.get.map(current =>
+        decoded[TaskProgressParams](params): task =>
+          state.get.map: current =>
             send(current, task.taskId.id, Progressed(task.taskId.id, task.message, task.progress, task.total))
-          )
-        )
       case JsonRpcNotification("build/taskFinish", Present(params), _) =>
-        decoded[TaskFinishParams](params)(task =>
+        decoded[TaskFinishParams](params): task =>
           state
             .getAndUpdate(_.finished(task.taskId.id))
             .map(previous => send(previous, task.taskId.id, Finished(task.taskId.id, task.message)))
-        )
       case _ => ()
 
   private def decoded[A: Schema](params: Structure.Value)(deliver: A => Unit < Async)(using Frame): Unit < Async =

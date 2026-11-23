@@ -5,15 +5,13 @@ import kometa.bsp.Protocol.PublishDiagnosticsParams
 import kyo.*
 
 /** The last diagnostics sbt published, per build target and file. */
-final class DiagnosticsStore private (entries: AtomicRef[Map[Key, Entry]]):
+final class DiagnosticsStore private (entries: AtomicRef[Map[Key, Chunk[Diagnostic]]]):
 
   def snapshot(using Frame): Chunk[FileDiagnostics] < Sync =
-    entries.get.map(current =>
-      Chunk.from(current.collect {
-        case ((target, fileUri), entry) if entry.diagnostics.nonEmpty =>
-          FileDiagnostics(target, fileUri, entry.diagnostics)
-      })
-    )
+    entries.get.map: current =>
+      Chunk.from:
+        current.collect:
+          case ((target, fileUri), diagnostics) if diagnostics.nonEmpty => FileDiagnostics(target, fileUri, diagnostics)
 
   private[bsp] def record(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
     envelope match
@@ -28,23 +26,17 @@ end DiagnosticsStore
 object DiagnosticsStore:
   private type Key = (BuildTargetId, String)
 
-  /** `resetOriginId`: the compile that last reset this file. */
-  final private case class Entry(diagnostics: Chunk[Diagnostic], resetOriginId: Maybe[String])
-
   def init(using Frame): DiagnosticsStore < Sync =
-    AtomicRef.init(Map.empty[Key, Entry]).map(DiagnosticsStore(_))
+    AtomicRef.init(Map.empty[Key, Chunk[Diagnostic]]).map(DiagnosticsStore(_))
 
-  // Overlapping compiles each publish a full stream; the one that reset the file last wins.
-  private def publish(entries: Map[Key, Entry], params: PublishDiagnosticsParams): Map[Key, Entry] =
+  private def publish(
+      entries: Map[Key, Chunk[Diagnostic]],
+      params: PublishDiagnosticsParams
+  ): Map[Key, Chunk[Diagnostic]] =
     val key = (params.buildTarget, params.textDocument.uri)
     val published = params.diagnostics.map(toDiagnostic)
-    val previous = entries.getOrElse(key, Entry(Chunk.empty, resetOriginId = Absent))
-    val fromOtherCompile = (params.originId, previous.resetOriginId) match
-      case (Present(originId), Present(resetOriginId)) => originId != resetOriginId
-      case _                                           => false
-    if params.reset then entries.updated(key, Entry(published, params.originId))
-    else if fromOtherCompile then entries
-    else entries.updated(key, previous.copy(diagnostics = previous.diagnostics ++ published))
+    if params.reset then entries.updated(key, published)
+    else entries.updated(key, entries.getOrElse(key, Chunk.empty) ++ published)
 
   private def toDiagnostic(wire: Protocol.Diagnostic): Diagnostic =
     // LSP leaves a missing severity to the client.

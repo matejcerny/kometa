@@ -8,7 +8,7 @@ class BspClientTest extends Test[Any]:
   private val core = Chunk(BuildTargetId("file:/work/#core/Compile"))
   private val internalErrorPrefix = "Internal error during internal operation: "
 
-  "handshake sends initialize with the workspace URI, then initialized" in {
+  "handshake sends initialize with the workspace URI, then initialized" in:
     for
       (clientSide, serverSide) <- WirePair.init
       server <- FakeBspServer.init(serverSide)
@@ -18,9 +18,8 @@ class BspClientTest extends Test[Any]:
     yield
       assert(received.map(_.method) == Chunk("build/initialize", "build/initialized"))
       assert(field(received.head.params, "rootUri") == Present(Structure.Value.Str("file:///work/my%20space")))
-  }
 
-  "handshake sends the client's name and version, BSP 2.1.0, and the scala and java languages" in {
+  "handshake sends the client's name and version, BSP 2.1.0, and the scala and java languages" in:
     for
       (_, server) <- FakeBspServer.connect()
       received <- server.received
@@ -31,23 +30,22 @@ class BspClientTest extends Test[Any]:
         assert(params.bspVersion == "2.1.0")
         assert(params.capabilities.languageIds == List("scala", "java"))
       case other => fail(other.toString)
-  }
 
-  "init aborts when initialize answers with an error" in {
+  "init aborts when initialize answers with an error" in:
     for
       (clientSide, serverSide) <- WirePair.init
       _ <- FakeBspServer.init(serverSide, errors = Map("build/initialize" -> FakeBspServer.sbtError("boom")))
       result <- Abort.run[JsonRpcError | Closed](BspClient.init(clientSide, workspace = Path("/work")))
     yield assert(
-      result.failure.exists {
-        case error: JsonRpcError => error.message.endsWith("boom")
-        case _: Closed           => false
-      },
+      result.failure.exists(error =>
+        error match
+          case error: JsonRpcError => error.message.endsWith("boom")
+          case _: Closed           => false
+      ),
       result.toString
     )
-  }
 
-  "modules decode platform, Scala version and the sbt build module" in {
+  "modules decode platform, Scala version and the sbt build module" in:
     val targets =
       """{"targets":[
         |  {"id":{"uri":"file:/work/#core/Compile"},"displayName":"core","baseDirectory":"file:/work/core/",
@@ -76,9 +74,8 @@ class BspClientTest extends Test[Any]:
         Module(BuildTargetId("file:/work/project/#work-build"), "work-build", Platform.Jvm, "3.7.4", isSbtBuild = true)
       )
     )
-  }
 
-  "a module without displayName is named by its URI" in {
+  "a module without displayName is named by its URI" in:
     val targets =
       """{"targets":[{"id":{"uri":"file:/work/#core/Compile"},"tags":[],"languageIds":["scala"],
         |  "dependencies":[],"capabilities":{},"dataKind":"scala","data":{"scalaVersion":"3.9.0","platform":1}}]}""".stripMargin
@@ -86,9 +83,8 @@ class BspClientTest extends Test[Any]:
       (client, _) <- FakeBspServer.connect(replies = Map("workspace/buildTargets" -> targets))
       modules <- client.modules
     yield assert(modules.map(_.name) == Chunk("file:/work/#core/Compile"))
-  }
 
-  "a build target without Scala data is rejected" in {
+  "a build target without Scala data is rejected" in:
     val targets =
       """{"targets":[{"id":{"uri":"file:/work/#core/Compile"},"tags":[],"languageIds":["java"],
         |  "dependencies":[],"capabilities":{}}]}""".stripMargin
@@ -96,33 +92,28 @@ class BspClientTest extends Test[Any]:
       (client, _) <- FakeBspServer.connect(replies = Map("workspace/buildTargets" -> targets))
       result <- Abort.run[UnsupportedBuildTarget](client.modules)
     yield assert(result.failure.map(_.id) == Present(BuildTargetId("file:/work/#core/Compile")))
-  }
 
-  "platform 3 is Native; an unknown platform is rejected" in {
+  "platform 3 is Native; an unknown platform is rejected" in:
     for
       native <- modulesOf("scala", """{"scalaVersion":"3.9.0","platform":3}""")
       unknown <- modulesOf("scala", """{"scalaVersion":"3.9.0","platform":7}""")
     yield
       assert(native.toMaybe.map(_.map(_.platform)) == Present(Chunk(Platform.Native)), native.toString)
       assert(unknown.failure.exists(_.reason.contains("unknown platform")), unknown.toString)
-  }
 
-  "scala data without scalaVersion is rejected" in {
+  "scala data without scalaVersion is rejected" in:
     for result <- modulesOf("scala", """{"platform":1}""")
     yield assert(result.failure.map(_.id) == Present(core.head), result.toString)
-  }
 
-  "sbt data without a Scala build target is rejected" in {
+  "sbt data without a Scala build target is rejected" in:
     for result <- modulesOf("sbt", """{"sbtVersion":"1.10.0"}""")
     yield assert(result.failure.map(_.id) == Present(core.head), result.toString)
-  }
 
-  "an unknown dataKind with data is rejected" in {
+  "an unknown dataKind with data is rejected" in:
     for result <- modulesOf("jvm", """{"javaHome":"file:/jdk/"}""")
     yield assert(result.failure.exists(_.reason.contains("no Scala data")), result.toString)
-  }
 
-  "sources drop non-file URIs and send the requested targets" in {
+  "sources drop non-file URIs and send the requested targets" in:
     val targets = core.append(BuildTargetId("file:/work/#other/Compile"))
     val sources =
       """{"items":[{"target":{"uri":"file:/work/#core/Compile"},"sources":[
@@ -145,16 +136,14 @@ class BspClientTest extends Test[Any]:
         items.toString
       )
     end for
-  }
 
-  "diagnostics are empty before any compile" in {
+  "diagnostics are empty before any compile" in:
     for
       (client, _) <- FakeBspServer.connect()
       stored <- client.diagnostics
     yield assert(stored.isEmpty, stored.toString)
-  }
 
-  "each compile sends its targets and a fresh originId" in {
+  "each compile sends its targets and a fresh originId" in:
     val other = Chunk(BuildTargetId("file:/work/#other/Compile"))
     for
       (client, server) <- FakeBspServer.connect()
@@ -169,17 +158,15 @@ class BspClientTest extends Test[Any]:
         sent == Chunk(Present(CompileParams(core, "kometa-1")), Present(CompileParams(other, "kometa-2"))),
         sent.toString
       )
-  }
 
-  "a compile request that sbt fails reports Failed with sbt's message" in {
+  "a compile request that sbt fails reports Failed with sbt's message" in:
     val message = "(Compile / compileIncremental) Compilation failed"
     for
       (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> FakeBspServer.sbtError(message)))
       status <- client.compile(core)
     yield assert(status == CompileStatus.Failed(message), status.toString)
-  }
 
-  "internalErrorMessage strips the prefix however often it repeats, only at the start" in {
+  "internalErrorMessage strips the prefix however often it repeats, only at the start" in:
     def stripped(operation: JsonRpcInternalError.Operation, message: String): String =
       BspClient.internalErrorMessage(JsonRpcInternalError(operation, RuntimeException(message)))
     val other = JsonRpcInternalError.Operation.Other
@@ -188,18 +175,16 @@ class BspClientTest extends Test[Any]:
     assert(stripped(other, "boom") == "boom")
     assert(stripped(other, internalErrorPrefix + "boom") == "boom")
     assert(stripped(other, s"boom: ${internalErrorPrefix}bang") == s"boom: ${internalErrorPrefix}bang")
-  }
 
-  "a compile failed with a real internal error reports Failed without the prefix" in {
+  "a compile failed with a real internal error reports Failed without the prefix" in:
     val message = "(Compile / compileIncremental) Compilation failed"
     val error = JsonRpcInternalError(JsonRpcInternalError.Operation.Other, RuntimeException(message))
     for
       (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> error))
       status <- client.compile(core)
     yield assert(status == CompileStatus.Failed(message), status.toString)
-  }
 
-  "compile statusCode 3 is Cancelled; 0 and unknown codes are Error" in {
+  "compile statusCode 3 is Cancelled; 0 and unknown codes are Error" in:
     def statusOf(code: Int): CompileStatus < (Async & Scope & Abort[JsonRpcError | Closed]) =
       FakeBspServer
         .connect(replies = Map("buildTarget/compile" -> s"""{"statusCode":$code}"""))
@@ -212,40 +197,37 @@ class BspClientTest extends Test[Any]:
       assert(cancelled == CompileStatus.Cancelled, cancelled.toString)
       assert(zero == CompileStatus.Error, zero.toString)
       assert(unknown == CompileStatus.Error, unknown.toString)
-  }
 
-  "a compile failed with a non-internal error aborts" in {
+  "a compile failed with a non-internal error aborts" in:
     val error = JsonRpcMethodNotFoundError("buildTarget/compile", available = Chunk.empty)
     for
       (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> error))
       result <- Abort.run[JsonRpcError | Closed](client.compile(core))
     yield assert(
-      result.failure.exists {
-        case error: JsonRpcError => error.code == -32601
-        case _: Closed           => false
-      },
+      result.failure.exists(error =>
+        error match
+          case error: JsonRpcError => error.code == -32601
+          case _: Closed           => false
+      ),
       result.toString
     )
-  }
 
-  "reload asks sbt to reload the build" in {
+  "reload asks sbt to reload the build" in:
     for
       (client, server) <- FakeBspServer.connect()
       _ <- client.reload
       received <- server.received
     yield assert(received.map(_.method).contains("workspace/reload"))
-  }
 
-  "shutdown sends exit after sbt confirms shutdown" in {
+  "shutdown sends exit after sbt confirms shutdown" in:
     for
       (client, server) <- FakeBspServer.connect()
       _ <- client.shutdown
       _ <- server.awaitReceived("build/exit")
       received <- server.received
     yield assert(received.map(_.method).takeRight(2) == Chunk("build/shutdown", "build/exit"))
-  }
 
-  "calls fail with Closed after the server side closes the transport" in {
+  "calls fail with Closed after the server side closes the transport" in:
     for
       (clientSide, serverSide) <- WirePair.init
       _ <- FakeBspServer.init(serverSide)
@@ -253,13 +235,13 @@ class BspClientTest extends Test[Any]:
       _ <- serverSide.close
       result <- Abort.run[JsonRpcError | Closed](client.reload)
     yield assert(
-      result.failure.exists {
-        case _: Closed       => true
-        case _: JsonRpcError => false
-      },
+      result.failure.exists(error =>
+        error match
+          case _: Closed       => true
+          case _: JsonRpcError => false
+      ),
       result.toString
     )
-  }
 
   private def modulesOf(dataKind: String, data: String)(using
       Frame

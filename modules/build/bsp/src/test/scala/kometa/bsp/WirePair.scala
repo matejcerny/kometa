@@ -14,6 +14,6 @@ object WirePair:
 
   private def pipe(out: Channel[Chunk[Byte]], in: Channel[Chunk[Byte]]): JsonRpcWireTransport =
     new JsonRpcWireTransport:
-      def send(bytes: Chunk[Byte])(using Frame) = out.put(bytes)
-      def incoming(using Frame) = in.streamUntilClosed()
-      def close(using Frame) = out.close.andThen(in.close).unit
+      def send(bytes: Chunk[Byte])(using Frame): Unit < (Async & Abort[Closed]) = out.put(bytes)
+      def incoming(using Frame): Stream[Chunk[Byte], Async & Abort[Closed]] = in.streamUntilClosed()
+      def close(using Frame): Unit < Async = out.close.andThen(in.close).unit

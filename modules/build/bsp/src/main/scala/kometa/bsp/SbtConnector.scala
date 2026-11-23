@@ -52,17 +52,15 @@ object SbtConnector:
 
   private[bsp] def checkVersion(workspace: Path)(using Frame): Unit < (Sync & Abort[ConnectionFailed]) =
     val properties = workspace / "project" / "build.properties"
-    readFile(properties.exists).map(exists =>
+    readFile(properties.exists).map: exists =>
       if !exists then Kyo.unit
       else
-        readFile(properties.read).map(text =>
+        readFile(properties.read).map: text =>
           sbtVersion.findFirstMatchIn(text) match
             case Some(version) if supportsBsp(version.group(1).toInt, version.group(2).toInt) => Kyo.unit
             case Some(version)                                                                =>
               Abort.fail(ConnectionFailed(s"sbt ${version.group(1)}.${version.group(2)} has no BSP; use sbt 1.4+"))
             case None => Kyo.unit
-        )
-    )
 
   private def supportsBsp(major: Int, minor: Int): Boolean = major > 1 || (major == 1 && minor >= 4)
 
@@ -82,11 +80,11 @@ object SbtConnector:
     new JsonRpcWireTransport:
       def send(bytes: Chunk[Byte])(using Frame): Unit < (Async & Abort[Closed]) =
         Abort.recover[IOException](error => Abort.fail(Closed("sbt", summon[Frame], error.getMessage)))(
-          Abort.catching[IOException](Sync.Unsafe.defer {
-            // One write per frame: the stream's lock keeps concurrent frames whole.
-            process.unsafe.stdinJava.write(bytes.toArray)
-            process.unsafe.stdinJava.flush()
-          })
+          Abort.catching[IOException]:
+            Sync.Unsafe.defer:
+              // One write per frame: the stream's lock keeps concurrent frames whole.
+              process.unsafe.stdinJava.write(bytes.toArray)
+              process.unsafe.stdinJava.flush()
         )
 
       def incoming(using Frame): Stream[Chunk[Byte], Async & Abort[Closed]] =
