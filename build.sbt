@@ -25,7 +25,12 @@ lazy val core = project
   .in(file("core"))
   .settings(
     name := "kometa-core",
-    libraryDependencies ++= Seq(Dependencies.kyoCore, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
+    libraryDependencies ++= Seq(
+      Dependencies.kyoCore,
+      Dependencies.kyoSystem,
+      Dependencies.kyoTestApi,
+      Dependencies.kyoTestRunner
+    )
   )
 
 lazy val langScala3 = project
