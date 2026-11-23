@@ -38,7 +38,7 @@ lazy val langScala3 = project
   .dependsOn(core)
   .settings(
     name := "kometa-lang-scala3",
-    libraryDependencies ++= Seq(Dependencies.scalameta)
+    libraryDependencies ++= Seq(Dependencies.scalameta, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)
   )
 
 lazy val buildBsp = project
