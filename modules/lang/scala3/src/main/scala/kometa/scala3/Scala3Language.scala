@@ -7,7 +7,9 @@ import scala.meta.Stat
 
 /** Scala 3 sources, outlined by scalameta. */
 object Scala3Language extends LanguageModule:
-  def handles(path: Path): Boolean = path.name.exists(_.endsWith(".scala"))
+  /** Skips scripts, `.sbt` files and the sbt build in `project/`. */
+  def handles(path: Path): Boolean =
+    path.name.exists(_.endsWith(".scala")) && !path.parts.headOption.contains("project")
 
   def outline(path: Path, text: String): Chunk[Definition] < Abort[ParseError] =
     dialects.Scala3(Input.String(text)).parse[Source] match
@@ -19,11 +21,16 @@ object Scala3Language extends LanguageModule:
     *   the enclosing package or definition, empty at the top level
     */
   private def definitions(path: Path, owner: String, stat: Stat): List[Definition] =
-    def define(name: Name, kind: Kind, header: Tree): Definition =
-      Definition(qualify(owner, name.value), kind, path, name.pos.startLine + 1, signature(header))
+    def define(name: Name, kind: Kind, header: Tree): Definition = defineAs(name.value, name, kind, header)
+
+    def defineAs(simpleName: String, name: Name, kind: Kind, header: Tree): Definition =
+      Definition(qualify(owner, simpleName), kind, path, name.pos.startLine + 1, signature(header))
+
+    def members(simpleName: String, template: Template): List[Definition] =
+      template.body.stats.flatMap(definitions(path, qualify(owner, simpleName), _))
 
     def withMembers(name: Name, kind: Kind, header: Tree, template: Template): List[Definition] =
-      define(name, kind, header) :: template.body.stats.flatMap(definitions(path, qualify(owner, name.value), _))
+      define(name, kind, header) :: members(name.value, template)
 
     stat match
       case packageClause: Pkg =>
@@ -51,13 +58,28 @@ object Scala3Language extends LanguageModule:
         enumCases.cases.map(name =>
           define(name, Kind.EnumCase, enumCases.copy(mods = plain(enumCases.mods), cases = List(name)))
         )
-      case instance: Defn.Given if isNamed(instance.name) =>
+      case instance: Defn.Given =>
+        val simpleName = givenName(instance.name, instance.templ.inits.map(_.tpe))
         val header = instance.copy(mods = plain(instance.mods), templ = this.header(instance.templ))
-        withMembers(instance.name, Kind.Given, header, instance.templ)
-      case instance: Defn.GivenAlias if isNamed(instance.name) =>
-        List(define(instance.name, Kind.Given, instance.copy(mods = plain(instance.mods), body = unimplemented)))
-      case instance: Decl.Given if isNamed(instance.name) =>
+        defineAs(simpleName, instance.name, Kind.Given, header) :: members(simpleName, instance.templ)
+      case instance: Defn.GivenAlias =>
+        val decltpe = reparsed(instance.decltpe)
+        val header = instance.copy(mods = plain(instance.mods), decltpe = decltpe, body = unimplemented)
+        List(defineAs(givenName(instance.name, List(decltpe)), instance.name, Kind.Given, header))
+      case instance: Decl.Given =>
         List(define(instance.name, Kind.Given, instance.copy(mods = plain(instance.mods))))
+      case instance: Decl.GivenAnonymous =>
+        val decltpe = reparsed(instance.decltpe)
+        val header = instance.copy(mods = plain(instance.mods), decltpe = decltpe)
+        List(defineAs(givenName(instance.name, List(decltpe)), instance.name, Kind.Given, header))
+      case group: Defn.ExtensionGroup =>
+        val clause = group.paramClauseGroup.map(signature).mkString
+        val methods = group.body match
+          case block: Term.Block => block.stats
+          case method            => List(method)
+        methods
+          .flatMap(definitions(path, owner, _))
+          .map(method => method.copy(kind = Kind.Extension, signature = s"extension $clause ${method.signature}"))
       case method: Defn.Def =>
         List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods), body = unimplemented)))
       case method: Decl.Def => List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods))))
@@ -87,7 +109,37 @@ object Scala3Language extends LanguageModule:
 
   private def plain(mods: List[Mod]): List[Mod] = mods.filterNot(_.is[Mod.Annot])
 
-  private def isNamed(name: Name): Boolean = !name.is[Name.Anonymous]
+  /** Scalameta drops wildcard bounds in anonymous givens; the type alone parses right. */
+  private def reparsed(tpe: Type): Type =
+    dialects.Scala3(Input.String(tpe.pos.text)).parse[Type].toOption.getOrElse(tpe)
+
+  /** Mirrors `inventGivenName` in the compiler's `Desugar.scala`. */
+  private def givenName(name: Name, implemented: List[Type]): String =
+    if name.is[Name.Anonymous] then implemented.map(typeName(_, withArguments = true)).mkString("given_", "_", "")
+    else name.value
+
+  private def typeName(tree: Tree, withArguments: Boolean): String =
+    def arguments(types: List[Type]): String = types.map(typeName(_, withArguments = false)).mkString("_")
+    tree match
+      case name: Type.Name                                  => name.value
+      case param: Type.Param                                => param.name.value
+      case select: Type.Select                              => select.name.value
+      case project: Type.Project                            => project.name.value
+      case Type.Singleton(Term.Name(value))                 => s"${value}_type"
+      case Type.Singleton(Term.Select(_, Term.Name(value))) => s"${value}_type"
+      case applied: Type.Apply if withArguments             =>
+        s"${typeName(applied.tpe, withArguments)}_${arguments(applied.argClause.values)}"
+      case infix: Type.ApplyInfix =>
+        if withArguments then s"${infix.op.value}_${arguments(List(infix.lhs, infix.rhs))}" else infix.op.value
+      case lambda: Type.Lambda    => typeName(lambda.tpe, withArguments)
+      case tuple: Type.Tuple      => arguments(tuple.args)
+      case param: Type.TypedParam => typeName(param.typ, withArguments)
+      case function: Type.ParamFunctionType if function.paramClause.values.nonEmpty =>
+        if withArguments then s"${arguments(function.paramClause.values)}_to_${typeName(function.res, withArguments)}"
+        else "Function"
+      case other => other.children.iterator.map(typeName(_, withArguments)).find(_.nonEmpty).getOrElse("")
+    end match
+  end typeName
 
   private def patternNames(pat: Pat): List[Term.Name] = pat.collect:
     case variable: Pat.Var => variable.name

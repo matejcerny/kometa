@@ -114,6 +114,120 @@ class Scala3LanguageTest extends Test[Any]:
         val names = definitions.map(_.name)
         assert(names == Chunk("kometa.syntax.inside", "kometa.other.deep.deeper"), names.toString)
 
+  "top-level definitions are named by their import path" in:
+    val text =
+      """package kometa
+        |
+        |val DefaultLimit = 50
+        |type Id = String
+        |given Ordering[Version] = Ordering.by(_.major)
+        |extension (text: String) def slug: String = text
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val names = definitions.map(_.name)
+        val expected = Chunk("kometa.DefaultLimit", "kometa.Id", "kometa.given_Ordering_Version", "kometa.slug")
+        assert(names == expected, names.toString)
+
+  "anonymous givens get the compiler's names" in:
+    // Names checked against scalac 3.9.0.
+    val cases = Chunk(
+      "given Ordering[Version] = ???" -> "given_Ordering_Version",
+      "given [T](using Ord[T]): Ord[List[T]] = ???" -> "given_Ord_List",
+      "given [T: Ord] => Ord[Vector[T]] = ???" -> "given_Ord_Vector",
+      "given Ord[Int] => Ord[Option[Int]] = ???" -> "given_Ord_Option",
+      "given [T] => (ord: Ord[T]) => Ord[Set[T]] = ???" -> "given_Ord_Set",
+      "given Ord[Int] => Ord[Long] => Ord[(Int, Long)] = ???" -> "given_Ord_Int_Long",
+      "given Codec[(Int, String)] = ???" -> "given_Codec_Int_String",
+      "given Codec[(Int, List[String])] = ???" -> "given_Codec_Int_List",
+      "given (Int, String) = ???" -> "given_Int_String",
+      "given Conversion[String, Int] = ???" -> "given_Conversion_String_Int",
+      "given Map[String, List[Int]] = ???" -> "given_Map_String_List",
+      "given Ordering[Int => String] = ???" -> "given_Ordering_Function",
+      "given Ordering[Int ?=> String] = ???" -> "given_Ordering_Function",
+      "given Codec[List[Int] => String] = ???" -> "given_Codec_Function",
+      "given Codec[() => Int] = ???" -> "given_Codec_Int",
+      "given (String => Int) = ???" -> "given_String_to_Int",
+      "given (Int ?=> String) = ???" -> "given_Int_to_String",
+      "given ((Int, String) => Boolean) = ???" -> "given_Int_String_to_Boolean",
+      "given (Int => List[String]) = ???" -> "given_Int_to_List_String",
+      "given Codec[Int Either String] = ???" -> "given_Codec_Either",
+      "given (Int Either String) = ???" -> "given_Either_Int_String",
+      "given Ordering[Int | String] = ???" -> "given_Ordering_|",
+      "given Codec[Int & String] = ???" -> "given_Codec_&",
+      "given Functor[[X] =>> Either[String, X]] = ???" -> "given_Functor_Either",
+      "given Show[List[?]] = ???" -> "given_Show_List",
+      "given Show[?] = ???" -> "given_Show_",
+      "given Show[? <: Int] = ???" -> "given_Show_Int",
+      "given Show[_ >: Int] = ???" -> "given_Show_Int",
+      "given Show[? >: Int <: AnyVal] = ???" -> "given_Show_Int",
+      "given Show[? <: Long]" -> "given_Show_Long",
+      "given ([@specialized A] => A => A) = ???" -> "given_A",
+      "given scala.math.Numeric[Int] = ???" -> "given_Numeric_Int",
+      "given Show[java.time.Instant] = ???" -> "given_Show_Instant",
+      "given Codec[Outer#Inner] = ???" -> "given_Codec_Inner",
+      "given default.type = ???" -> "given_default_type",
+      "given Ordering[Int]" -> "given_Ordering_Int",
+      "given Show[Int]:\n    def show(value: Int): String = ???" -> "given_Show_Int",
+      "given Show[Long] with\n    def show(value: Long): String = ???" -> "given_Show_Long"
+    )
+    val text = cases.map((source, _) => s"  $source\n").mkString("object Instances:\n", "", "")
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.filter(_.kind == Kind.Given).map(_.name.stripPrefix("Instances."))
+        val wrong = cases
+          .zipAll(actual, ("", ""), "")
+          .collect:
+            case ((source, expected), name) if name != expected => s"$source: expected $expected, got $name"
+        assert(wrong.isEmpty, wrong.mkString("\n"))
+
+  "an anonymous given's members are qualified by its name" in:
+    val text = "object Instances:\n  given Show[Int]:\n    def show(value: Int): String = ???\n"
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val names = definitions.map(_.name)
+        assert(names.lastOption.contains("Instances.given_Show_Int.show"), names.toString)
+
+  "an anonymous given keeps its type as the signature and its line" in:
+    val text = "object Instances:\n  @nowarn given Ordering[Version] = ???\n  @nowarn given Ordering[Int]\n"
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val expected = Chunk(
+          Definition("Instances.given_Ordering_Version", Kind.Given, path, line = 2, "given Ordering[Version]"),
+          Definition("Instances.given_Ordering_Int", Kind.Given, path, line = 3, "given Ordering[Int]")
+        )
+        assert(definitions.drop(1) == expected, definitions.toString)
+
+  "an anonymous given's wildcards keep their bounds in the signature" in:
+    val text = "object Instances:\n  given Show[? <: Int] = ???\n  given Show[?]\n"
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val signatures = definitions.drop(1).map(_.signature)
+        assert(signatures == Chunk("given Show[? <: Int]", "given Show[?]"), signatures.toString)
+
+  "extension methods keep their extension clause" in:
+    val text =
+      """object Syntax:
+        |  extension [A](list: List[A])(using Ordering[A])
+        |    def largest: A = list.max
+        |    def smallest: A
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.map(definition => (definition.name, definition.kind, definition.signature))
+        val expected = Chunk(
+          ("Syntax", Kind.Object, "object Syntax"),
+          ("Syntax.largest", Kind.Extension, "extension [A](list: List[A])(using Ordering[A]) def largest: A"),
+          ("Syntax.smallest", Kind.Extension, "extension [A](list: List[A])(using Ordering[A]) def smallest: A")
+        )
+        assert(actual == expected, actual.mkString("\n"))
+
   "definitions inside bodies are skipped" in:
     val text =
       """object Outer:
@@ -130,6 +244,11 @@ class Scala3LanguageTest extends Test[Any]:
       .map: definitions =>
         val names = definitions.map(_.name)
         assert(names == Chunk("Outer", "Outer.method", "Outer.value"), names.toString)
+
+  "scripts and the sbt build are not handled" in:
+    val paths = Chunk("src/A.scala", "modules/project/A.scala", "A.sc", "build.sbt", "project/Build.scala")
+    val handled = paths.filter(path => Scala3Language.handles(Path(path)))
+    assert(handled == Chunk("src/A.scala", "modules/project/A.scala"), handled.toString)
 
   "a syntax error fails with its position" in:
     Abort
