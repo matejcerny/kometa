@@ -1,11 +1,12 @@
 package kometa.server
 
+import kometa.bsp.SbtConnector
 import kyo.*
 
 final case class UsageError(message: String) derives CanEqual
 
 object Main extends KyoApp:
-  run(workspace(args).map(KometaServer.serve))
+  run(workspace(args).map(folder => KometaServer.serve(folder, SbtConnector.connect(folder))))
 
   private[server] def workspace(arguments: Chunk[String])(using
       Frame

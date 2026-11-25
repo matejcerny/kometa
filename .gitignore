@@ -44,6 +44,8 @@ Temporary Items
 # Metals
 .metals/
 metals.sbt
+# sbt 2 writes build.sbt's SemanticDB next to it.
+*.semanticdb
 # SBT
 .bsp/
 target/
