@@ -3,6 +3,8 @@ package kometa.bsp
 import kometa.bsp.Protocol.{CompileParams, InitializeBuildParams, SourcesParams}
 import kyo.*
 import kyo.test.*
+import scala.Console.RED
+import scala.Console.RESET
 
 class BspClientTest extends Test[Any]:
   private val core = Chunk(BuildTargetId("file:/work/#core/Compile"))
@@ -175,6 +177,15 @@ class BspClientTest extends Test[Any]:
     assert(stripped(other, "boom") == "boom")
     assert(stripped(other, internalErrorPrefix + "boom") == "boom")
     assert(stripped(other, s"boom: ${internalErrorPrefix}bang") == s"boom: ${internalErrorPrefix}bang")
+
+  "a compile failure from a color terminal reports Failed without the color codes" in:
+    val colored = s"(Compile / ${RED}compileIncremental$RESET) Compilation failed"
+    for
+      (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> FakeBspServer.sbtError(colored)))
+      status <- client.compile(core)
+    yield
+      val expected = CompileStatus.Failed("(Compile / compileIncremental) Compilation failed")
+      assert(status == expected, status.toString)
 
   "a compile failed with a real internal error reports Failed without the prefix" in:
     val message = "(Compile / compileIncremental) Compilation failed"

@@ -28,16 +28,16 @@ object KometaServer:
       _ <- Log.let(log)(Log.info(s"Serving $workspace").andThen(Scope.run(serveStdio(workspace, connector))))
     yield ()
 
-  private def serveStdio(
+  private[server] def serveStdio(
       workspace: Path,
       connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed])
   )(using Frame): Unit < (Async & Scope) =
     for
-      _ <- SymbolIndex.init(workspace, Chunk(Scala3Language))
+      index <- SymbolIndex.init(workspace, Chunk(Scala3Language))
       _ <- BspConnection.init(connector)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
-      _ <- McpServer.init(transport, config)()
+      _ <- McpServer.init(transport, config)(FindSymbol.handler(index))
       _ <- transport.awaitEnd
     yield ()
 end KometaServer

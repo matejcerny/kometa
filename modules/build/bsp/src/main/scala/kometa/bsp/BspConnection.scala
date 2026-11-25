@@ -67,7 +67,10 @@ final class BspConnection private (
         case Result.Success(client) => settle(next, Result.succeed(client)).andThen(Async.never[Unit])
         case failure                => settle(next, failure)
 
-  private def settle(next: Promise[BspClient, Abort[ConnectionFailed]], result: Result[Any, BspClient])(using
+  private def settle(
+      next: Promise[BspClient, Abort[ConnectionFailed]],
+      result: Result[JsonRpcError | Closed | ConnectionFailed, BspClient]
+  )(using
       Frame
   ): Unit < Sync =
     next.completeDiscard(result.mapError(BspConnection.failed).map(client => client: BspClient < Any))
@@ -101,7 +104,7 @@ object BspConnection:
 
   /** sbt's reply says only e.g. `Type error in expression`; the errors arrive as diagnostics. */
   private def reloadFailed(
-      error: Result.Error[Any],
+      error: Result.Error[JsonRpcError | Closed],
       before: Chunk[FileDiagnostics],
       after: Chunk[FileDiagnostics]
   ): ConnectionFailed =
@@ -115,11 +118,10 @@ object BspConnection:
             s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
     ConnectionFailed((failed(error).message +: published).mkString("\n"))
 
-  private def failed(error: Result.Error[Any]): ConnectionFailed =
+  private def failed(error: Result.Error[JsonRpcError | Closed | ConnectionFailed]): ConnectionFailed =
     error.failureOrPanic match
       case failed: ConnectionFailed    => failed
       case error: JsonRpcInternalError => ConnectionFailed(BspClient.internalErrorMessage(error))
       case error: JsonRpcError         => ConnectionFailed(error.message)
       case error: Throwable            => ConnectionFailed(error.getMessage)
-      case error                       => ConnectionFailed(error.toString)
 end BspConnection

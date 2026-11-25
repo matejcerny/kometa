@@ -157,6 +157,17 @@ class BspConnectionTest extends Test[Any]:
       failed <- Abort.run(connection.client)
     yield assert(failed.failure == Present(FakeSbt.loadError), failed.toString)
 
+  "an initialize error that isn't internal fails calls with its message" in:
+    val connector =
+      WirePair.init.map: (clientSide, serverSide) =>
+        FakeBspServer
+          .init(serverSide, errors = Map("build/initialize" -> JsonRpcCustomError(-32000, "server busy")))
+          .andThen(BspClient.init(clientSide, workspace))
+    for
+      connection <- BspConnection.init(connector)
+      failed <- Abort.run(connection.client)
+    yield assert(failed.failure == Present(ConnectionFailed("server busy")), failed.toString)
+
   "two concurrent import-builds after a failed reload reconnect once" in:
     for
       sbt <- FakeSbt.init(failedReloads = Set(1))

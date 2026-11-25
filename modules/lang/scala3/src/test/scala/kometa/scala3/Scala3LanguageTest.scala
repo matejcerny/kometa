@@ -118,6 +118,7 @@ class Scala3LanguageTest extends Test[Any]:
     val text =
       """package kometa
         |
+        |import scala.util.Try
         |val DefaultLimit = 50
         |type Id = String
         |given Ordering[Version] = Ordering.by(_.major)
@@ -152,6 +153,7 @@ class Scala3LanguageTest extends Test[Any]:
       "given (Int ?=> String) = ???" -> "given_Int_to_String",
       "given ((Int, String) => Boolean) = ???" -> "given_Int_String_to_Boolean",
       "given (Int => List[String]) = ???" -> "given_Int_to_List_String",
+      "given ((value: Int) => String) = ???" -> "given_Int_to_String",
       "given Codec[Int Either String] = ???" -> "given_Codec_Either",
       "given (Int Either String) = ???" -> "given_Either_Int_String",
       "given Ordering[Int | String] = ???" -> "given_Ordering_|",
@@ -168,6 +170,7 @@ class Scala3LanguageTest extends Test[Any]:
       "given Show[java.time.Instant] = ???" -> "given_Show_Instant",
       "given Codec[Outer#Inner] = ???" -> "given_Codec_Inner",
       "given default.type = ???" -> "given_default_type",
+      "given Codec[Color.Red.type] = ???" -> "given_Codec_Red_type",
       "given Ordering[Int]" -> "given_Ordering_Int",
       "given Show[Int]:\n    def show(value: Int): String = ???" -> "given_Show_Int",
       "given Show[Long] with\n    def show(value: Long): String = ???" -> "given_Show_Long"

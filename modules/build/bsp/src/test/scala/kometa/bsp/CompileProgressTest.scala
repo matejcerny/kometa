@@ -100,15 +100,17 @@ class CompileProgressTest extends Test[Any]:
       reported <- events.get
     yield assert(reported.isEmpty, reported.toString)
 
-  "a taskStart without compile-task data routes nowhere, nor do its later events" in:
+  "a taskStart without decodable compile-task data routes nowhere, nor do its later events" in:
     for events <- reported(core)(listeners =>
         deliverAll(listeners)(
           task("taskStart", "7", data("compile-progress", "core")),
           task("taskStart", "8", """"dataKind":"compile-task""""),
           task("taskStart", "9", """"message":"Compiling core""""),
+          task("taskStart", "10", """"dataKind":"compile-task","data":{"target":"core"}"""),
           task("taskProgress", "7", """"progress":1,"total":2"""),
           task("taskProgress", "8", """"progress":1,"total":2"""),
-          task("taskFinish", "9", """"status":1""")
+          task("taskFinish", "9", """"status":1"""),
+          task("taskFinish", "10", """"status":1""")
         )
       )
     yield assert(events.isEmpty, events.toString)
