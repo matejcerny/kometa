@@ -33,7 +33,13 @@ object KometaServer:
       workspaces <- Workspaces.init(paths, connector)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
-      _ <- McpServer.init(transport, config)(FindSymbol.handler(workspaces))
+      _ <- McpServer.init(transport, config)(
+        FindSymbol.handler(workspaces),
+        ListModules.handler(workspaces),
+        Compile.fileHandler(workspaces),
+        Compile.moduleHandler(workspaces),
+        Compile.fullHandler(workspaces)
+      )
       _ <- transport.awaitEnd
     yield ()
 end KometaServer

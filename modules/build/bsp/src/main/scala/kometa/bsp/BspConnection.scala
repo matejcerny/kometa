@@ -5,34 +5,56 @@ import kyo.*
 /** sbt could not be reached, or its build failed to load. */
 final case class ConnectionFailed(message: String) derives CanEqual
 
-/** The BSP connection's state: calls wait while it connects and fail at once after it failed. */
+/** The BSP connection's state: the first call connects, calls wait while it connects and fail at once after it failed.
+  * sbt closing the connection makes the next call connect again. Once the scope closes, calls fail at once.
+  */
 final class BspConnection private (
     connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]),
-    // Pending while connecting or reloading, then the client or the error.
-    state: AtomicRef[Promise[BspClient, Abort[ConnectionFailed]]],
-    // Owns the open connection's scope; interrupting it closes the connection.
-    connection: AtomicRef[Fiber[Unit, Any]]
+    state: AtomicRef[BspConnection.State],
+    connection: AtomicRef[BspConnection.Connection]
 ):
+  import BspConnection.Connection
+  import BspConnection.State
 
   // A waiter's interrupt would otherwise complete the shared promise.
   def client(using Frame): BspClient < (Async & Abort[ConnectionFailed]) =
-    state.get.map(_.uninterruptible.map(_.get))
+    started.map(_.uninterruptible.map(_.get))
 
-  /** Reloads a ready build, or reconnects and reloads after a failure. A call during a connect or import joins it. */
+  /** Reloads a ready build, or reconnects and reloads after a failure; when not started it only connects. A call during
+    * a connect or import joins it.
+    */
   def importBuild(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
-    for
-      current <- state.get
-      settled <- current.done
-      // Runs on its own fiber, so cancelling the caller can't leave the state pending.
-      _ <- if settled then Async.uninterruptible(claim(current)) else Kyo.unit
-      _ <- client
-    yield ()
+    state.get.map(claimSettled).andThen(client).unit
 
-  private def claim(settled: Promise[BspClient, Abort[ConnectionFailed]])(using Frame): Unit < Async =
+  /** The current promise, connecting first when not started. */
+  private def started(using Frame): Promise[BspClient, Abort[ConnectionFailed]] < Async =
+    state.get.map:
+      case State.Started(outcome) => outcome
+      case State.NotStarted       =>
+        Promise
+          .init[BspClient, Abort[ConnectionFailed]]
+          .map: first =>
+            // Runs on its own fiber, so cancelling the caller can't leave the state pending.
+            Async.uninterruptible(connect(first)).andThen(started)
+
+  private def connect(first: Promise[BspClient, Abort[ConnectionFailed]])(using Frame): Unit < Async =
+    state
+      .compareAndSet(State.NotStarted, State.Started(first))
+      .map(claimed => if claimed then reconnect(first, reload = false) else Kyo.unit)
+
+  private def claimSettled(current: State)(using Frame): Unit < Async =
+    current match
+      case State.NotStarted       => Kyo.unit
+      case started: State.Started =>
+        started.outcome.done.map: settled =>
+          // Runs on its own fiber, so cancelling the caller can't leave the state pending.
+          if settled then Async.uninterruptible(claim(started)) else Kyo.unit
+
+  private def claim(settled: State.Started)(using Frame): Unit < Async =
     for
-      outcome <- Abort.run[ConnectionFailed](settled.get)
+      outcome <- Abort.run[ConnectionFailed](settled.outcome.get)
       next <- Promise.init[BspClient, Abort[ConnectionFailed]]
-      claimed <- state.compareAndSet(settled, next)
+      claimed <- state.compareAndSet(settled, State.Started(next))
       _ <- if claimed then start(outcome, next) else Kyo.unit
     yield ()
 
@@ -47,13 +69,17 @@ final class BspConnection private (
       Frame
   ): Unit < Async =
     for
-      previous <- connection.get
-      _ <- previous.interrupt
       opened <- Fiber.initUnscoped(Scope.run(open(next, reload)))
-      _ <- connection.set(opened)
+      // One swap: a concurrent close either gets `opened` or leaves it to this.
+      previous <- connection.getAndUpdate:
+        case Connection.Open(_) => Connection.Open(opened)
+        case Connection.Closed  => Connection.Closed
+      _ <- previous match
+        case Connection.Open(fiber) => fiber.interrupt.unit
+        case Connection.Closed      => opened.interrupt.andThen(settle(next, Result.fail(BspConnection.shutDown)))
     yield ()
 
-  /** Keeps the connection open until its fiber is interrupted. */
+  /** Keeps the connection open until sbt closes it or the fiber is interrupted. */
   private def open(next: Promise[BspClient, Abort[ConnectionFailed]], reload: Boolean)(using
       Frame
   ): Unit < (Async & Scope) =
@@ -64,8 +90,16 @@ final class BspConnection private (
           .map(client => if reload then BspConnection.reload(client) else client)
       )
       .map:
-        case Result.Success(client) => settle(next, Result.succeed(client)).andThen(Async.never[Unit])
-        case failure                => settle(next, failure)
+        case Result.Success(client) =>
+          settle(next, Result.succeed(client)).andThen(client.awaitClosed).andThen(forget)
+        case failure => settle(next, failure)
+
+  /** A reload still running on the closed connection fails by itself. */
+  private def forget(using Frame): Unit < Sync =
+    state.get.map:
+      case State.NotStarted                 => Kyo.unit
+      case started @ State.Started(outcome) =>
+        outcome.done.map(settled => if settled then state.compareAndSet(started, State.NotStarted).unit else Kyo.unit)
 
   private def settle(
       next: Promise[BspClient, Abort[ConnectionFailed]],
@@ -76,22 +110,36 @@ final class BspConnection private (
     next.completeDiscard(result.mapError(BspConnection.failed).map(client => client: BspClient < Any))
 
   private def close(using Frame): Unit < Sync =
-    connection.get.map(_.interrupt).unit
+    connection
+      .getAndSet(Connection.Closed)
+      .map:
+        case Connection.Open(fiber) => fiber.interrupt.unit
+        case Connection.Closed      => Kyo.unit
 end BspConnection
 
 object BspConnection:
 
-  /** Starts connecting in the background. `connector` opens a client and runs again on each reconnect. */
+  private enum State:
+    case NotStarted
+    // Pending while connecting or reloading, then the client or the error.
+    case Started(outcome: Promise[BspClient, Abort[ConnectionFailed]])
+
+  private enum Connection:
+    // Owns the open connection's scope; interrupting it closes the connection.
+    case Open(fiber: Fiber[Unit, Any])
+    case Closed
+
+  private[bsp] val shutDown: ConnectionFailed = ConnectionFailed("Kometa is shutting down.")
+
+  /** Connects on the first call. `connector` opens a client and runs again on each reconnect. */
   def init(connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]))(using
       Frame
-  ): BspConnection < (Async & Scope) =
+  ): BspConnection < (Sync & Scope) =
     for
-      first <- Promise.init[BspClient, Abort[ConnectionFailed]]
-      state <- AtomicRef.init(first)
-      connection <- AtomicRef.init(Fiber.unit)
+      state <- AtomicRef.init[State](State.NotStarted)
+      connection <- AtomicRef.init[Connection](Connection.Open(Fiber.unit))
       bsp = BspConnection(connector, state, connection)
       _ <- Scope.ensure(bsp.close)
-      _ <- bsp.reconnect(first, reload = false)
     yield bsp
 
   private def reload(client: BspClient)(using Frame): BspClient < (Async & Abort[ConnectionFailed]) =

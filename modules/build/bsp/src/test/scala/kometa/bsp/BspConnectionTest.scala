@@ -7,6 +7,60 @@ import kyo.test.*
 class BspConnectionTest extends Test[Any]:
   private val workspace = Path("/work")
 
+  "nothing connects before the first call" in:
+    for
+      sbt <- FakeSbt.init()
+      connection <- BspConnection.init(sbt.connector(workspace))
+      // Gives an eager connect time to start.
+      _ <- Async.sleep(50.millis)
+      before <- sbt.servers
+      _ <- connection.client
+      after <- sbt.servers
+    yield
+      assert(before.isEmpty, before.size.toString)
+      assert(after.size == 1, after.size.toString)
+
+  "sbt closing a ready connection makes the next call connect again, without a reload" in:
+    for
+      sbt <- FakeSbt.init()
+      connection <- BspConnection.init(sbt.connector(workspace))
+      _ <- connection.client
+      first <- firstServer(sbt)
+      _ <- first.close
+      _ <- sbt.awaitClosed(1)
+      _ <- connection.client
+      servers <- sbt.servers
+      received <- servers.last.received
+    yield
+      assert(servers.size == 2, servers.size.toString)
+      assert(!received.exists(_.method == "workspace/reload"), received.toString)
+
+  "sbt closing the connection after a reload makes the next call connect again" in:
+    for
+      sbt <- FakeSbt.init()
+      connection <- BspConnection.init(sbt.connector(workspace))
+      _ <- connection.importBuild
+      _ <- connection.importBuild
+      first <- firstServer(sbt)
+      _ <- first.close
+      _ <- sbt.awaitClosed(1)
+      _ <- connection.client
+      servers <- sbt.servers
+    yield assert(servers.size == 2, servers.size.toString)
+
+  "sbt closing the connection after a failed reload makes the next call connect again" in:
+    for
+      sbt <- FakeSbt.init(failedReloads = Set(1))
+      connection <- BspConnection.init(sbt.connector(workspace))
+      _ <- connection.client
+      _ <- Abort.run(connection.importBuild)
+      first <- firstServer(sbt)
+      _ <- first.close
+      _ <- sbt.awaitClosed(1)
+      _ <- connection.client
+      servers <- sbt.servers
+    yield assert(servers.size == 2, servers.size.toString)
+
   "calls wait while connecting" in:
     for
       sbt <- FakeSbt.init()
@@ -186,16 +240,11 @@ class BspConnectionTest extends Test[Any]:
       servers <- sbt.servers
     yield assert(servers.size == 1)
 
-  "an import-build during the first connect joins it, without a reload" in:
+  "an import-build before any call only connects" in:
     for
       sbt <- FakeSbt.init()
-      release <- Latch.init(1)
-      connection <- BspConnection.init(release.await.andThen(sbt.connector(workspace)))
-      importing <- Fiber.initUnscoped(connection.importBuild)
-      // Lets `importing` find the connect running.
-      _ <- Async.sleep(50.millis)
-      _ <- release.release
-      _ <- importing.get
+      connection <- BspConnection.init(sbt.connector(workspace))
+      _ <- connection.importBuild
       servers <- sbt.servers
       received <- servers.head.received
     yield
@@ -273,11 +322,25 @@ class BspConnectionTest extends Test[Any]:
       _ <- Scope.run(
         BspConnection
           .init(sbt.connector(workspace))
+          .map(connection => Fiber.init(connection.client))
           .andThen(firstServer(sbt))
           .map(_.awaitReceived("build/initialize"))
       )
       _ <- sbt.awaitClosed(1)
     yield succeed
+
+  "a call after the scope closed fails at once and leaves no connection open" in:
+    for
+      live <- AtomicInt.init
+      connector = Scope
+        .acquireRelease(live.incrementAndGet)(_ => live.decrementAndGet)
+        .andThen(Async.never[BspClient])
+      connection <- Scope.run(BspConnection.init(connector))
+      failed <- Async.timeout(1.second)(Abort.run(connection.client))
+      // Gives a leaked connection time to open.
+      _ <- Async.sleep(50.millis)
+      _ <- Async.timeout(1.second)(awaitZero(live))
+    yield assert(failed.failure == Present(BspConnection.shutDown), failed.toString)
 
   /** Imports a ready build whose server fails the reload after publishing `diagnostics`. */
   private def reloadFailure(diagnostics: (String, String)*)(using
@@ -313,6 +376,9 @@ class BspConnectionTest extends Test[Any]:
       _.headOption match
         case Some(server) => server
         case None         => Async.sleep(1.millis).andThen(firstServer(sbt))
+
+  private def awaitZero(counter: AtomicInt)(using Frame): Unit < Async =
+    counter.get.map(current => if current == 0 then Kyo.unit else Async.sleep(1.millis).andThen(awaitZero(counter)))
 
   private def holdReply(held: String, release: Latch)(method: String)(using Frame): Unit < Async =
     if method == held then release.await else ()

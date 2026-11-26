@@ -3,8 +3,11 @@ package kometa.bsp
 import kyo.*
 
 /** The sbt side of a BSP connection, answering requests with canned JSON. */
-final class FakeBspServer(log: AtomicRef[Chunk[FakeBspServer.Received]]):
+final class FakeBspServer(log: AtomicRef[Chunk[FakeBspServer.Received]], transport: JsonRpcTransport):
   def received(using Frame): Chunk[FakeBspServer.Received] < Sync = log.get
+
+  /** Ends the connection, as sbt dying does. */
+  def close(using Frame): Unit < Async = transport.close
 
   /** Waits until `method` arrives: inbound notifications are handled on a separate fiber. */
   def awaitReceived(method: String)(using Frame): Unit < Async =
@@ -74,7 +77,7 @@ object FakeBspServer:
         JsonRpcRoute.notification[Structure.Value](method)((params, _) => record(method, params).unit)
       handler <- JsonRpcHandler.init(transport, requestRoutes ++ notificationRoutes)
       _ <- handlerPromise.complete(Result.succeed(handler))
-    yield FakeBspServer(log)
+    yield FakeBspServer(log, transport)
 
   /** A client connected to a fake server, with the handshake done. */
   def connect(

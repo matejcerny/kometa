@@ -60,7 +60,7 @@ lazy val buildBspIt = project
 
 lazy val server = project
   .in(file("server"))
-  .dependsOn(core % "compile->compile;test->test", langScala3, buildBsp)
+  .dependsOn(core % "compile->compile;test->test", langScala3, buildBsp % "compile->compile;test->test")
   .settings(
     name := "kometa-server",
     libraryDependencies ++= Seq(Dependencies.kyoMcp, Dependencies.kyoTestApi, Dependencies.kyoTestRunner)

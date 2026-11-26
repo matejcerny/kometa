@@ -2,6 +2,11 @@ package kometa.server
 
 import kometa.TestRepository.*
 import kometa.bsp.BspClient
+import kometa.bsp.BuildTargetId
+import kometa.bsp.ConnectionFailed
+import kometa.bsp.FakeBspServer
+import kometa.bsp.FileUri
+import kometa.bsp.WirePair
 import kyo.*
 import kyo.test.*
 
@@ -23,7 +28,7 @@ class KometaServerTest extends Test[Any]:
       val lines = output.stdOut.linesIterator.toList
       assert(lines.size == 1 && lines.head.contains(""""name":"kometa""""), output.toString)
 
-  "starts connecting to sbt in every workspace at launch and answers meanwhile" in:
+  "starts no sbt at launch" in:
     for
       first <- gitRepository
       second <- gitRepository
@@ -34,7 +39,7 @@ class KometaServerTest extends Test[Any]:
       )
       connected <- started.get
     yield assert(
-      connected == Set(first, second) && output.stdOut.contains(""""name":"kometa""""),
+      connected.isEmpty && output.stdOut.contains(""""name":"kometa""""),
       s"$connected\n$output"
     )
 
@@ -50,7 +55,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(repository))))
     yield assert(output.stdOut.linesIterator.exists(_.contains(""""id":2""")), output.toString)
 
-  "lists find-symbol as read-only, with query required" in:
+  "lists the tools with their arguments, find-symbol and list-modules as read-only" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       repository <- gitRepository
@@ -68,12 +73,41 @@ class KometaServerTest extends Test[Any]:
           name = "find-symbol",
           inputSchema = InputSchema(properties, required = Chunk("query")),
           annotations = Annotations(readOnlyHint = true)
+        ),
+        ListedTool(
+          name = "list-modules",
+          inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
+          annotations = Annotations(readOnlyHint = true)
+        ),
+        ListedTool(
+          name = "compile-file",
+          inputSchema = InputSchema(Map("path" -> Property("string")) ++ outputArguments, required = Chunk("path")),
+          annotations = compileAnnotations
+        ),
+        ListedTool(
+          name = "compile-module",
+          inputSchema = InputSchema(
+            Map("workspace" -> Property("string"), "module" -> Property("string")) ++ outputArguments,
+            required = Chunk("workspace", "module")
+          ),
+          annotations = compileAnnotations
+        ),
+        ListedTool(
+          name = "compile-full",
+          inputSchema = InputSchema(
+            Map(
+              "workspace" -> Property("string"),
+              "platform" -> Property(oneOf = Chunk(PropertyType("string"), PropertyType("null")))
+            ) ++ outputArguments,
+            required = Chunk("workspace")
+          ),
+          annotations = compileAnnotations
         )
       )
       assert(tools == Result.succeed(expected), s"$tools\n$output")
     end for
 
-  "find-symbol's description ends with every workspace's name and path" in:
+  "every tool's description ends with every workspace's name and path" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       first <- gitRepository
@@ -177,6 +211,152 @@ class KometaServerTest extends Test[Any]:
         toolResult.isError && text.startsWith(s"Skipped ${folder.name.getOrElse("")}: git ls-files failed in $folder: ")
       assert(failed, s"$result\n$output")
 
+  "list-modules lists the named workspace's modules from its sbt" in:
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1))))
+      arguments = s"""{"workspace":"${repository.name.getOrElse("")}"}"""
+      (output, _) <- Console.withOut(
+        Console.withIn(listModules(arguments))(serve(Chunk(repository), sbt))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "core  JVM")), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "list-modules answers an unknown workspace with an error listing the known names" in:
+    for
+      repository <- gitRepository
+      (output, _) <- Console.withOut(
+        Console.withIn(listModules("""{"workspace":"missing"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(
+        Chunk(TextContent("text", s"Unknown workspaces: missing. Known: ${repository.name.getOrElse("")}.")),
+        isError = true
+      )
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "list-modules answers sbt's error when the build fails to load" in:
+    val failing: Workspaces.Connector = _ => Abort.fail(ConnectionFailed("build.sbt:3: error: not found: value foo"))
+    for
+      repository <- gitRepository
+      (output, _) <- Console.withOut(
+        Console.withIn(listModules(s"""{"workspace":"$repository"}"""))(serve(Chunk(repository), failing))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected =
+        ToolResult(Chunk(TextContent("text", "build.sbt:3: error: not found: value foo")), isError = true)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "compile-file compiles the module holding the file, given a path relative to the working folder" in:
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(repository, "core/src/A.scala")
+      cwd <- Path.cwd.map(real)
+      relative = (Chunk.fill(cwd.parts.size)("..") ++ (repository / "core/src/A.scala").parts).mkString("/")
+      sources = s"""{"items":[${sourcesItem("core", repository / "core/src")},
+                   |${sourcesItem("other", repository / "other/src")}]}""".stripMargin
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(
+            scalaTarget("core", platform = 1),
+            scalaTarget("other", platform = 1)
+          ),
+          "buildTarget/sources" -> sources
+        )
+      )
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("compile-file", s"""{"path":"$relative"}"""))(serve(Chunk(repository), sbt))
+      )
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "Compiled.")), isError = false)
+      assert(
+        result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#core/Compile")),
+        s"$result\n$compiled\n$output"
+      )
+
+  "compile-file answers a file outside every workspace with the workspaces and their paths" in:
+    for
+      repository <- gitRepository.map(real)
+      outside <- Path.run(Path.tempDir("kometa-outside")).map(real)
+      _ <- write(outside, "A.scala")
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("compile-file", s"""{"path":"$outside/A.scala"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val message =
+        s"$outside/A.scala is outside every workspace. Workspaces: ${repository.name.getOrElse("")} ($repository)."
+      val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "compile-file answers a missing file with an error" in:
+    for
+      repository <- gitRepository.map(real)
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("compile-file", s"""{"path":"$repository/A.scala"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", s"$repository/A.scala: no such file")), isError = true)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "compile-module compiles the named module and shows the errors sbt published" in:
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(
+            scalaTarget("core", platform = 1),
+            scalaTarget("other", platform = 1)
+          ),
+          "buildTarget/compile" -> """{"statusCode":2}"""
+        ),
+        beforeCompileReply = _ => Chunk(FakeBspServer.publishDiagnostics("A.scala", reset = true, "boom"))
+      )
+      arguments = s"""{"workspace":"${repository.name.getOrElse("")}","module":"core"}"""
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("compile-module", arguments))(serve(Chunk(repository), sbt))
+      )
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Compilation failed.\n/work/core/src/main/scala/A.scala:2:3: error: boom"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(
+        result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#core/Compile")),
+        s"$result\n$compiled\n$output"
+      )
+
+  "compile-full compiles the modules of the platform given" in:
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      targets = buildTargets(scalaTarget("core", platform = 1), scalaTarget("coreJS", platform = 2))
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> targets))
+      arguments = s"""{"workspace":"$repository","platform":"JS"}"""
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("compile-full", arguments))(serve(Chunk(repository), sbt))
+      )
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "Compiled.")), isError = false)
+      assert(
+        result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#coreJS/Compile")),
+        s"$result\n$compiled\n$output"
+      )
+
   "logs to a file of its own in the log folder, its workspaces first, nothing in the workspaces" in:
     for
       first <- gitRepository
@@ -202,9 +382,55 @@ class KometaServerTest extends Test[Any]:
   ): Unit < (Async & Scope & Abort[FileSystemException]) =
     Path.run(Path.tempDir("kometa-logs")).map(KometaServer.serve(workspaces, connector, _))
 
-  private def findSymbol(arguments: String): Chunk[String] =
+  private val outputArguments = Map("limit" -> Property("integer"), "fullMessages" -> Property("boolean"))
+
+  private val compileAnnotations =
+    Annotations(readOnlyHint = false, destructiveHint = Present(false), idempotentHint = Present(true))
+
+  // sbt reports real paths; macOS temp folders are symbolic links.
+  private def real(path: Path)(using Frame): Path < (Async & Abort[FileSystemException]) =
+    Path.runReadOnly(path.realPath)
+
+  /** A fake sbt per connection attempt, each added to `servers`. */
+  private def fakeSbt(
+      servers: AtomicRef[Chunk[FakeBspServer]],
+      replies: Map[String, String],
+      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty
+  ): Workspaces.Connector = workspace =>
+    for
+      (clientSide, serverSide) <- WirePair.init
+      server <- FakeBspServer.init(serverSide, replies, beforeCompileReply = beforeCompileReply)
+      _ <- servers.updateAndGet(_.append(server))
+      client <- BspClient.init(clientSide, workspace)
+    yield client
+
+  /** The targets of each compile request, in order. */
+  private def compiledTargets(servers: AtomicRef[Chunk[FakeBspServer]])(using Frame): Chunk[Chunk[String]] < Sync =
+    servers.get
+      .map(Kyo.foreach(_)(_.received))
+      .map:
+        _.flatten
+          .filter(_.method == "buildTarget/compile")
+          .map(entry => Structure.decode[CompileRequest](entry.params).toMaybe.fold(Chunk.empty)(_.targets.map(_.uri)))
+
+  private def scalaTarget(name: String, platform: Int): String =
+    s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name","tags":[],"languageIds":["scala"],
+       |"dependencies":[],"capabilities":{},"dataKind":"scala",
+       |"data":{"scalaVersion":"3.9.0","platform":$platform}}""".stripMargin
+
+  private def buildTargets(targets: String*): String = targets.mkString("""{"targets":[""", ",", "]}")
+
+  private def sourcesItem(module: String, folder: Path): String =
+    s"""{"target":{"uri":"file:/work/#$module/Compile"},
+       |"sources":[{"uri":"${FileUri.fromPath(folder)}","kind":2,"generated":false}]}""".stripMargin
+
+  private def findSymbol(arguments: String): Chunk[String] = toolCall("find-symbol", arguments)
+
+  private def listModules(arguments: String): Chunk[String] = toolCall("list-modules", arguments)
+
+  private def toolCall(tool: String, arguments: String): Chunk[String] =
     val call =
-      s"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find-symbol","arguments":$arguments}}"""
+      s"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"$tool","arguments":$arguments}}"""
     Chunk(initialize, initialized, call)
 
   private def secondReply(output: Console.Out): String =
@@ -220,8 +446,18 @@ final private case class ToolsReply(result: ToolList) derives Schema
 final private case class ToolList(tools: Chunk[ListedTool]) derives Schema
 final private case class ListedTool(name: String, inputSchema: InputSchema, annotations: Annotations) derives Schema
 final private case class InputSchema(properties: Map[String, Property], required: Chunk[String]) derives Schema
-final private case class Property(`type`: String) derives Schema
-final private case class Annotations(readOnlyHint: Boolean) derives Schema
+final private case class Property(`type`: Maybe[String] = Absent, oneOf: Chunk[PropertyType] = Chunk.empty)
+    derives Schema
+private object Property:
+  def apply(`type`: String): Property = Property(`type` = Present(`type`))
+final private case class PropertyType(`type`: String) derives Schema
+final private case class Annotations(
+    readOnlyHint: Boolean,
+    destructiveHint: Maybe[Boolean] = Absent,
+    idempotentHint: Maybe[Boolean] = Absent
+) derives Schema
+
+final private case class CompileRequest(targets: Chunk[BuildTargetId], originId: String) derives Schema
 
 final private case class DescribedToolsReply(result: DescribedToolList) derives Schema
 final private case class DescribedToolList(tools: Chunk[DescribedTool]) derives Schema

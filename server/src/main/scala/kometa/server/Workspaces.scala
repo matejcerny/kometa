@@ -35,7 +35,7 @@ end Workspaces
 object Workspaces:
   type Connector = Path => BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed])
 
-  /** Starts indexing and connecting to sbt in every workspace, in the background. */
+  /** Starts indexing every workspace in the background; sbt starts on a workspace's first BSP call. */
   def init(paths: Chunk[Path], connector: Connector)(using Frame): Workspaces < (Async & Scope) =
     Kyo
       .foreach(paths): path =>

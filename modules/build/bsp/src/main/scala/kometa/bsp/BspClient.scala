@@ -8,8 +8,12 @@ final class BspClient private (
     handler: JsonRpcHandler,
     store: DiagnosticsStore,
     progress: ProgressListeners,
-    compileCount: AtomicLong
+    compileCount: AtomicLong,
+    closed: Latch
 ):
+
+  /** Waits until the connection ends, from either side. */
+  def awaitClosed(using Frame): Unit < Async = closed.await
 
   def modules(using Frame): Chunk[Module] < (Async & Abort[JsonRpcError | Closed | UnsupportedBuildTarget]) =
     handler
@@ -82,24 +86,32 @@ object BspClient:
       store <- DiagnosticsStore.init
       progress <- ProgressListeners.init
       compileCount <- AtomicLong.init
-      handler <- JsonRpcHandler.init(tap(transport, store, progress))
+      closed <- Latch.init(1)
+      handler <- JsonRpcHandler.init(tap(transport, store, progress, closed))
       _ <- handler.call[InitializeBuildParams, Structure.Value]("build/initialize", params)
       _ <- handler.notify("build/initialized", ())
-    yield BspClient(handler, store, progress, compileCount)
+    yield BspClient(handler, store, progress, compileCount, closed)
   end init
 
   /** Handles diagnostics and progress in wire order, so the compile reply that follows can't overtake them.
     *
     * `JsonRpcHandler` completes a call on its reply but runs notification routes on another fiber.
     */
-  private def tap(transport: JsonRpcTransport, store: DiagnosticsStore, progress: ProgressListeners): JsonRpcTransport =
+  private def tap(
+      transport: JsonRpcTransport,
+      store: DiagnosticsStore,
+      progress: ProgressListeners,
+      closed: Latch
+  ): JsonRpcTransport =
     new JsonRpcTransport:
       def send(envelope: JsonRpcEnvelope)(using Frame): Unit < (Async & Abort[Closed | JsonRpcError]) =
         progress.sent(envelope).andThen(transport.send(envelope))
       def incoming(using Frame): Stream[JsonRpcEnvelope, Async & Abort[Closed]] =
-        transport.incoming.map: received =>
-          val envelope = NullResult.repair(received)
-          store.record(envelope).andThen(progress.deliver(envelope)).andThen(envelope)
+        transport.incoming
+          .map: received =>
+            val envelope = NullResult.repair(received)
+            store.record(envelope).andThen(progress.deliver(envelope)).andThen(envelope)
+          .handle(Sync.ensure(closed.release)(_))
       def close(using Frame): Unit < Async = transport.close
 
   private def compileStatus(statusCode: Int): CompileStatus = statusCode match

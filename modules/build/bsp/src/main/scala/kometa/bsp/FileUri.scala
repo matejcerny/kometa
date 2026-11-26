@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import kyo.*
 import scala.util.matching.Regex
 
-private[bsp] object FileUri:
+object FileUri:
   private val unescaped: Set[Char] = (('a' to 'z') ++ ('A' to 'Z') ++ ('0' to '9') ++ "-._~/").toSet
   private val escapedRun = "(%[0-9A-Fa-f]{2})+".r
 
