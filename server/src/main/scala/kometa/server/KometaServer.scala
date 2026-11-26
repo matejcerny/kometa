@@ -1,12 +1,5 @@
 package kometa.server
 
-import kometa.GitFailed
-import kometa.GitFiles
-import kometa.SymbolIndex
-import kometa.bsp.BspClient
-import kometa.bsp.BspConnection
-import kometa.bsp.ConnectionFailed
-import kometa.scala3.Scala3Language
 import kyo.*
 
 object KometaServer:
@@ -15,29 +8,32 @@ object KometaServer:
     .withServerInfo(McpInfo(name = "kometa", version = "0.1.0"))
     .withJsonRpc(McpConfig.defaultJsonRpcConfig.unknownMethod(JsonRpcUnknownMethodPolicy.minimal))
 
-  /** Serves MCP over stdin and stdout until stdin closes, logging to `.local/state/kometa/` in the workspace.
+  /** Serves MCP over stdin and stdout until stdin closes, logging to a file of its own in `logFolder`.
     *
-    * Indexing and `connector` start in the background.
+    * Indexing and `connector` start in the background in every workspace, and deleting old logs in `logFolder`.
     */
-  def serve(workspace: Path, connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]))(
-      using Frame
-  ): Unit < (Async & Abort[GitFailed | FileSystemException]) =
-    for
-      _ <- GitFiles.list(workspace)
-      log <- FileLog.init(workspace / ".local" / "state" / "kometa")
-      _ <- Log.let(log)(Log.info(s"Serving $workspace").andThen(Scope.run(serveStdio(workspace, connector))))
-    yield ()
+  def serve(workspaces: Chunk[Path], connector: Workspaces.Connector, logFolder: Path)(using
+      Frame
+  ): Unit < (Async & Abort[FileSystemException]) =
+    FileLog
+      .init(logFolder)
+      .map: log =>
+        Log.let(log):
+          Scope.run:
+            for
+              _ <- Log.info(s"Serving ${workspaces.mkString(", ")}")
+              _ <- Fiber.init(FileLog.deleteOld(logFolder))
+              _ <- serveStdio(workspaces, connector)
+            yield ()
 
-  private[server] def serveStdio(
-      workspace: Path,
-      connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed])
-  )(using Frame): Unit < (Async & Scope) =
+  private[server] def serveStdio(paths: Chunk[Path], connector: Workspaces.Connector)(using
+      Frame
+  ): Unit < (Async & Scope) =
     for
-      index <- SymbolIndex.init(workspace, Chunk(Scala3Language))
-      _ <- BspConnection.init(connector)
+      workspaces <- Workspaces.init(paths, connector)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
-      _ <- McpServer.init(transport, config)(FindSymbol.handler(index))
+      _ <- McpServer.init(transport, config)(FindSymbol.handler(workspaces))
       _ <- transport.awaitEnd
     yield ()
 end KometaServer

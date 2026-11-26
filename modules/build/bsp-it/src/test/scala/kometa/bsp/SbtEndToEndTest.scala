@@ -8,14 +8,25 @@ class Sbt1EndToEndTest
       "1.12.9",
       // sbt 1.x fails the request instead of answering `statusCode: 2`.
       failedCompile = CompileStatus.Failed("(Compile / compileIncremental) Compilation failed"),
-      notFound = "not found: value notASetting"
+      notFound = "not found: value notASetting",
+      diagnosticsToEveryClient = true
     )
 
 class Sbt2EndToEndTest
-    extends SbtEndToEndTest("2.1.0", failedCompile = CompileStatus.Error, notFound = "Not found: notASetting")
+    extends SbtEndToEndTest(
+      "2.1.0",
+      failedCompile = CompileStatus.Error,
+      notFound = "Not found: notASetting",
+      diagnosticsToEveryClient = false
+    )
 
 /** Runs against a real sbt: slow, and needs `sbt` on the `PATH`. */
-abstract class SbtEndToEndTest(sbtVersion: String, failedCompile: CompileStatus, notFound: String) extends Test[Any]:
+abstract class SbtEndToEndTest(
+    sbtVersion: String,
+    failedCompile: CompileStatus,
+    notFound: String,
+    diagnosticsToEveryClient: Boolean
+) extends Test[Any]:
   private val buildProperties = s"sbt.version=$sbtVersion\n"
   private val buildSbt = "scalaVersion := \"3.9.0\"\nscalacOptions += \"-Wunused:imports\"\n"
   private val brokenBuildSbt = buildSbt + "notASetting\n"
@@ -75,6 +86,37 @@ abstract class SbtEndToEndTest(sbtVersion: String, failedCompile: CompileStatus,
       _ <- connection.importBuild
       _ <- connection.client
     yield assert(failed.failure.exists(_.message.contains("notASetting")), failed.toString)
+
+  "two clients on one sbt server".slow.timeout(10.minutes) in:
+    for
+      workspace <- project(buildSbt)
+      cleanFile = workspace / "src" / "main" / "scala" / "Clean.scala"
+      first <- BspConnection.init(SbtConnector.connect(workspace)).map(_.client)
+      second <- BspConnection.init(SbtConnector.connect(workspace)).map(_.client)
+      modules <- first.modules
+      root = modules.filter(module => !module.isSbtBuild && module.id.uri.endsWith("/Compile")).map(_.id)
+      _ <- first.compile(root)
+      // The other client's notifications are not ordered with this client's reply.
+      _ <- Async.sleep(3.seconds)
+      secondAfterFirsts <- severities(second)
+      _ <- write(cleanFile, broken)
+      _ <- second.compile(root)
+      _ <- write(cleanFile, clean)
+      _ <- first.compile(root)
+      _ <- Async.sleep(3.seconds)
+      secondAfterFix <- severities(second)
+      concurrent <- Async.zip(first.compile(root), second.compile(root))
+    yield
+      val warned = Map("Warned.scala" -> Chunk(Severity.Warning))
+      if diagnosticsToEveryClient then
+        assert(secondAfterFirsts == warned, secondAfterFirsts.toString)
+        assert(secondAfterFix == warned, secondAfterFix.toString)
+      else
+        assert(secondAfterFirsts == Map.empty, secondAfterFirsts.toString)
+        // The fix compiled for the first client only, so the second keeps a stale error.
+        assert(secondAfterFix == Map("Clean.scala" -> Chunk(Severity.Error)), secondAfterFix.toString)
+      assert(concurrent == (CompileStatus.Ok, CompileStatus.Ok), concurrent.toString)
+    end for
 
   /** A fresh sbt project; its sbt server shuts down when the scope closes. */
   private def project(build: String)(using Frame): Path < (Async & Scope & Abort[FileSystemException]) =
