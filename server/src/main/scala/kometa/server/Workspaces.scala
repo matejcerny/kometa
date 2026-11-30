@@ -35,12 +35,43 @@ end Workspaces
 object Workspaces:
   type Connector = Path => BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed])
 
-  /** Starts indexing every workspace in the background; sbt starts on a workspace's first BSP call. */
-  def init(paths: Chunk[Path], connector: Connector)(using Frame): Workspaces < (Async & Scope) =
-    Kyo
-      .foreach(paths): path =>
+  /** Stops a workspace's sbt server. */
+  type Shutdown = Path => Unit < (Async & Abort[ConnectionFailed])
+
+  /** Starts indexing every workspace in the background; sbt starts on a workspace's first BSP call.
+    *
+    * When the scope closes, `shutdown` runs in each workspace whose sbt this process used, unless another running
+    * Kometa still uses it.
+    */
+  def init(paths: Chunk[Path], connector: Connector, shutdown: Shutdown)(using Frame): Workspaces < (Async & Scope) =
+    for
+      // Registered before the BSP connections, so it runs after they close.
+      _ <- Scope.ensure(Async.foreachDiscard(paths)(leave(_, shutdown)))
+      all <- Kyo.foreach(paths): path =>
         for
-          index <- SymbolIndex.init(path, Chunk(Scala3Language))
-          bsp <- BspConnection.init(connector(path))
+          build <- AtomicRef.init(Maybe.empty[BuildSources])
+          listings <- AtomicRef.init(Map.empty[Path, Chunk[Path]])
+          index <- SymbolIndex.init(path, Chunk(Scala3Language), BuildSources.files(path, build, listings))
+          bsp <- BspConnection.init(
+            join(path).andThen(connector(path)),
+            onLoad = client => BuildSources.refresh(path, client, build)
+          )
         yield Workspace(path.name.getOrElse(path.toString), path, index, bsp)
-      .map(Workspaces(_))
+    yield Workspaces(all)
+
+  private def join(path: Path)(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
+    Abort.recover[FileSystemException](error => Abort.fail(ConnectionFailed(error.getMessage)))(SbtClients.join(path))
+
+  private def leave(path: Path, shutdown: Shutdown)(using Frame): Unit < Async =
+    Abort.recover[FileSystemException](error =>
+      Log.warn(s"Could not update the sbt client files of $path: ${error.getMessage}")
+    ):
+      SbtClients.leave(path):
+        Log
+          .info(s"Stopping sbt in $path")
+          .andThen(
+            Abort.recover[ConnectionFailed](failed => Log.warn(s"Could not stop sbt in $path: ${failed.message}"))(
+              shutdown(path)
+            )
+          )
+end Workspaces

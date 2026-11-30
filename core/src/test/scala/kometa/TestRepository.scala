@@ -20,4 +20,9 @@ object TestRepository:
       Frame
   ): Unit < (Sync & Abort[FileSystemException]) =
     Path.run((repository / file).write(text, Path.WriteOptions(createFolders = true)))
+
+  def chmod(repository: Path, target: String, mode: String)(using
+      Frame
+  ): Unit < (Async & Abort[CommandException | Process.ExitCode]) =
+    Command("chmod", mode, target).cwd(repository).stdin("").waitForSuccess
 end TestRepository

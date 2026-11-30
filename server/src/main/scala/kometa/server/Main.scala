@@ -15,7 +15,7 @@ object Main extends KyoApp:
     for
       valid <- workspaces(args)
       logFolder <- FileLog.folder
-      _ <- KometaServer.serve(valid, SbtConnector.connect, logFolder)
+      _ <- KometaServer.serve(valid, SbtConnector.connect, SbtConnector.shutdown, logFolder)
     yield ()
 
   /** Real paths of the `--workspace` folders in argument order, or the current folder without arguments. */

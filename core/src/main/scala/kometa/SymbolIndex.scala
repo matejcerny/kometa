@@ -13,6 +13,7 @@ final case class IndexSnapshot(definitions: Chunk[Definition], failedFiles: Chun
 final class SymbolIndex private (
     workspace: Path,
     languages: Chunk[LanguageModule],
+    files: Chunk[Path] < (Async & Abort[GitFailed]),
     entries: AtomicRef[Map[Path, Entry]],
     warmUp: Fiber[Any, Abort[GitFailed]]
 ):
@@ -21,9 +22,9 @@ final class SymbolIndex private (
   def refresh(using Frame): IndexSnapshot < (Async & Abort[GitFailed]) =
     for
       _ <- warmUp.getResult
-      files <- GitFiles.list(workspace)
+      listed <- files
       previous <- entries.get
-      sources = files.flatMap(path => languages.find(_.handles(path)).map((path, _)))
+      sources = listed.flatMap(path => languages.find(_.handles(path)).map((path, _)))
       updated <- Async.foreach(sources)((path, language) => update(path, language, previous.get(path)))
       current = updated.flatten
       // A concurrent refresh may overwrite newer entries; the next refresh corrects them.
@@ -78,13 +79,17 @@ object SymbolIndex:
 
     def definitions: Chunk[Definition]
 
-  /** Starts indexing in the background. `languages` are tried in order; the first that handles a file parses it. */
-  def init(workspace: Path, languages: Chunk[LanguageModule])(using Frame): SymbolIndex < (Sync & Scope) =
+  /** Starts indexing in the background. `languages` are tried in order; the first that handles a file parses it.
+    * `files` lists the files to index, relative to `workspace`, on every refresh.
+    */
+  def init(workspace: Path, languages: Chunk[LanguageModule], files: Chunk[Path] < (Async & Abort[GitFailed]))(using
+      Frame
+  ): SymbolIndex < (Sync & Scope) =
     for
       entries <- AtomicRef.init(Map.empty[Path, Entry])
       // Shares `entries` with the returned index.
-      warmUp <- Fiber.init(SymbolIndex(workspace, languages, entries, Fiber.unit).refresh)
+      warmUp <- Fiber.init(SymbolIndex(workspace, languages, files, entries, Fiber.unit).refresh)
       // A waiter's interrupt would otherwise stop the indexing.
       waitable <- warmUp.uninterruptible
-    yield SymbolIndex(workspace, languages, entries, waitable)
+    yield SymbolIndex(workspace, languages, files, entries, waitable)
 end SymbolIndex

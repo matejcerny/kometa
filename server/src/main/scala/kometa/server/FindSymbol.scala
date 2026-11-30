@@ -31,7 +31,7 @@ private[server] object FindSymbol:
     McpHandler.toolRaw[Input](
       name = "find-symbol",
       description =
-        s"Finds definitions in the workspaces by name. Works before the build is loaded.\n${workspaces.listing}",
+        s"Finds definitions in the workspaces by name. Works before the build is loaded; once it is, also searches generated sources and skips Scala 2 modules.\n${workspaces.listing}",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       val (unknown, named) =

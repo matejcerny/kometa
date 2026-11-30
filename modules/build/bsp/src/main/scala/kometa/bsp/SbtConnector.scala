@@ -32,6 +32,10 @@ object SbtConnector:
       )
     yield client
 
+  /** Stops the workspace's sbt server, if one is running. */
+  def shutdown(workspace: Path)(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
+    runSbt(workspace, Chunk("sbt", "--client", "shutdown"))
+
   /** kyo replaces why the connection closed with its own `Closed`, so sbt's exit code and output say why. */
   private def quit(
       argv: Chunk[String],

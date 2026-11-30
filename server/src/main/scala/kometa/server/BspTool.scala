@@ -31,7 +31,7 @@ private[server] object BspTool:
       case Platform.Js     => "JS"
       case Platform.Native => "Native"
 
-  private def message(failure: Failure): String =
+  def message(failure: Failure): String =
     failure match
       case ConnectionFailed(message)          => message
       case error: JsonRpcError                => error.message

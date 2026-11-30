@@ -110,6 +110,24 @@ class BspConnectionTest extends Test[Any]:
       assert(servers.size == 1)
       assert(received.count(_.method == "workspace/reload") == 1, received.toString)
 
+  "onLoad runs after each connect and reload that succeeds, before calls get the client" in:
+    for
+      sbt <- FakeSbt.init(failedReloads = Set(1))
+      loads <- AtomicInt.init
+      connection <- BspConnection.init(sbt.connector(workspace), onLoad = _ => loads.incrementAndGet.unit)
+      _ <- connection.client
+      connected <- loads.get
+      _ <- Abort.run(connection.importBuild)
+      failedReload <- loads.get
+      _ <- connection.importBuild
+      reconnected <- loads.get
+      _ <- connection.importBuild
+      reloaded <- loads.get
+    yield assert(
+      connected == 1 && failedReload == 1 && reconnected == 2 && reloaded == 3,
+      s"$connected, $failedReload, $reconnected, $reloaded"
+    )
+
   "a failed reload fails calls with sbt's error, until import-build reconnects and closes the old connection" in:
     for
       sbt <- FakeSbt.init(failedReloads = Set(1))

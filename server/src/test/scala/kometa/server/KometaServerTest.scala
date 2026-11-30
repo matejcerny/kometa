@@ -17,6 +17,7 @@ class KometaServerTest extends Test[Any]:
 
   // Keeps real sbt out of the tests.
   private val connecting: Workspaces.Connector = _ => Async.never[BspClient]
+  private val noShutdown: Workspaces.Shutdown = _ => Kyo.unit
 
   "answers initialize as kometa and returns when stdin closes" in:
     for
@@ -28,19 +29,21 @@ class KometaServerTest extends Test[Any]:
       val lines = output.stdOut.linesIterator.toList
       assert(lines.size == 1 && lines.head.contains(""""name":"kometa""""), output.toString)
 
-  "starts no sbt at launch" in:
+  "starts no sbt at launch and stops none at exit" in:
     for
       first <- gitRepository
       second <- gitRepository
       started <- AtomicRef.init(Set.empty[Path])
+      stopped <- AtomicRef.init(Chunk.empty[Path])
       connector: Workspaces.Connector = path => started.updateAndGet(_ + path).andThen(connecting(path))
       (output, _) <- Console.withOut(
-        Console.withIn(Chunk(initialize))(serve(Chunk(first, second), connector))
+        Console.withIn(Chunk(initialize))(serve(Chunk(first, second), connector, recording(stopped)))
       )
       connected <- started.get
+      stoppedIn <- stopped.get
     yield assert(
-      connected.isEmpty && output.stdOut.contains(""""name":"kometa""""),
-      s"$connected\n$output"
+      connected.isEmpty && stoppedIn.isEmpty && output.stdOut.contains(""""name":"kometa""""),
+      s"$connected\n$stoppedIn\n$output"
     )
 
   "keeps serving after an unknown notification" in:
@@ -206,7 +209,7 @@ class KometaServerTest extends Test[Any]:
       folder <- Path.run(Path.tempDir("kometa-no-git"))
       (output, _) <- Console.withOut(
         Console.withIn(findSymbol("""{"query":"beta"}"""))(
-          Scope.run(KometaServer.serveStdio(Chunk(folder), connecting))
+          Scope.run(KometaServer.serveStdio(Chunk(folder), connecting, noShutdown))
         )
       )
     yield
@@ -440,7 +443,7 @@ class KometaServerTest extends Test[Any]:
       second <- gitRepository
       logFolder <- Path.run(Path.tempDir("kometa-logs"))
       _ <- Console.withOut(
-        Console.withIn(Chunk.empty[String])(KometaServer.serve(Chunk(first, second), connecting, logFolder))
+        Console.withIn(Chunk.empty[String])(KometaServer.serve(Chunk(first, second), connecting, noShutdown, logFolder))
       )
       _ <- Log.flush
       logs <- Path.runReadOnly(logFolder.list)
@@ -453,11 +456,63 @@ class KometaServerTest extends Test[Any]:
         s"$logs\n$text\n$status"
       )
 
+  "at exit, stops the sbt it used and deletes its client file" in:
+    for
+      repository <- gitRepository
+      stopped <- AtomicRef.init(Chunk.empty[Path])
+      stoppedIn <- exitAfterListModules(repository, stopped)
+      clients <- Path.runReadOnly(SbtClients.folder(repository).list)
+    yield assert(stoppedIn == Chunk(repository) && clients.isEmpty, s"$stoppedIn\n$clients")
+
+  "at exit, leaves sbt running while another running Kometa uses it, and git ignores the client files" in:
+    for
+      repository <- gitRepository
+      // Process 1, the system's init, is always running.
+      other = SbtClients.folder(repository) / "1"
+      _ <- Path.run(other.write(""))
+      stopped <- AtomicRef.init(Chunk.empty[Path])
+      stoppedIn <- exitAfterListModules(repository, stopped)
+      clients <- Path.runReadOnly(SbtClients.folder(repository).list)
+      status <- Command("git", "status", "--porcelain").cwd(repository).stdin("").text
+    yield assert(
+      stoppedIn.isEmpty && clients == Chunk(other) && status.isEmpty,
+      s"$stoppedIn\n$clients\n$status"
+    )
+
+  "at exit, a client file of a process no longer running doesn't keep sbt running" in:
+    for
+      repository <- gitRepository
+      exited <- Command("true").spawn.map(process => process.waitFor.andThen(process.pid))
+      _ <- Path.run((SbtClients.folder(repository) / exited.toString).write(""))
+      stopped <- AtomicRef.init(Chunk.empty[Path])
+      stoppedIn <- exitAfterListModules(repository, stopped)
+    yield assert(stoppedIn == Chunk(repository), stoppedIn.toString)
+
   // Logs to a fresh folder, not the user's.
-  private def serve(workspaces: Chunk[Path], connector: Workspaces.Connector = connecting)(using
+  private def serve(
+      workspaces: Chunk[Path],
+      connector: Workspaces.Connector = connecting,
+      shutdown: Workspaces.Shutdown = noShutdown
+  )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
+    Path.run(Path.tempDir("kometa-logs")).map(KometaServer.serve(workspaces, connector, shutdown, _))
+
+  private def recording(stopped: AtomicRef[Chunk[Path]]): Workspaces.Shutdown =
+    path => stopped.updateAndGet(_.append(path)).unit
+
+  /** Serves one `list-modules` on `repository`, then returns the workspaces `shutdown` ran in. */
+  private def exitAfterListModules(repository: Path, stopped: AtomicRef[Chunk[Path]])(using
       Frame
-  ): Unit < (Async & Scope & Abort[FileSystemException]) =
-    Path.run(Path.tempDir("kometa-logs")).map(KometaServer.serve(workspaces, connector, _))
+  ): Chunk[Path] < (Async & Scope & Abort[FileSystemException]) =
+    for
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1))))
+      _ <- Console.withOut(
+        Console.withIn(listModules(s"""{"workspace":"$repository"}"""))(
+          serve(Chunk(repository), sbt, recording(stopped))
+        )
+      )
+      stoppedIn <- stopped.get
+    yield stoppedIn
 
   private val outputArguments = Map("limit" -> Property("integer"), "fullMessages" -> Property("boolean"))
 

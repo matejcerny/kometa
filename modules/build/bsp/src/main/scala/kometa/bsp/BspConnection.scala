@@ -10,6 +10,7 @@ final case class ConnectionFailed(message: String) derives CanEqual
   */
 final class BspConnection private (
     connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]),
+    onLoad: BspClient => Unit < Async,
     state: AtomicRef[BspConnection.State],
     connection: AtomicRef[BspConnection.Connection]
 ):
@@ -62,8 +63,9 @@ final class BspConnection private (
       using Frame
   ): Unit < Async =
     outcome match
-      case Result.Success(client) => Abort.run[ConnectionFailed](BspConnection.reload(client)).map(settle(next, _))
-      case _                      => reconnect(next, reload = true)
+      case Result.Success(client) =>
+        Abort.run[ConnectionFailed](BspConnection.reload(client).map(loaded)).map(settle(next, _))
+      case _ => reconnect(next, reload = true)
 
   private def reconnect(next: Promise[BspClient, Abort[ConnectionFailed]], reload: Boolean)(using
       Frame
@@ -88,11 +90,14 @@ final class BspConnection private (
         connector
           // sbt keeps serving the last build that loaded, even after a failed reload.
           .map(client => if reload then BspConnection.reload(client) else client)
+          .map(loaded)
       )
       .map:
         case Result.Success(client) =>
           settle(next, Result.succeed(client)).andThen(client.awaitClosed).andThen(forget)
         case failure => settle(next, failure)
+
+  private def loaded(client: BspClient)(using Frame): BspClient < Async = onLoad(client).andThen(client)
 
   /** A reload still running on the closed connection fails by itself. */
   private def forget(using Frame): Unit < Sync =
@@ -131,14 +136,17 @@ object BspConnection:
 
   private[bsp] val shutDown: ConnectionFailed = ConnectionFailed("Kometa is shutting down.")
 
-  /** Connects on the first call. `connector` opens a client and runs again on each reconnect. */
-  def init(connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]))(using
-      Frame
-  ): BspConnection < (Sync & Scope) =
+  /** Connects on the first call. `connector` opens a client and runs again on each reconnect. `onLoad` runs after each
+    * connect or reload that succeeds, before waiting calls get the client.
+    */
+  def init(
+      connector: BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed]),
+      onLoad: BspClient => Unit < Async = _ => ()
+  )(using Frame): BspConnection < (Sync & Scope) =
     for
       state <- AtomicRef.init[State](State.NotStarted)
       connection <- AtomicRef.init[Connection](Connection.Open(Fiber.unit))
-      bsp = BspConnection(connector, state, connection)
+      bsp = BspConnection(connector, onLoad, state, connection)
       _ <- Scope.ensure(bsp.close)
     yield bsp
 

@@ -13,7 +13,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha\nbeta")
       _ <- write(repository, "README.md", text = "gamma")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       snapshot <- index.refresh
     yield
       val expected = Chunk(definition("alpha", line = 1), definition("beta", line = 2))
@@ -24,7 +24,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
       language = FakeLanguage()
-      _ <- SymbolIndex.init(repository, Chunk(language))
+      _ <- SymbolIndex.init(repository, Chunk(language), GitFiles.list(repository))
       _ <- awaitParses(language, count = 1)
     yield assert(language.parses.get == 1, language.parses.toString)
 
@@ -34,7 +34,7 @@ class SymbolIndexTest extends Test[Any]:
       _ <- write(repository, source, text = "alpha")
       // Slow enough that a refresh not waiting would parse the file again.
       language = FakeLanguage(parseMillis = 200)
-      index <- SymbolIndex.init(repository, Chunk(language))
+      index <- SymbolIndex.init(repository, Chunk(language), GitFiles.list(repository))
       snapshot <- index.refresh
     yield
       assert(names(snapshot) == Chunk("alpha"), snapshot.toString)
@@ -44,7 +44,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       _ <- index.refresh
       modified <- lastModified(repository)
       _ <- write(repository, source, text = "omega")
@@ -56,7 +56,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       _ <- index.refresh
       modified <- lastModified(repository)
       _ <- write(repository, source, text = "beta")
@@ -73,7 +73,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       _ <- index.refresh
       _ <- write(repository, source, text = "broken")
       failed <- index.refresh
@@ -89,7 +89,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
       _ <- git(repository, "add", source)
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       _ <- index.refresh
       _ <- Path.run((repository / source).remove)
       snapshot <- index.refresh
@@ -100,7 +100,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
       _ <- git(repository, "add", source)
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       _ <- index.refresh
       // Lets the temporary directory be removed even if the test fails.
       _ <- Scope.ensure(Abort.run(chmod(repository, target = "src", mode = "755")))
@@ -118,7 +118,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()))
+      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
       _ <- index.refresh
       _ <- write(repository, source, text = "beta")
       _ <- chmod(repository, target = source, mode = "000")
@@ -151,11 +151,6 @@ class SymbolIndexTest extends Test[Any]:
   private def awaitParses(language: FakeLanguage, count: Int)(using Frame): Unit < Async =
     if language.parses.get >= count then Kyo.unit
     else Async.sleep(1.millis).andThen(awaitParses(language, count))
-
-  private def chmod(repository: Path, target: String, mode: String)(using
-      Frame
-  ): Unit < (Async & Abort[CommandException | Process.ExitCode]) =
-    Command("chmod", mode, target).cwd(repository).stdin("").waitForSuccess
 
   private def lastModified(repository: Path)(using Frame): Long < (Sync & Abort[FileSystemException]) =
     Path.runReadOnly((repository / source).stat).map(_.lastModifiedMs)
