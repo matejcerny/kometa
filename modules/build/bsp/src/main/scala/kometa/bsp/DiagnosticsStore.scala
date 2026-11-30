@@ -1,11 +1,18 @@
 package kometa.bsp
 
 import kometa.bsp.DiagnosticsStore.*
+import kometa.bsp.Protocol.CompileParams
+import kometa.bsp.Protocol.CompileResult
 import kometa.bsp.Protocol.PublishDiagnosticsParams
 import kyo.*
 
-/** The last diagnostics sbt published, per build target and file. */
-final class DiagnosticsStore private (entries: AtomicRef[Map[Key, Chunk[Diagnostic]]]):
+/** The last diagnostics sbt published, per build target and file. `compiles` maps a compile request's ID to its
+  * targets.
+  */
+final class DiagnosticsStore private (
+    entries: AtomicRef[Map[Key, Chunk[Diagnostic]]],
+    compiles: AtomicRef[Map[JsonRpcId, Chunk[BuildTargetId]]]
+):
 
   def snapshot(using Frame): Chunk[FileDiagnostics] < Sync =
     entries.get.map: current =>
@@ -13,12 +20,41 @@ final class DiagnosticsStore private (entries: AtomicRef[Map[Key, Chunk[Diagnost
         current.collect:
           case ((target, fileUri), diagnostics) if diagnostics.nonEmpty => FileDiagnostics(target, fileUri, diagnostics)
 
+  /** Drops the errors stored for `targets`, keeping their warnings. */
+  private[bsp] def clearErrors(targets: Chunk[BuildTargetId])(using Frame): Unit < Sync =
+    val cleared = targets.toSet
+    entries
+      .updateAndGet(_.transform: (key, diagnostics) =>
+        if cleared.contains(key(0)) then diagnostics.filterNot(_.severity == Severity.Error) else diagnostics)
+      .unit
+
+  /** Call on each outgoing envelope before it's sent, so a compile's success clears errors in wire order. */
+  private[bsp] def sent(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
+    envelope match
+      case JsonRpcRequest(id, "buildTarget/compile", Present(params), _) =>
+        Structure.decode[CompileParams](params) match
+          case Result.Success(compile) => compiles.updateAndGet(_.updated(id, compile.targets)).unit
+          case _                       => ()
+      case _ => ()
+
+  /** A successful compile's reply drops its targets' errors: sbt 2 sends a compile's diagnostics only to the client
+    * that asked.
+    */
   private[bsp] def record(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
     envelope match
       case JsonRpcNotification("build/publishDiagnostics", Present(params), _) =>
         Structure.decode[PublishDiagnosticsParams](params) match
           case Result.Success(decoded) => entries.updateAndGet(publish(_, decoded)).unit
           case _                       => ()
+      case JsonRpcResponse(id, result, _, _) =>
+        compiles
+          .getAndUpdate(_.removed(id))
+          .map: requested =>
+            (requested.get(id), result.map(Structure.decode[CompileResult](_))) match
+              case (Some(targets), Present(Result.Success(compiled)))
+                  if BspClient.compileStatus(compiled.statusCode) == CompileStatus.Ok =>
+                clearErrors(targets)
+              case _ => ()
       case _ => ()
 
 end DiagnosticsStore
@@ -27,7 +63,10 @@ object DiagnosticsStore:
   private type Key = (BuildTargetId, String)
 
   def init(using Frame): DiagnosticsStore < Sync =
-    AtomicRef.init(Map.empty[Key, Chunk[Diagnostic]]).map(DiagnosticsStore(_))
+    for
+      entries <- AtomicRef.init(Map.empty[Key, Chunk[Diagnostic]])
+      compiles <- AtomicRef.init(Map.empty[JsonRpcId, Chunk[BuildTargetId]])
+    yield DiagnosticsStore(entries, compiles)
 
   private def publish(
       entries: Map[Key, Chunk[Diagnostic]],

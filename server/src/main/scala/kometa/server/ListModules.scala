@@ -17,7 +17,7 @@ private[server] object ListModules:
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       workspaces.find(input.workspace) match
-        case Present(workspace) => BspTool.run(workspace)(_.modules.map(reply))
+        case Present(workspace) => BspTool.run(workspace)((client, _) => client.modules.map(reply))
         case Absent             => ToolOutcome.error(workspaces.unknown(Chunk(input.workspace)))
 
   /** One line per module, by name: name, platform, then `sbt build` for the build definition. */

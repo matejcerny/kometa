@@ -14,6 +14,8 @@ enum CompileProgress derives CanEqual:
   case Progressed(taskId: String, message: Maybe[String], progress: Maybe[Long], total: Maybe[Long])
   case Finished(taskId: String, message: Maybe[String])
 
+  def message: Maybe[String]
+
 enum Severity derives CanEqual:
   case Error, Warning, Information, Hint
 

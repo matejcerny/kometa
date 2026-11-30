@@ -38,7 +38,8 @@ object KometaServer:
         ListModules.handler(workspaces),
         Compile.fileHandler(workspaces),
         Compile.moduleHandler(workspaces),
-        Compile.fullHandler(workspaces)
+        Compile.fullHandler(workspaces),
+        ImportBuild.handler(workspaces)
       )
       _ <- transport.awaitEnd
     yield ()

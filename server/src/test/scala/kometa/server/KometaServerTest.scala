@@ -102,6 +102,11 @@ class KometaServerTest extends Test[Any]:
             required = Chunk("workspace")
           ),
           annotations = compileAnnotations
+        ),
+        ListedTool(
+          name = "import-build",
+          inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
+          annotations = compileAnnotations
         )
       )
       assert(tools == Result.succeed(expected), s"$tools\n$output")
@@ -277,7 +282,7 @@ class KometaServerTest extends Test[Any]:
       compiled <- compiledTargets(servers)
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val expected = ToolResult(Chunk(TextContent("text", "Compiled.")), isError = false)
+      val expected = ToolResult(Chunk(TextContent("text", "Compiled: 0 errors, 0 warnings")), isError = false)
       assert(
         result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#core/Compile")),
         s"$result\n$compiled\n$output"
@@ -309,7 +314,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", s"$repository/A.scala: no such file")), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "compile-module compiles the named module and shows the errors sbt published" in:
+  "compile-module compiles the named module and shows up to limit errors sbt published" in:
     for
       repository <- gitRepository
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
@@ -322,16 +327,17 @@ class KometaServerTest extends Test[Any]:
           ),
           "buildTarget/compile" -> """{"statusCode":2}"""
         ),
-        beforeCompileReply = _ => Chunk(FakeBspServer.publishDiagnostics("A.scala", reset = true, "boom"))
+        beforeCompileReply = _ => Chunk(FakeBspServer.publishDiagnostics("A.scala", reset = true, "boom", "bang"))
       )
-      arguments = s"""{"workspace":"${repository.name.getOrElse("")}","module":"core"}"""
+      arguments = s"""{"workspace":"${repository.name.getOrElse("")}","module":"core","limit":1}"""
       (output, _) <- Console.withOut(
         Console.withIn(toolCall("compile-module", arguments))(serve(Chunk(repository), sbt))
       )
       compiled <- compiledTargets(servers)
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val text = "Compilation failed.\n/work/core/src/main/scala/A.scala:2:3: error: boom"
+      val text =
+        "Compilation failed: 2 errors, 0 warnings (showing 1 error)\n/work/core/src/main/scala/A.scala:2:3: error: boom"
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
       assert(
         result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#core/Compile")),
@@ -351,11 +357,82 @@ class KometaServerTest extends Test[Any]:
       compiled <- compiledTargets(servers)
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val expected = ToolResult(Chunk(TextContent("text", "Compiled.")), isError = false)
+      val expected = ToolResult(Chunk(TextContent("text", "Compiled: 0 errors, 0 warnings")), isError = false)
       assert(
         result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#coreJS/Compile")),
         s"$result\n$compiled\n$output"
       )
+
+  "import-build on a workspace whose sbt isn't running only starts it" in:
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(servers, Map.empty)
+      arguments = s"""{"workspace":"${repository.name.getOrElse("")}"}"""
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("import-build", arguments))(serve(Chunk(repository), sbt))
+      )
+      started <- servers.get
+      methods <- Kyo.foreach(started)(_.received).map(_.flatten.map(_.method))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = s"Loaded the sbt build of ${repository.name.getOrElse("")}."
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(
+        result == Result.succeed(expected) && started.size == 1 && !methods.contains("workspace/reload"),
+        s"$result\n$methods\n$output"
+      )
+
+  "import-build answers sbt's error when the build fails to load" in:
+    val failing: Workspaces.Connector = _ => Abort.fail(ConnectionFailed("build.sbt:3: error: not found: value foo"))
+    for
+      repository <- gitRepository
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("import-build", s"""{"workspace":"$repository"}"""))(serve(Chunk(repository), failing))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected =
+        ToolResult(Chunk(TextContent("text", "build.sbt:3: error: not found: value foo")), isError = true)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "list-modules reports loading the build while sbt boots, under the client's progress token" in:
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1))))
+      booting: Workspaces.Connector = path => Async.sleep(1500.millis).andThen(sbt(path))
+      call = toolCall("list-modules", s"""{"workspace":"$repository"}""", progressToken = Present("boot"))
+      (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), booting)))
+    yield
+      val expected = Chunk(ProgressParams("boot", 1, s"Loading the sbt build of ${repository.name.getOrElse("")}"))
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      assert(progressSent(output) == expected && result.exists(!_.isError), output.toString)
+
+  "compile-module reports sbt's compile progress" in:
+    val taskStart =
+      "build/taskStart" ->
+        """{"taskId":{"id":"7","parents":[]},"eventTime":1,"message":"Compiling core",
+          |"dataKind":"compile-task","data":{"target":{"uri":"file:/work/#core/Compile"}}}""".stripMargin
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1))),
+        beforeCompileReply = _ => Chunk(taskStart),
+        holdReply = method => if method == "buildTarget/compile" then Async.sleep(1500.millis) else Kyo.unit
+      )
+      arguments = s"""{"workspace":"$repository","module":"core"}"""
+      call = toolCall("compile-module", arguments, progressToken = Present("compile"))
+      (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), sbt)))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      assert(
+        progressSent(output) == Chunk(ProgressParams("compile", 1, "Compiling core")) && result.exists(!_.isError),
+        output.toString
+      )
+    end for
 
   "logs to a file of its own in the log folder, its workspaces first, nothing in the workspaces" in:
     for
@@ -395,11 +472,12 @@ class KometaServerTest extends Test[Any]:
   private def fakeSbt(
       servers: AtomicRef[Chunk[FakeBspServer]],
       replies: Map[String, String],
-      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty
+      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
+      holdReply: String => Unit < Async = _ => ()
   ): Workspaces.Connector = workspace =>
     for
       (clientSide, serverSide) <- WirePair.init
-      server <- FakeBspServer.init(serverSide, replies, beforeCompileReply = beforeCompileReply)
+      server <- FakeBspServer.init(serverSide, replies, beforeCompileReply = beforeCompileReply, holdReply = holdReply)
       _ <- servers.updateAndGet(_.append(server))
       client <- BspClient.init(clientSide, workspace)
     yield client
@@ -428,10 +506,17 @@ class KometaServerTest extends Test[Any]:
 
   private def listModules(arguments: String): Chunk[String] = toolCall("list-modules", arguments)
 
-  private def toolCall(tool: String, arguments: String): Chunk[String] =
+  private def toolCall(tool: String, arguments: String, progressToken: Maybe[String] = Absent): Chunk[String] =
+    val meta = progressToken.fold("")(token => s""","_meta":{"progressToken":"$token"}""")
     val call =
-      s"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"$tool","arguments":$arguments}}"""
+      s"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"$tool","arguments":$arguments$meta}}"""
     Chunk(initialize, initialized, call)
+
+  private def progressSent(output: Console.Out): Chunk[ProgressParams] =
+    Chunk
+      .from(output.stdOut.linesIterator.filter(_.contains("notifications/progress")).toList)
+      .map: line =>
+        Json.decode[ProgressNotification](line).map(_.params).getOrElse(ProgressParams("undecodable", 0, line))
 
   private def secondReply(output: Console.Out): String =
     output.stdOut.linesIterator.find(_.contains(""""id":2""")).getOrElse("")
@@ -456,6 +541,9 @@ final private case class Annotations(
     destructiveHint: Maybe[Boolean] = Absent,
     idempotentHint: Maybe[Boolean] = Absent
 ) derives Schema
+
+final private case class ProgressNotification(jsonrpc: String, method: String, params: ProgressParams) derives Schema
+final private case class ProgressParams(progressToken: String, progress: Double, message: String) derives Schema
 
 final private case class CompileRequest(targets: Chunk[BuildTargetId], originId: String) derives Schema
 

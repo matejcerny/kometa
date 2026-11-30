@@ -36,7 +36,7 @@ final class BspClient private (
                 .toChunk
           )
 
-  /** `onProgress` runs on the connection's reader, so it must not block. */
+  /** `onProgress` runs on the connection's reader, so it must not block. Success drops the targets' stored errors. */
   def compile(targets: Chunk[BuildTargetId], onProgress: CompileProgress => Unit < Async = _ => ())(using
       Frame
   ): CompileStatus < (Async & Abort[JsonRpcError | Closed]) =
@@ -105,7 +105,7 @@ object BspClient:
   ): JsonRpcTransport =
     new JsonRpcTransport:
       def send(envelope: JsonRpcEnvelope)(using Frame): Unit < (Async & Abort[Closed | JsonRpcError]) =
-        progress.sent(envelope).andThen(transport.send(envelope))
+        store.sent(envelope).andThen(progress.sent(envelope)).andThen(transport.send(envelope))
       def incoming(using Frame): Stream[JsonRpcEnvelope, Async & Abort[Closed]] =
         transport.incoming
           .map: received =>
@@ -114,7 +114,7 @@ object BspClient:
           .handle(Sync.ensure(closed.release)(_))
       def close(using Frame): Unit < Async = transport.close
 
-  private def compileStatus(statusCode: Int): CompileStatus = statusCode match
+  private[bsp] def compileStatus(statusCode: Int): CompileStatus = statusCode match
     case 1 => CompileStatus.Ok
     case 3 => CompileStatus.Cancelled
     case _ => CompileStatus.Error

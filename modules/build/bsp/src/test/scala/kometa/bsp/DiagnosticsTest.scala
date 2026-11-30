@@ -7,12 +7,15 @@ import kyo.test.*
 class DiagnosticsTest extends Test[Any]:
   private val core = Chunk(BuildTargetId("file:/work/#core/Compile"))
 
+  // A successful compile would drop the published errors.
+  private val failing = Map("buildTarget/compile" -> """{"statusCode":2}""")
+
   // Thousands of files, repeated: a narrower test passes even when the race is there.
   "compile returns only after diagnostics sent before its reply are stored".times(20) in:
     val fileCount = 2000
     for
       (client, _) <- FakeBspServer.connect(
-        replies = Map("buildTarget/compile" -> """{"statusCode":2}"""),
+        replies = failing,
         beforeCompileReply = _ =>
           Chunk
             .from(1 to fileCount)
@@ -30,8 +33,9 @@ class DiagnosticsTest extends Test[Any]:
 
   "reset replaces a file's diagnostics, and files not recompiled keep theirs" in:
     for
-      (client, _) <- FakeBspServer.connect(beforeCompileReply =
-        originIds =>
+      (client, _) <- FakeBspServer.connect(
+        replies = failing,
+        beforeCompileReply = originIds =>
           if originIds.size == 1 then
             Chunk(
               publishDiagnostics("A.scala", reset = true, "a1"),
@@ -44,10 +48,53 @@ class DiagnosticsTest extends Test[Any]:
       stored <- client.diagnostics
     yield assert(messagesByFile(stored) == Map("B.scala" -> Chunk("b1")))
 
-  "diagnostics without reset add to the file's diagnostics" in:
+  "a successful compile drops the stored errors of the targets it compiled only" in:
+    val other = Chunk(BuildTargetId("file:/work/#other/Compile"))
     for
       (client, _) <- FakeBspServer.connect(beforeCompileReply =
-        _ =>
+        originIds =>
+          if originIds.size == 1 then Chunk(publishDiagnostics("A.scala", reset = true, "a1")) else Chunk.empty
+      )
+      _ <- client.compile(other)
+      kept <- client.diagnostics
+      _ <- client.compile(core)
+      cleared <- client.diagnostics
+    yield assert(messagesByFile(kept) == Map("A.scala" -> Chunk("a1")) && cleared.isEmpty, s"$kept\n$cleared")
+
+  "a successful compile's reply clears errors in wire order, keeping those published after it" in:
+    val request = JsonRpcRequest(
+      JsonRpcId(1),
+      "buildTarget/compile",
+      Present(FakeBspServer.json("""{"targets":[{"uri":"file:/work/#core/Compile"}],"originId":"kometa-1"}""")),
+      extras = Absent
+    )
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(published("core", "A.scala", reset = true, "stale"))
+      _ <- store.sent(request)
+      _ <- store.record(JsonRpcResponse.success(JsonRpcId(1), FakeBspServer.json("""{"statusCode":1}""")))
+      _ <- store.record(published("core", "B.scala", reset = true, "next compile"))
+      stored <- store.snapshot
+    yield assert(messagesByFile(stored) == Map("B.scala" -> Chunk("next compile")), stored.toString)
+
+  "clearErrors keeps the targets' warnings and other targets' errors" in:
+    for
+      store <- DiagnosticsStore.init
+      _ <- store.record(published("core", "A.scala", reset = true, "error"))
+      _ <- store.record(published("core", "A.scala", reset = false, severity = 2, "unused"))
+      _ <- store.record(published("coreJS", "A.scala", reset = true, "js"))
+      _ <- store.clearErrors(core)
+      stored <- store.snapshot
+    yield assert(
+      messagesByTarget(stored) == Map("core" -> Chunk("unused"), "coreJS" -> Chunk("js")),
+      stored.toString
+    )
+
+  "diagnostics without reset add to the file's diagnostics" in:
+    for
+      (client, _) <- FakeBspServer.connect(
+        replies = failing,
+        beforeCompileReply = _ =>
           Chunk(
             publishDiagnostics("A.scala", reset = true, "a1"),
             publishDiagnostics("A.scala", reset = false, "a2")
@@ -118,9 +165,15 @@ class DiagnosticsTest extends Test[Any]:
   private def published(target: String, file: String, reset: Boolean, messages: String*)(using
       Frame
   ): JsonRpcEnvelope =
+    published(target, file, reset, severity = 1, messages*)
+
+  private def published(target: String, file: String, reset: Boolean, severity: Int, messages: String*)(using
+      Frame
+  ): JsonRpcEnvelope =
     val diagnostics = messages
       .map: message =>
-        s"""{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"$message"}"""
+        s"""{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":$severity,
+           |"message":"$message"}""".stripMargin
       .mkString("[", ",", "]")
     val params =
       s"""{"textDocument":{"uri":"file:/work/$file"},"buildTarget":{"uri":"file:/work/#$target/Compile"},

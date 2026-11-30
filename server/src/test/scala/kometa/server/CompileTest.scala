@@ -43,19 +43,73 @@ class CompileTest extends Test[Any]:
     val result = Compile.ofPlatform(Chunk(core, build), Present("native"))
     assert(result == Left("No Native modules."), result.toString)
 
-  "the reply shows errors and warnings by path, one-based, and drops hints" in:
-    val file = FileDiagnostics(
-      BuildTargetId("file:/work/#core/Compile"),
-      "file:///work/core/A.scala",
-      Chunk(
-        Diagnostic(Position(1, 2), Position(1, 5), Severity.Error, "boom"),
-        Diagnostic(Position(3, 0), Position(3, 1), Severity.Warning, "unused"),
-        Diagnostic(Position(4, 0), Position(4, 1), Severity.Hint, "consider")
-      )
+  "the reply counts errors and warnings, then lists errors first, each by file and line, and drops hints" in:
+    val diagnostics = Chunk(
+      file("B.scala", warning(line = 0, "unused"), error(line = 7, "late"), error(line = 2, "early")),
+      file("A.scala", warning(line = 3, "shadowed"), hint(line = 4, "consider"), error(line = 9, "boom"))
     )
-    val outcome = Compile.reply(CompileStatus.Error, Chunk(file))
-    val expected = "Compilation failed.\n/work/core/A.scala:2:3: error: boom\n/work/core/A.scala:4:1: warning: unused"
+    val outcome = Compile.reply(CompileStatus.Error, diagnostics, limit = 10, fullMessages = false)
+    val expected =
+      """Compilation failed: 3 errors, 2 warnings
+        |/work/A.scala:10:1: error: boom
+        |/work/B.scala:3:1: error: early
+        |/work/B.scala:8:1: error: late
+        |/work/A.scala:4:1: warning: shadowed
+        |/work/B.scala:1:1: warning: unused""".stripMargin
     assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "errors fill the limit first, the summary naming what it shows" in:
+    val diagnostics =
+      Chunk(file("A.scala", warning(line = 0, "unused"), error(line = 1, "boom"), error(line = 2, "bang")))
+    val onlyErrors = text(Compile.reply(CompileStatus.Error, diagnostics, limit = 1, fullMessages = false))
+    val both = text(Compile.reply(CompileStatus.Error, diagnostics, limit = 3, fullMessages = false))
+    val none = text(Compile.reply(CompileStatus.Error, diagnostics, limit = 0, fullMessages = false))
+    val withWarning =
+      Chunk(file("A.scala", warning(line = 0, "unused"), warning(line = 1, "shadowed"), error(line = 2, "boom")))
+    val mixed = text(Compile.reply(CompileStatus.Error, withWarning, limit = 2, fullMessages = false))
+    assert(
+      onlyErrors == "Compilation failed: 2 errors, 1 warning (showing 1 error)\n/work/A.scala:2:1: error: boom" &&
+        both.linesIterator.size == 4 && both.startsWith("Compilation failed: 2 errors, 1 warning\n") &&
+        none == "Compilation failed: 2 errors, 1 warning (showing none)" &&
+        mixed.startsWith("Compilation failed: 1 error, 2 warnings (showing 1 error, 1 warning)\n"),
+      s"$onlyErrors\n$both\n$none\n$mixed"
+    )
+
+  "messages over 2,000 characters are cut unless fullMessages is set" in:
+    val long = "x" * 3234
+    val diagnostics = Chunk(file("A.scala", error(line = 0, long)))
+    val cut = text(Compile.reply(CompileStatus.Error, diagnostics, limit = 10, fullMessages = false))
+    val full = text(Compile.reply(CompileStatus.Error, diagnostics, limit = 10, fullMessages = true))
+    assert(
+      cut.endsWith(s"error: ${"x" * 2000}… (1,234 more characters)") && full.endsWith(s"error: $long"),
+      s"$cut\n$full"
+    )
+
+  "sbt's message follows the summary when sbt failed the request" in:
+    val status = CompileStatus.Failed("(Compile / compileIncremental) Compilation failed")
+    val outcome =
+      Compile.reply(status, Chunk(file("A.scala", error(line = 0, "boom"))), limit = 10, fullMessages = false)
+    val expected =
+      """Compilation failed: 1 error, 0 warnings
+        |(Compile / compileIncremental) Compilation failed
+        |/work/A.scala:1:1: error: boom""".stripMargin
+    assert(text(outcome) == expected, text(outcome))
+
+  "a successful compile with nothing stored says so" in:
+    val outcome = Compile.reply(CompileStatus.Ok, Chunk.empty, limit = 10, fullMessages = false)
+    assert(text(outcome) == "Compiled: 0 errors, 0 warnings", text(outcome))
+
+  private def file(name: String, diagnostics: Diagnostic*): FileDiagnostics =
+    FileDiagnostics(BuildTargetId("file:/work/#core/Compile"), s"file:///work/$name", Chunk.from(diagnostics))
+
+  private def error(line: Int, message: String): Diagnostic = diagnostic(line, Severity.Error, message)
+
+  private def warning(line: Int, message: String): Diagnostic = diagnostic(line, Severity.Warning, message)
+
+  private def hint(line: Int, message: String): Diagnostic = diagnostic(line, Severity.Hint, message)
+
+  private def diagnostic(line: Int, severity: Severity, message: String): Diagnostic =
+    Diagnostic(Position(line, 0), Position(line, 1), severity, message)
 
   private def text(outcome: ToolOutcome): String =
     outcome.content.collect { case McpContent.Text(text, _) => text }.mkString

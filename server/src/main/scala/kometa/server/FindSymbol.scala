@@ -39,7 +39,9 @@ private[server] object FindSymbol:
       if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
       else
         val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
-        Async.foreach(covered)(index).map(reply(_, input))
+        Progress
+          .run(s"Indexing ${covered.map(_.name).mkString(", ")}")(_ => Async.foreach(covered)(index))
+          .map(reply(_, input))
 
   def reply(indexes: Chunk[Indexed], input: Input)(using Frame): ToolOutcome =
     val (unknown, known) =

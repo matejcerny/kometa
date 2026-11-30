@@ -11,11 +11,19 @@ import kyo.McpHandler.ToolOutcome
 private[server] object BspTool:
   type Failure = ConnectionFailed | JsonRpcError | Closed | UnsupportedBuildTarget
 
-  /** Runs `use` on the workspace's client, connecting first; failures become tool errors. */
-  def run(workspace: Workspace)(use: BspClient => ToolOutcome < (Async & Abort[Failure]))(using
+  /** Runs `use` on the workspace's client, connecting first, reporting progress; failures become tool errors. */
+  def run(workspace: Workspace)(use: (BspClient, Progress) => ToolOutcome < (Async & Abort[Failure]))(using
       Frame
   ): ToolOutcome < Async =
-    Abort.recover[Failure](failure => ToolOutcome.error(message(failure)))(workspace.bsp.client.map(use))
+    loading(workspace)(progress => workspace.bsp.client.map(use(_, progress)))
+
+  /** Runs `use`, reporting the build loading until `use` updates the progress; failures become tool errors. */
+  def loading(workspace: Workspace)(use: Progress => ToolOutcome < (Async & Abort[Failure]))(using
+      Frame
+  ): ToolOutcome < Async =
+    Abort.recover[Failure](failure => ToolOutcome.error(message(failure)))(
+      Progress.run(s"Loading the sbt build of ${workspace.name}")(use)
+    )
 
   def platformName(platform: Platform): String =
     platform match

@@ -106,6 +106,8 @@ abstract class SbtEndToEndTest(
       _ <- Async.sleep(3.seconds)
       secondAfterFix <- severities(second)
       concurrent <- Async.zip(first.compile(root), second.compile(root))
+      ownCompile <- second.compile(root)
+      secondAfterOwn <- severities(second)
     yield
       val warned = Map("Warned.scala" -> Chunk(Severity.Warning))
       if diagnosticsToEveryClient then
@@ -116,6 +118,11 @@ abstract class SbtEndToEndTest(
         // The fix compiled for the first client only, so the second keeps a stale error.
         assert(secondAfterFix == Map("Clean.scala" -> Chunk(Severity.Error)), secondAfterFix.toString)
       assert(concurrent == (CompileStatus.Ok, CompileStatus.Ok), concurrent.toString)
+      // Kometa drops the targets' errors after a successful compile.
+      assert(
+        ownCompile == CompileStatus.Ok && !secondAfterOwn.values.exists(_.contains(Severity.Error)),
+        s"$ownCompile\n$secondAfterOwn"
+      )
     end for
 
   /** A fresh sbt project; its sbt server shuts down when the scope closes. */
