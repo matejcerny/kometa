@@ -4,6 +4,7 @@ import kometa.*
 import kyo.*
 import scala.meta.*
 import scala.meta.Stat
+import scala.util.control.Exception.catching
 
 /** Scala 3 sources, outlined by scalameta. */
 object Scala3Language extends LanguageModule:
@@ -12,10 +13,15 @@ object Scala3Language extends LanguageModule:
     path.name.exists(_.endsWith(".scala")) && !path.parts.headOption.contains("project")
 
   def outline(path: Path, text: String): Chunk[Definition] < Abort[ParseError] =
+    // Scalameta's parser and printer recurse once per nesting level.
+    val outlined = catching(classOf[StackOverflowError]).opt(parse(path, text))
+    Abort.get(outlined.getOrElse(Left(ParseError("nested too deeply"))))
+
+  private def parse(path: Path, text: String): Either[ParseError, Chunk[Definition]] =
     dialects.Scala3(Input.String(text)).parse[Source] match
-      case Parsed.Success(source) => Chunk.from(source.stats.flatMap(definitions(path, owner = "", _)))
+      case Parsed.Success(source) => Right(Chunk.from(source.stats.flatMap(definitions(path, owner = "", _))))
       case error: Parsed.Error    =>
-        Abort.fail(ParseError(s"${error.pos.startLine + 1}:${error.pos.startColumn + 1}: ${error.message}"))
+        Left(ParseError(s"${error.pos.startLine + 1}:${error.pos.startColumn + 1}: ${error.message}"))
 
   /** @param owner
     *   the enclosing package or definition, empty at the top level

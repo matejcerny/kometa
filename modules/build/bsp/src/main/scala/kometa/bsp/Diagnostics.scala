@@ -8,6 +8,9 @@ enum CompileStatus derives CanEqual:
   /** sbt failed the request; sbt 1.x reports compile errors this way. */
   case Failed(message: String)
 
+/** `loggedErrors` are the errors sbt logged without a file, such as `-Werror` failing on warnings. */
+final case class Compiled(status: CompileStatus, loggedErrors: Chunk[String]) derives CanEqual
+
 /** A `build/taskStart`, `build/taskProgress` or `build/taskFinish` of a compile. */
 enum CompileProgress derives CanEqual:
   case Started(taskId: String, message: Maybe[String])

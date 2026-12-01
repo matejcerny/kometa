@@ -5,15 +5,22 @@ import kometa.bsp.ProgressListeners.*
 import kometa.bsp.Protocol.*
 import kyo.*
 
-/** Routes task notifications to the running compile of the task's target; sbt omits their `originId`. */
+/** Routes task notifications to the running compile of the task's target, and logged errors to the running compile; sbt
+  * omits their `originId`.
+  */
 final class ProgressListeners private (state: AtomicRef[State]):
 
+  /** `body`'s result, with the errors sbt logged before its compile's reply. */
   def listen[A, S](originId: String, targets: Chunk[BuildTargetId], listener: CompileProgress => Unit < Async)(
       body: A < S
-  )(using Frame): A < (S & Sync) =
-    state
-      .updateAndGet(_.added(Compile(originId, targets.toSet, listener)))
-      .andThen(Sync.ensure(state.updateAndGet(_.removed(originId)).unit)(body))
+  )(using Frame): (A, Chunk[String]) < (S & Sync) =
+    AtomicRef
+      .init(Chunk.empty[String])
+      .map: loggedErrors =>
+        state
+          .updateAndGet(_.added(Compile(originId, targets.toSet, listener, loggedErrors)))
+          .andThen(Sync.ensure(state.updateAndGet(_.removed(originId)).unit)(body))
+          .map(result => loggedErrors.get.map(result -> _))
 
   /** Call on each outgoing envelope before it's sent, so the compile's reply can retire it in wire order. */
   private[bsp] def sent(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
@@ -43,6 +50,14 @@ final class ProgressListeners private (state: AtomicRef[State]):
           state
             .getAndUpdate(_.finished(task.taskId.id))
             .map(previous => send(previous, task.taskId.id, Finished(task.taskId.id, task.message)))
+      case JsonRpcNotification("build/logMessage", Present(params), _) =>
+        decoded[LogMessageParams](params): log =>
+          if log.`type` == 1 && !log.message.contains('\n') && !tally.matches(log.message) then
+            state.get.map:
+              _.running match
+                case Some(compile) => compile.loggedErrors.updateAndGet(_.append(log.message)).unit
+                case None          => ()
+          else ()
       case _ => ()
 
   private def decoded[A: Schema](params: Structure.Value)(deliver: A => Unit < Async)(using Frame): Unit < Async =
@@ -60,8 +75,12 @@ object ProgressListeners:
   final private case class Compile(
       originId: String,
       targets: Set[BuildTargetId],
-      listener: CompileProgress => Unit < Async
+      listener: CompileProgress => Unit < Async,
+      loggedErrors: AtomicRef[Chunk[String]]
   )
+
+  // sbt also logs each diagnostic, over several lines, and zinc's tally.
+  private val tally = "\\S+ errors? found".r
 
   /** `compiles` oldest first; `requests` maps a compile request's ID to its `originId`; `tasks` maps a task ID to the
     * compile that claimed it.
@@ -92,6 +111,9 @@ object ProgressListeners:
         case None          => this
 
     def finished(taskId: String): State = copy(tasks = tasks.removed(taskId))
+
+    // sbt runs compiles in request order, so the oldest unanswered one is running.
+    def running: Option[Compile] = compiles.find(compile => requests.valuesIterator.contains(compile.originId))
   end State
 
   def init(using Frame): ProgressListeners < Sync =

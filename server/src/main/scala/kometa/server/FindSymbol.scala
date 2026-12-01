@@ -34,14 +34,16 @@ private[server] object FindSymbol:
         s"Finds definitions in the workspaces by name. Works before the build is loaded; once it is, also searches generated sources and skips Scala 2 modules.\n${workspaces.listing}",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
-      val (unknown, named) =
-        input.workspaces.partitionMap(nameOrPath => workspaces.find(nameOrPath).toRight(nameOrPath))
-      if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
-      else
-        val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
-        Progress
-          .run(s"Indexing ${covered.map(_.name).mkString(", ")}")(_ => Async.foreach(covered)(index))
-          .map(reply(_, input))
+      Kyo
+        .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
+        .map: found =>
+          val (unknown, named) = found.partitionMap(identity)
+          if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
+          else
+            val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
+            Progress
+              .run(s"Indexing ${covered.map(_.name).mkString(", ")}")(_ => Async.foreach(covered)(index))
+              .map(reply(_, input))
 
   def reply(indexes: Chunk[Indexed], input: Input)(using Frame): ToolOutcome =
     val (unknown, known) =

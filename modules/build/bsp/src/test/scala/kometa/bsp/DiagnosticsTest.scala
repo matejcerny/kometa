@@ -21,7 +21,7 @@ class DiagnosticsTest extends Test[Any]:
             .from(1 to fileCount)
             .map(index => publishDiagnostics(s"F$index.scala", reset = true, "Not found: foo"))
       )
-      status <- client.compile(core)
+      status <- client.compile(core).map(_.status)
       stored <- client.diagnostics
     yield
       assert(status == CompileStatus.Error)

@@ -16,12 +16,14 @@ private[server] object ImportBuild:
       annotations =
         ToolAnnotations(readOnlyHint = Present(false), destructiveHint = Present(false), idempotentHint = Present(true))
     ): input =>
-      workspaces.find(input.workspace) match
-        case Present(workspace) =>
-          BspTool.loading(workspace)(_ =>
-            workspace.bsp.importBuild.andThen(
-              ToolOutcome.ok(McpContent.Text(s"Loaded the sbt build of ${workspace.name}."))
+      workspaces
+        .find(input.workspace)
+        .map:
+          case Present(workspace) =>
+            BspTool.loading(workspace)(_ =>
+              workspace.bsp.importBuild.andThen(
+                ToolOutcome.ok(McpContent.Text(s"Loaded the sbt build of ${workspace.name}."))
+              )
             )
-          )
-        case Absent => ToolOutcome.error(workspaces.unknown(Chunk(input.workspace)))
+          case Absent => ToolOutcome.error(workspaces.unknown(Chunk(input.workspace)))
 end ImportBuild

@@ -39,16 +39,18 @@ final class BspClient private (
   /** `onProgress` runs on the connection's reader, so it must not block. Success drops the targets' stored errors. */
   def compile(targets: Chunk[BuildTargetId], onProgress: CompileProgress => Unit < Async = _ => ())(using
       Frame
-  ): CompileStatus < (Async & Abort[JsonRpcError | Closed]) =
+  ): Compiled < (Async & Abort[JsonRpcError | Closed]) =
     compileCount.incrementAndGet.map: count =>
       val originId = s"kometa-$count"
-      progress.listen(originId, targets, onProgress)(
-        Abort.recover[JsonRpcInternalError](error => CompileStatus.Failed(BspClient.internalErrorMessage(error)))(
-          handler
-            .call[CompileParams, CompileResult]("buildTarget/compile", CompileParams(targets, originId))
-            .map(result => BspClient.compileStatus(result.statusCode))
+      progress
+        .listen(originId, targets, onProgress)(
+          Abort.recover[JsonRpcInternalError](error => CompileStatus.Failed(BspClient.internalErrorMessage(error)))(
+            handler
+              .call[CompileParams, CompileResult]("buildTarget/compile", CompileParams(targets, originId))
+              .map(result => BspClient.compileStatus(result.statusCode))
+          )
         )
-      )
+        .map(Compiled(_, _))
 
   def diagnostics(using Frame): Chunk[FileDiagnostics] < Sync = store.snapshot
 

@@ -159,9 +159,9 @@ class KometaServerTest extends Test[Any]:
 
   "find-symbol searches only the workspaces named, by name or path" in:
     for
-      first <- gitRepository
-      second <- gitRepository
-      third <- gitRepository
+      first <- gitRepository.map(real)
+      second <- gitRepository.map(real)
+      third <- gitRepository.map(real)
       _ <- Kyo.foreachDiscard(Chunk(first, second, third)):
         write(_, "src/Alpha.scala", text = "object Alpha:\n  def beta(x: Int): Int = x\n")
       arguments = s"""{"query":"beta","workspaces":["${first.name.getOrElse("")}","$second"]}"""
@@ -250,7 +250,7 @@ class KometaServerTest extends Test[Any]:
   "list-modules answers sbt's error when the build fails to load" in:
     val failing: Workspaces.Connector = _ => Abort.fail(ConnectionFailed("build.sbt:3: error: not found: value foo"))
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       (output, _) <- Console.withOut(
         Console.withIn(listModules(s"""{"workspace":"$repository"}"""))(serve(Chunk(repository), failing))
       )
@@ -366,7 +366,7 @@ class KometaServerTest extends Test[Any]:
 
   "compile-full compiles the modules of the platform given" in:
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
       targets = buildTargets(scalaTarget("core", platform = 1), scalaTarget("coreJS", platform = 2))
       sbt = fakeSbt(servers, Map("workspace/buildTargets" -> targets))
@@ -406,7 +406,7 @@ class KometaServerTest extends Test[Any]:
   "import-build answers sbt's error when the build fails to load" in:
     val failing: Workspaces.Connector = _ => Abort.fail(ConnectionFailed("build.sbt:3: error: not found: value foo"))
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       (output, _) <- Console.withOut(
         Console.withIn(toolCall("import-build", s"""{"workspace":"$repository"}"""))(serve(Chunk(repository), failing))
       )
@@ -418,7 +418,7 @@ class KometaServerTest extends Test[Any]:
 
   "list-modules reports loading the build while sbt boots, under the client's progress token" in:
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
       sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1))))
       booting: Workspaces.Connector = path => Async.sleep(1500.millis).andThen(sbt(path))
@@ -436,7 +436,7 @@ class KometaServerTest extends Test[Any]:
         """{"taskId":{"id":"7","parents":[]},"eventTime":1,"message":"Compiling core",
           |"dataKind":"compile-task","data":{"target":{"uri":"file:/work/#core/Compile"}}}""".stripMargin
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
       sbt = fakeSbt(
         servers,
@@ -477,7 +477,7 @@ class KometaServerTest extends Test[Any]:
 
   "at exit, stops the sbt it used and deletes its client file" in:
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       stopped <- AtomicRef.init(Chunk.empty[Path])
       stoppedIn <- exitAfterListModules(repository, stopped)
       clients <- Path.runReadOnly(SbtClients.folder(repository).list)
@@ -485,7 +485,7 @@ class KometaServerTest extends Test[Any]:
 
   "at exit, leaves sbt running while another running Kometa uses it, and git ignores the client files" in:
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       // Process 1, the system's init, is always running.
       other = SbtClients.folder(repository) / "1"
       _ <- Path.run(other.write(""))
@@ -500,7 +500,7 @@ class KometaServerTest extends Test[Any]:
 
   "at exit, a client file of a process no longer running doesn't keep sbt running" in:
     for
-      repository <- gitRepository
+      repository <- gitRepository.map(real)
       exited <- Command("true").spawn.map(process => process.waitFor.andThen(process.pid))
       _ <- Path.run((SbtClients.folder(repository) / exited.toString).write(""))
       stopped <- AtomicRef.init(Chunk.empty[Path])

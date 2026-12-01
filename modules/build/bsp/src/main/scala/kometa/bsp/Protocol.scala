@@ -71,6 +71,9 @@ private[bsp] object Protocol:
 
   final case class TaskFinishParams(taskId: TaskId, message: Maybe[String] = Absent) derives Schema
 
+  /** `type` 1 is an error. */
+  final case class LogMessageParams(`type`: Int, message: String) derives Schema
+
   final case class PublishDiagnosticsParams(
       textDocument: TextDocumentIdentifier,
       buildTarget: BuildTargetId,

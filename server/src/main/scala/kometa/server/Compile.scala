@@ -2,7 +2,7 @@ package kometa.server
 
 import kometa.bsp.BspClient
 import kometa.bsp.CompileStatus
-import kometa.bsp.Diagnostic
+import kometa.bsp.Compiled
 import kometa.bsp.FileDiagnostics
 import kometa.bsp.FileUri
 import kometa.bsp.Module
@@ -23,21 +23,21 @@ private[server] object Compile:
 
   final case class FileInput(
       @doc("Absolute, or relative to Kometa's working folder.") path: String,
-      @doc("Most errors and warnings to show, errors first.") limit: Int = DefaultLimit,
+      @doc("Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
       @doc("Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
   ) derives Schema
 
   final case class ModuleInput(
       @doc("Name or path of the workspace.") workspace: String,
       @doc("Module name, as list-modules shows it.") module: String,
-      @doc("Most errors and warnings to show, errors first.") limit: Int = DefaultLimit,
+      @doc("Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
       @doc("Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
   ) derives Schema
 
   final case class FullInput(
       @doc("Name or path of the workspace.") workspace: String,
       @doc("Only the modules of this platform: JVM, JS or Native.") platform: Maybe[String] = Absent,
-      @doc("Most errors and warnings to show, errors first.") limit: Int = DefaultLimit,
+      @doc("Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
       @doc("Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
   ) derives Schema
 
@@ -104,47 +104,51 @@ private[server] object Compile:
           case None =>
             Left(s"Unknown platform: $name. Known: ${Platform.values.map(BspTool.platformName).mkString(", ")}.")
 
-  /** A summary line, sbt's message when it failed the request, then at most `limit` stored errors and warnings. */
+  /** A summary line, sbt's message when it failed the request, then at most `limit` errors sbt logged and stored
+    * errors, warnings and infos.
+    */
   def reply(
-      status: CompileStatus,
+      compiled: Compiled,
       diagnostics: Chunk[FileDiagnostics],
       limit: Int,
       fullMessages: Boolean
   ): ToolOutcome =
+    def line(place: String, severity: Severity, message: String): (Severity, String) =
+      severity -> s"$place${label(severity)}: ${if fullMessages then message else cut(message)}"
     val located =
       for
         file <- diagnostics
         location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
         diagnostic <- file.diagnostics
       yield (location, diagnostic)
-    def ofSeverity(severity: Severity): Chunk[(String, Diagnostic)] =
-      located
-        .filter((_, diagnostic) => diagnostic.severity == severity)
-        .sortBy((location, diagnostic) => (location, diagnostic.start.line, diagnostic.start.character))
-    val errors = ofSeverity(Severity.Error)
-    val warnings = ofSeverity(Severity.Warning)
-    val shownErrors = errors.take(limit)
-    val shownWarnings = warnings.take(limit - shownErrors.size)
-    val outcome = status match
+    val placed = located
+      .filter((_, diagnostic) => diagnostic.severity != Severity.Hint)
+      .sortBy((location, diagnostic) =>
+        (diagnostic.severity.ordinal, location, diagnostic.start.line, diagnostic.start.character)
+      )
+      .map: (location, diagnostic) =>
+        val place = s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: "
+        line(place, diagnostic.severity, diagnostic.message)
+    val listed = compiled.loggedErrors.map(line(place = "", Severity.Error, _)) ++ placed
+    val shown = listed.take(limit)
+    def counts(of: Chunk[(Severity, String)]): Chunk[(Severity, Int)] =
+      Chunk(Severity.Error, Severity.Warning, Severity.Information)
+        .map(severity => severity -> of.count((listedSeverity, _) => listedSeverity == severity))
+    val outcome = compiled.status match
       case CompileStatus.Ok                              => "Compiled"
       case CompileStatus.Cancelled                       => "Compilation cancelled"
       case CompileStatus.Error | CompileStatus.Failed(_) => "Compilation failed"
-    val shown = Chunk(shownErrors.size -> "error", shownWarnings.size -> "warning")
-      .collect { case (number, noun) if number > 0 => counted(number, noun) }
+    val totals = counts(listed).collect:
+      case (severity, number) if number > 0 || severity != Severity.Information => counted(number, noun(severity))
+    val shownTotals = counts(shown).collect { case (severity, number) if number > 0 => counted(number, noun(severity)) }
     val showing =
-      if shownErrors.size + shownWarnings.size == errors.size + warnings.size then ""
-      else s" (showing ${if shown.isEmpty then "none" else shown.mkString(", ")})"
-    val summary =
-      s"$outcome: ${counted(errors.size, "error")}, ${counted(warnings.size, "warning")}$showing"
-    val sbtMessage = status match
+      if shown.size == listed.size then ""
+      else s" (showing ${if shownTotals.isEmpty then "none" else shownTotals.mkString(", ")})"
+    val summary = s"$outcome: ${totals.mkString(", ")}$showing"
+    val sbtMessage = compiled.status match
       case CompileStatus.Failed(message) => Chunk(message)
       case _                             => Chunk.empty
-    val diagnosticLines =
-      (shownErrors.map(_ -> "error") ++ shownWarnings.map(_ -> "warning")).map:
-        case ((location, diagnostic), severity) =>
-          val message = if fullMessages then diagnostic.message else cut(diagnostic.message)
-          s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: $severity: $message"
-    ToolOutcome.ok(McpContent.Text((summary +: (sbtMessage ++ diagnosticLines)).mkString("\n")))
+    ToolOutcome.ok(McpContent.Text((summary +: (sbtMessage ++ shown.map((_, text) => text))).mkString("\n")))
   end reply
 
   private def realPath(path: String)(using Frame): Either[String, Path] < Async =
@@ -157,9 +161,11 @@ private[server] object Compile:
   private def withWorkspace(workspaces: Workspaces, nameOrPath: String)(
       use: (BspClient, Progress) => ToolOutcome < (Async & Abort[BspTool.Failure])
   )(using Frame): ToolOutcome < Async =
-    workspaces.find(nameOrPath) match
-      case Present(workspace) => BspTool.run(workspace)(use)
-      case Absent             => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
+    workspaces
+      .find(nameOrPath)
+      .map:
+        case Present(workspace) => BspTool.run(workspace)(use)
+        case Absent             => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
 
   private def compileFile(
       client: BspClient,
@@ -193,7 +199,7 @@ private[server] object Compile:
       case Right(selected) =>
         for
           _ <- progress.update(s"Compiling ${counted(selected.size, "module")}")
-          status <- client.compile(
+          compiled <- client.compile(
             selected.map(_.id),
             onProgress = event =>
               event.message match
@@ -201,8 +207,17 @@ private[server] object Compile:
                 case Absent           => Kyo.unit
           )
           diagnostics <- client.diagnostics
-        yield reply(status, diagnostics, limit, fullMessages)
+        yield reply(compiled, diagnostics, limit, fullMessages)
       case Left(problem) => ToolOutcome.error(problem)
+
+  private def label(severity: Severity): String = severity match
+    case Severity.Error       => "error"
+    case Severity.Warning     => "warning"
+    case Severity.Information => "info"
+    case Severity.Hint        => "hint"
+
+  private def noun(severity: Severity): String =
+    if severity == Severity.Information then "info message" else label(severity)
 
   private def cut(message: String): String =
     if message.length <= MessageLimit then message

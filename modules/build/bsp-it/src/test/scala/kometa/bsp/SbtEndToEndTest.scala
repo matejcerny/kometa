@@ -49,10 +49,10 @@ abstract class SbtEndToEndTest(
       afterFirst <- severities(client)
       progress <- events.get
       _ <- write(cleanFile, broken)
-      failed <- client.compile(root.map(_.id))
+      failed <- client.compile(root.map(_.id)).map(_.status)
       afterFailed <- severities(client)
       _ <- write(cleanFile, clean)
-      fixed <- client.compile(root.map(_.id))
+      fixed <- client.compile(root.map(_.id)).map(_.status)
       afterFixed <- severities(client)
       _ <- write(workspace / "build.sbt", brokenBuildSbt)
       brokenReload <- Abort.run[ConnectionFailed](connection.importBuild)
@@ -87,6 +87,18 @@ abstract class SbtEndToEndTest(
       _ <- connection.client
     yield assert(failed.failure.exists(_.message.contains("notASetting")), failed.toString)
 
+  "a warning under -Werror fails the compile with sbt's logged error".slow.timeout(10.minutes) in:
+    for
+      workspace <- project(buildSbt + "scalacOptions += \"-Werror\"\n")
+      client <- BspConnection.init(SbtConnector.connect(workspace)).map(_.client)
+      modules <- client.modules
+      root = modules.filter(module => !module.isSbtBuild && module.id.uri.endsWith("/Compile")).map(_.id)
+      compiled <- client.compile(root)
+    yield assert(
+      compiled == Compiled(failedCompile, loggedErrors = Chunk("No warnings can be incurred under -Werror")),
+      compiled.toString
+    )
+
   "two clients on one sbt server".slow.timeout(10.minutes) in:
     for
       workspace <- project(buildSbt)
@@ -105,8 +117,8 @@ abstract class SbtEndToEndTest(
       _ <- first.compile(root)
       _ <- Async.sleep(3.seconds)
       secondAfterFix <- severities(second)
-      concurrent <- Async.zip(first.compile(root), second.compile(root))
-      ownCompile <- second.compile(root)
+      concurrent <- Async.zip(first.compile(root).map(_.status), second.compile(root).map(_.status))
+      ownCompile <- second.compile(root).map(_.status)
       secondAfterOwn <- severities(second)
     yield
       val warned = Map("Warned.scala" -> Chunk(Severity.Warning))

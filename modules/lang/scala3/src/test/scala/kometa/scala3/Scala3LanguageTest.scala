@@ -310,4 +310,12 @@ class Scala3LanguageTest extends Test[Any]:
       .run(Scala3Language.outline(path, text = "object A:\n  def broken(: Int = 1\n"))
       .map: result =>
         assert(result.failure.exists(_.message.startsWith("2:14: ")), result.toString)
+
+  "a file nested too deeply to parse fails" in:
+    val depth = 10000
+    val text = s"object A:\n  def deep(value: ${"List[" * depth}Int${"]" * depth}): Int = 1\n"
+    Abort
+      .run(Scala3Language.outline(path, text))
+      .map: result =>
+        assert(result.failure.contains(ParseError("nested too deeply")), result.toString)
 end Scala3LanguageTest

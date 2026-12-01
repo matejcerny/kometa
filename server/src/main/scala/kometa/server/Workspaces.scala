@@ -19,9 +19,14 @@ final class Workspaces private (val all: Chunk[Workspace]):
       all.filter(workspace => file.parts.startsWith(workspace.path.parts)).maxByOption(_.path.parts.size)
     )
 
-  /** The workspace with this name or real path. */
-  def find(nameOrPath: String): Maybe[Workspace] =
-    Maybe.fromOption(all.find(workspace => workspace.name == nameOrPath || workspace.path.toString == nameOrPath))
+  /** The workspace with this name, or whose folder this path leads to. */
+  def find(nameOrPath: String)(using Frame): Maybe[Workspace] < Sync =
+    all.find(_.name == nameOrPath) match
+      case Some(named) => Present(named)
+      case None        =>
+        Abort.recover[FileSystemException](_ => Absent)(
+          RealPath.of(Path(nameOrPath)).map(real => Maybe.fromOption(all.find(_.path == real)))
+        )
 
   /** The error for names `find` doesn't know. */
   def unknown(namesOrPaths: Chunk[String]): String =

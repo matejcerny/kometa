@@ -72,6 +72,32 @@ class CompileProgressTest extends Test[Any]:
     )
     end for
 
+  "a logged error goes to the oldest compile sent and not yet answered" in:
+    def logged(message: String): JsonRpcNotification =
+      notification("build/logMessage" -> s"""{"type":1,"message":"$message"}""")
+    for
+      listeners <- ProgressListeners.init
+      // Nested, so no compile's cleanup runs before the last log.
+      ((((), third), second), first) <- listeners.listen("kometa-1", core, _ => ())(
+        listeners.listen("kometa-2", core, _ => ())(
+          listeners.listen("kometa-3", core, _ => ())(
+            listeners
+              .sent(compileRequest(2, "kometa-2"))
+              .andThen(listeners.sent(compileRequest(3, "kometa-3")))
+              .andThen(listeners.deliver(logged("before the second's reply")))
+              .andThen(
+                listeners.deliver(JsonRpcResponse.success(JsonRpcId(2), FakeBspServer.json("""{"statusCode":2}""")))
+              )
+              .andThen(listeners.deliver(logged("after the second's reply")))
+          )
+        )
+      )
+    yield assert(
+      first.isEmpty && second == Chunk("before the second's reply") && third == Chunk("after the second's reply"),
+      s"first: $first, second: $second, third: $third"
+    )
+    end for
+
   "a listener gets no events after its compile returns" in:
     for
       listeners <- ProgressListeners.init

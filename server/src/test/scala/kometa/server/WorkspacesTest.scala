@@ -31,6 +31,34 @@ class WorkspacesTest extends Test[Any]:
       val names = workspaces.all.map(_.name)
       assert(names == Chunk(repository.name.getOrElse("")), names.toString)
 
+  "a workspace is found by its name or by any path to its folder" in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      links <- Path.run(Path.tempDir("kometa-links"))
+      link = links / "linked"
+      _ <- Command("ln", "-s", repository.toString, link.toString).stdin("").waitForSuccess
+      workspaces <- Workspaces.init(Chunk(repository), connecting, _ => Kyo.unit)
+      lookups = Chunk(
+        repository.name.getOrElse(""),
+        repository.toString,
+        s"$repository/",
+        link.toString,
+        (repository / "missing").toString,
+        "unknown"
+      )
+      found <- Kyo.foreach(lookups)(lookup => workspaces.find(lookup).map(_.map(_.path)))
+    yield assert(
+      found == Chunk(
+        Present(repository),
+        Present(repository),
+        Present(repository),
+        Present(repository),
+        Absent,
+        Absent
+      ),
+      found.toString
+    )
+
   "once sbt loads the build, the index adds generated sources and skips those only Scala 2 modules hold" in:
     for
       // sbt reports real paths; macOS temp folders are symbolic links.

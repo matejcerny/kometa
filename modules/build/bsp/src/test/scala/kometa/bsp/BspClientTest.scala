@@ -165,8 +165,30 @@ class BspClientTest extends Test[Any]:
     val message = "(Compile / compileIncremental) Compilation failed"
     for
       (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> FakeBspServer.sbtError(message)))
-      status <- client.compile(core)
+      status <- client.compile(core).map(_.status)
     yield assert(status == CompileStatus.Failed(message), status.toString)
+
+  "a compile returns the one-line errors sbt logged before its reply, without the tally or rendered diagnostics" in:
+    def logged(messageType: Int, message: String): (String, String) =
+      "build/logMessage" -> s"""{"type":$messageType,"message":"$message"}"""
+    for
+      (client, _) <- FakeBspServer.connect(
+        replies = Map("buildTarget/compile" -> """{"statusCode":2}"""),
+        beforeCompileReply = _ =>
+          Chunk(
+            logged(messageType = 3, "compiling 1 Scala source"),
+            logged(messageType = 1, "-- [E006] Not Found Error: /work/A.scala:1:1\\n1 |boom\\n  |^^^^"),
+            logged(messageType = 1, "No warnings can be incurred under -Werror"),
+            logged(messageType = 2, "one warning found"),
+            logged(messageType = 1, "one error found"),
+            logged(messageType = 1, "2 errors found")
+          )
+      )
+      compiled <- client.compile(core)
+    yield
+      val expected = Compiled(CompileStatus.Error, loggedErrors = Chunk("No warnings can be incurred under -Werror"))
+      assert(compiled == expected, compiled.toString)
+    end for
 
   "internalErrorMessage strips the prefix however often it repeats, only at the start" in:
     def stripped(operation: JsonRpcInternalError.Operation, message: String): String =
@@ -182,7 +204,7 @@ class BspClientTest extends Test[Any]:
     val colored = s"(Compile / ${RED}compileIncremental$RESET) Compilation failed"
     for
       (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> FakeBspServer.sbtError(colored)))
-      status <- client.compile(core)
+      status <- client.compile(core).map(_.status)
     yield
       val expected = CompileStatus.Failed("(Compile / compileIncremental) Compilation failed")
       assert(status == expected, status.toString)
@@ -192,14 +214,14 @@ class BspClientTest extends Test[Any]:
     val error = JsonRpcInternalError(JsonRpcInternalError.Operation.Other, RuntimeException(message))
     for
       (client, _) <- FakeBspServer.connect(errors = Map("buildTarget/compile" -> error))
-      status <- client.compile(core)
+      status <- client.compile(core).map(_.status)
     yield assert(status == CompileStatus.Failed(message), status.toString)
 
   "compile statusCode 3 is Cancelled; 0 and unknown codes are Error" in:
     def statusOf(code: Int): CompileStatus < (Async & Scope & Abort[JsonRpcError | Closed]) =
       FakeBspServer
         .connect(replies = Map("buildTarget/compile" -> s"""{"statusCode":$code}"""))
-        .map((client, _) => client.compile(core))
+        .map((client, _) => client.compile(core).map(_.status))
     for
       cancelled <- statusOf(3)
       zero <- statusOf(0)
