@@ -20,6 +20,11 @@ final class BspClient private (
       .call[Unit, WorkspaceBuildTargetsResult]("workspace/buildTargets", ())
       .map(result => Kyo.foreach(result.targets)(BspClient.toModule))
 
+  def baseFolders(using Frame): Chunk[Path] < (Async & Abort[JsonRpcError | Closed]) =
+    handler
+      .call[Unit, WorkspaceBuildTargetsResult]("workspace/buildTargets", ())
+      .map(_.targets.flatMap(_.baseDirectory.flatMap(FileUri.toPath).toChunk))
+
   def sources(
       targets: Chunk[BuildTargetId]
   )(using Frame): Chunk[ModuleSources] < (Async & Abort[JsonRpcError | Closed]) =
@@ -123,6 +128,9 @@ object BspClient:
     case 3 => CompileStatus.Cancelled
     case _ => CompileStatus.Error
 
+  /** Matches a target id's project part ending in a cross suffix, as in `#coreJS2_13/Compile`. */
+  private val crossProjectId = """.*#[^/]*(JS|Native)(?:\d+(?:_\d+)*)?/[^/]*""".r
+
   private def toModule(target: BuildTarget)(using Frame): Module < Abort[UnsupportedBuildTarget] =
     def unsupported(reason: String): UnsupportedBuildTarget = UnsupportedBuildTarget(target.id, reason)
     def decode[A: Schema](data: Structure.Value): A < Abort[UnsupportedBuildTarget] =
@@ -131,7 +139,12 @@ object BspClient:
       platform(scala.platform).map: platform =>
         Module(target.id, target.displayName.getOrElse(target.id.uri), platform, scala.scalaVersion, isSbtBuild)
     def platform(code: Int): Platform < Abort[UnsupportedBuildTarget] = code match
-      case 1 => Platform.Jvm
+      // sbt reports every target as JVM.
+      case 1 =>
+        target.id.uri match
+          case crossProjectId("JS")     => Platform.Js
+          case crossProjectId("Native") => Platform.Native
+          case _                        => Platform.Jvm
       case 2 => Platform.Js
       case 3 => Platform.Native
       case _ => Abort.fail(unsupported(s"unknown platform $code"))

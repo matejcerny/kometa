@@ -103,6 +103,21 @@ class BspClientTest extends Test[Any]:
       assert(native.toMaybe.map(_.map(_.platform)) == Present(Chunk(Platform.Native)), native.toString)
       assert(unknown.failure.exists(_.reason.contains("unknown platform")), unknown.toString)
 
+  "sbt's platform 1 becomes JS or Native when the project id ends in JS or Native, then a Scala version" in:
+    def target(id: String): String =
+      s"""{"id":{"uri":"file:/work/#$id"},"tags":[],"languageIds":["scala"],"dependencies":[],
+         |  "capabilities":{},"dataKind":"scala","data":{"scalaVersion":"3.9.0","platform":1}}""".stripMargin
+    val ids =
+      Chunk("coreNative/Compile", "kyo-coreJS/Test", "coreJS2_13/Compile", "coreJVM/Compile", "jsonJSONs/Compile")
+    val targets = ids.map(target).mkString("""{"targets":[""", ",", "]}")
+    for
+      (client, _) <- FakeBspServer.connect(replies = Map("workspace/buildTargets" -> targets))
+      modules <- client.modules
+    yield assert(
+      modules.map(_.platform) == Chunk(Platform.Native, Platform.Js, Platform.Js, Platform.Jvm, Platform.Jvm),
+      modules.toString
+    )
+
   "scala data without scalaVersion is rejected" in:
     for result <- modulesOf("scala", """{"platform":1}""")
     yield assert(result.failure.map(_.id) == Present(core.head), result.toString)

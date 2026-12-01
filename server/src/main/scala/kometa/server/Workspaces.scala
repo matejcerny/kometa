@@ -58,14 +58,32 @@ object Workspaces:
           listings <- AtomicRef.init(Map.empty[Path, Chunk[Path]])
           index <- SymbolIndex.init(path, Chunk(Scala3Language), BuildSources.files(path, build, listings))
           bsp <- BspConnection.init(
-            join(path).andThen(connector(path)),
+            join(path).andThen(connector(path)).map(ownSbt(path, _)),
             onLoad = client => BuildSources.refresh(path, client, build)
           )
         yield Workspace(path.name.getOrElse(path.toString), path, index, bsp)
     yield Workspaces(all)
 
   private def join(path: Path)(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
-    Abort.recover[FileSystemException](error => Abort.fail(ConnectionFailed(error.getMessage)))(SbtClients.join(path))
+    clientFiles(SbtClients.join(path))
+
+  /** A copied `project/target/active.json` leads sbt to the original folder's server. */
+  private def ownSbt(path: Path, client: BspClient)(using
+      Frame
+  ): BspClient < (Async & Abort[JsonRpcError | Closed | ConnectionFailed]) =
+    client.baseFolders.map: folders =>
+      if folders.isEmpty || folders.exists(_.parts.startsWith(path.parts)) then client
+      else
+        val other = folders.minBy(_.parts.size)
+        val message = s"The running sbt serves $other, not $path. " +
+          s"Delete $path/project/target/active.json, which points at it, then run import-build."
+        // Leaving without stopping keeps exit from stopping that sbt.
+        clientFiles(SbtClients.leave(path)(stop = Kyo.unit)).andThen(Abort.fail(ConnectionFailed(message)))
+
+  private def clientFiles(update: Unit < (Async & Abort[FileSystemException]))(using
+      Frame
+  ): Unit < (Async & Abort[ConnectionFailed]) =
+    Abort.recover[FileSystemException](error => Abort.fail(ConnectionFailed(error.getMessage)))(update)
 
   private def leave(path: Path, shutdown: Shutdown)(using Frame): Unit < Async =
     Abort.recover[FileSystemException](error =>

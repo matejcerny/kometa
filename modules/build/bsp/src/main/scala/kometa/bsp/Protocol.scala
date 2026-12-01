@@ -19,6 +19,7 @@ private[bsp] object Protocol:
   final case class BuildTarget(
       id: BuildTargetId,
       displayName: Maybe[String] = Absent,
+      baseDirectory: Maybe[String] = Absent,
       dataKind: Maybe[String] = Absent,
       data: Maybe[Structure.Value] = Absent
   ) derives Schema

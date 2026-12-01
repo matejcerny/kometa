@@ -387,7 +387,7 @@ class KometaServerTest extends Test[Any]:
     for
       repository <- gitRepository
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
-      sbt = fakeSbt(servers, Map.empty)
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets()))
       arguments = s"""{"workspace":"${repository.name.getOrElse("")}"}"""
       (output, _) <- Console.withOut(
         Console.withIn(toolCall("import-build", arguments))(serve(Chunk(repository), sbt))
@@ -507,6 +507,30 @@ class KometaServerTest extends Test[Any]:
       stoppedIn <- exitAfterListModules(repository, stopped)
     yield assert(stoppedIn == Chunk(repository), stoppedIn.toString)
 
+  "refuses an sbt serving another folder, and leaves it running at exit" in:
+    for
+      repository <- gitRepository.map(real)
+      original = Path("/elsewhere/original")
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      targets = buildTargets(
+        scalaTarget("root", platform = 1, base = Present(original)),
+        scalaTarget("core", platform = 1, base = Present(original / "core"))
+      )
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> targets))
+      stopped <- AtomicRef.init(Chunk.empty[Path])
+      (output, _) <- Console.withOut(
+        Console.withIn(listModules(s"""{"workspace":"$repository"}"""))(
+          serve(Chunk(repository), sbt, recording(stopped))
+        )
+      )
+      stoppedIn <- stopped.get
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val message = s"The running sbt serves $original, not $repository. " +
+        s"Delete $repository/project/target/active.json, which points at it, then run import-build."
+      val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
+      assert(result == Result.succeed(expected) && stoppedIn.isEmpty, s"$result\n$stoppedIn\n$output")
+
   // Logs to a fresh folder, not the user's.
   private def serve(
       workspaces: Chunk[Path],
@@ -524,7 +548,8 @@ class KometaServerTest extends Test[Any]:
   ): Chunk[Path] < (Async & Scope & Abort[FileSystemException]) =
     for
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
-      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1))))
+      core = scalaTarget("core", platform = 1, base = Present(repository / "core"))
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(core)))
       _ <- Console.withOut(
         Console.withIn(listModules(s"""{"workspace":"$repository"}"""))(
           serve(Chunk(repository), sbt, recording(stopped))
@@ -565,8 +590,10 @@ class KometaServerTest extends Test[Any]:
           .filter(_.method == "buildTarget/compile")
           .map(entry => Structure.decode[CompileRequest](entry.params).toMaybe.fold(Chunk.empty)(_.targets.map(_.uri)))
 
-  private def scalaTarget(name: String, platform: Int): String =
-    s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name","tags":[],"languageIds":["scala"],
+  /** sbt ends `base` with a slash. */
+  private def scalaTarget(name: String, platform: Int, base: Maybe[Path] = Absent): String =
+    val baseDirectory = base.fold("")(folder => s""""baseDirectory":"${FileUri.fromPath(folder)}/",""")
+    s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name",$baseDirectory"tags":[],"languageIds":["scala"],
        |"dependencies":[],"capabilities":{},"dataKind":"scala",
        |"data":{"scalaVersion":"3.9.0","platform":$platform}}""".stripMargin
 
