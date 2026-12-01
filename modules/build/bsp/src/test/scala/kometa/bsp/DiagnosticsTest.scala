@@ -186,6 +186,20 @@ class DiagnosticsTest extends Test[Any]:
         file.target.uri.stripPrefix("file:/work/#").stripSuffix("/Compile") -> file.diagnostics.map(_.message)
       .toMap
 
+  "a diagnostic's color codes are dropped" in:
+    // JSON escapes, as sbt sends them.
+    val colored = "Could not read definition \\u001b[33mtrait\\u001b[0m \\u001b[35mSuite\\u001b[0m"
+    for
+      (client, _) <- FakeBspServer.connect(
+        replies = failing,
+        beforeCompileReply = _ => Chunk(publishDiagnostics("A.scala", reset = true, colored))
+      )
+      _ <- client.compile(core)
+      stored <- client.diagnostics
+    yield
+      val messages = messagesByFile(stored)
+      assert(messages == Map("A.scala" -> Chunk("Could not read definition trait Suite")), messages.toString)
+
   private def messagesByFile(stored: Chunk[FileDiagnostics]): Map[String, Chunk[String]] =
     stored.map(file => file.fileUri.split('/').last -> file.diagnostics.map(_.message)).toMap
 end DiagnosticsTest

@@ -53,14 +53,16 @@ object Scala3Language extends LanguageModule:
         val header = enumDefinition.copy(mods = plain(enumDefinition.mods), templ = this.header(enumDefinition.templ))
         withMembers(enumDefinition.name, Kind.Enum, header, enumDefinition.templ)
       case enumCase: Defn.EnumCase =>
-        List(define(enumCase.name, Kind.EnumCase, enumCase.copy(mods = plain(enumCase.mods))))
+        val header = enumCase.copy(mods = plain(enumCase.mods), inits = enumCase.inits.map(withoutArguments))
+        List(define(enumCase.name, Kind.EnumCase, header))
       case enumCases: Defn.RepeatedEnumCase =>
         enumCases.cases.map(name =>
           define(name, Kind.EnumCase, enumCases.copy(mods = plain(enumCases.mods), cases = List(name)))
         )
       case instance: Defn.Given =>
-        val simpleName = givenName(instance.name, instance.templ.inits.map(_.tpe))
-        val header = instance.copy(mods = plain(instance.mods), templ = this.header(instance.templ))
+        val inits = instance.templ.inits.map(init => withoutArguments(init).copy(tpe = reparsed(init.tpe)))
+        val simpleName = givenName(instance.name, inits.map(_.tpe))
+        val header = instance.copy(mods = plain(instance.mods), templ = this.header(instance.templ).copy(inits = inits))
         defineAs(simpleName, instance.name, Kind.Given, header) :: members(simpleName, instance.templ)
       case instance: Defn.GivenAlias =>
         val decltpe = reparsed(instance.decltpe)
@@ -105,11 +107,15 @@ object Scala3Language extends LanguageModule:
 
   private def unimplemented: Term = Term.Name("???")
 
-  private def header(template: Template): Template = template.copy(self = Self(Name.Anonymous(), None), stats = Nil)
+  private def header(template: Template): Template =
+    template.copy(self = Self(Name.Anonymous(), None), stats = Nil, inits = template.inits.map(withoutArguments))
+
+  /** Arguments are bodies; a lambda's statements would join into invalid code. */
+  private def withoutArguments(init: Init): Init = init.copy(tpe = init.tpe, name = init.name, argClauses = Nil)
 
   private def plain(mods: List[Mod]): List[Mod] = mods.filterNot(_.is[Mod.Annot])
 
-  /** Scalameta drops wildcard bounds in anonymous givens; the type alone parses right. */
+  /** Scalameta misparses wildcards in anonymous givens; the type alone parses right. */
   private def reparsed(tpe: Type): Type =
     dialects.Scala3(Input.String(tpe.pos.text)).parse[Type].toOption.getOrElse(tpe)
 
@@ -146,7 +152,14 @@ object Scala3Language extends LanguageModule:
 
   /** Copied trees are reprinted without comments; match types still span several lines. */
   private def signature(header: Tree): String =
-    header.syntax.replaceAll("\\s*\\n\\s*", " ").stripSuffix(" = ???").stripSuffix(" with {}")
+    // Without it, copies print as Scala 2.13 and reject `inline`.
+    given Dialect = dialects.Scala3
+    header.syntax
+      .replaceAll("\\s*\\n\\s*", " ")
+      // Scalameta's printer doubles the space before a `?` that follows `?, `.
+      .replace(",  ?", ", ?")
+      .stripSuffix(" = ???")
+      .stripSuffix(" with {}")
 
   private def packageName(ref: Term): String = ref match
     case Term.Select(qualifier, name) => qualify(packageName(qualifier), name.value)

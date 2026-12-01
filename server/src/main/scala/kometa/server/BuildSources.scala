@@ -63,9 +63,20 @@ private[server] object BuildSources:
           .andThen(listings.get.map(_.getOrElse(folder, Chunk.empty[Path])))
     }(
       Path
-        .runReadOnly(Scope.run(folder.walk.filter(_.isRegularFile).run))
+        .runReadOnly(regularFilesUnder(folder))
         .map(files => listings.updateAndGet(_.updated(folder, files)).andThen(files))
     )
+
+  // Scala Native's `walk` skips folders it cannot list; `list` reports them.
+  private def regularFilesUnder(folder: Path)(using Frame): Chunk[Path] < PathRead =
+    folder.list
+      .map: entries =>
+        Kyo.foreach(entries): entry =>
+          entry.isSymbolicLink.map: link =>
+            entry.isDirectory.map: directory =>
+              if directory && !link then regularFilesUnder(entry)
+              else entry.isRegularFile.map(file => if file then Chunk(entry) else Chunk.empty)
+      .map(_.flatten)
 
   // Definitions hold paths relative to the workspace, so a folder outside it is left out.
   private def relativeTo(workspace: Path)(file: Path): Maybe[Path] =

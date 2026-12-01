@@ -66,11 +66,13 @@ object BspClient:
   // kyo RC7 prefixes a received -32603 message once per decode; sbt sends task failures as -32603.
   private val internalErrorPrefix = "^(Internal error during internal operation: )+".r
 
-  // sbt 1.x colors the failed task's name when its terminal supports color.
+  // sbt 1.x colors the failed task's name when its terminal supports color; Scala 3 colors messages by default.
   private val colorCode = "\u001b\\[[0-9;]*m".r
 
+  private[bsp] def uncolored(text: String): String = colorCode.replaceAllIn(text, "")
+
   private[bsp] def internalErrorMessage(error: JsonRpcInternalError): String =
-    colorCode.replaceAllIn(internalErrorPrefix.replaceFirstIn(error.message, ""), "")
+    uncolored(internalErrorPrefix.replaceFirstIn(error.message, ""))
 
   def init(transport: JsonRpcTransport, workspace: Path)(using
       Frame

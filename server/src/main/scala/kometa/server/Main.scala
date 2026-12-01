@@ -43,8 +43,8 @@ object Main extends KyoApp:
         case _: FileNotFoundException => Left(s"$folder: no such folder")
         case _                        => Left(s"$folder: ${error.getMessage}")
     ):
-      Path
-        .runReadOnly(folder.realPath)
+      RealPath
+        .of(folder)
         .map: workspace =>
           Abort.recover[GitFailed](failed => Left(failed.message)):
             GitFiles.list(workspace).andThen(Right(workspace))

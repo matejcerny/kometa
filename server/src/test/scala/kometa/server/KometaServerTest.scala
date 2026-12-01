@@ -317,6 +317,23 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", s"$repository/A.scala: no such file")), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
+  "compile-file answers a file behind a locked folder with permission denied" in:
+    for
+      repository <- gitRepository.map(real)
+      parent <- Path.run(Path.tempDir("kometa-locked")).map(real)
+      _ <- write(parent, "locked/A.scala")
+      _ <- Scope.acquireRelease(chmod(parent, target = "locked", mode = "000"))(_ =>
+        Abort.run(chmod(parent, target = "locked", mode = "700"))
+      )
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("compile-file", s"""{"path":"$parent/locked/A.scala"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val denied = result.toMaybe.exists: reply =>
+        reply.isError && reply.content.map(_.text).exists(_.startsWith(s"$parent/locked/A.scala: Permission denied"))
+      assert(denied, s"$result\n$output")
+
   "compile-module compiles the named module and shows up to limit errors sbt published" in:
     for
       repository <- gitRepository
@@ -408,9 +425,10 @@ class KometaServerTest extends Test[Any]:
       call = toolCall("list-modules", s"""{"workspace":"$repository"}""", progressToken = Present("boot"))
       (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), booting)))
     yield
-      val expected = Chunk(ProgressParams("boot", 1, s"Loading the sbt build of ${repository.name.getOrElse("")}"))
+      val sent = progressSent(output)
+      val loading = s"Loading the sbt build of ${repository.name.getOrElse("")}"
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      assert(progressSent(output) == expected && result.exists(!_.isError), output.toString)
+      assert(ticks(sent, "boot") && sent.forall(_.message == loading) && result.exists(!_.isError), output.toString)
 
   "compile-module reports sbt's compile progress" in:
     val taskStart =
@@ -430,9 +448,10 @@ class KometaServerTest extends Test[Any]:
       call = toolCall("compile-module", arguments, progressToken = Present("compile"))
       (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), sbt)))
     yield
+      val sent = progressSent(output)
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       assert(
-        progressSent(output) == Chunk(ProgressParams("compile", 1, "Compiling core")) && result.exists(!_.isError),
+        ticks(sent, "compile") && sent.lastOption.exists(_.message == "Compiling core") && result.exists(!_.isError),
         output.toString
       )
     end for
@@ -572,6 +591,12 @@ class KometaServerTest extends Test[Any]:
       .from(output.stdOut.linesIterator.filter(_.contains("notifications/progress")).toList)
       .map: line =>
         Json.decode[ProgressNotification](line).map(_.params).getOrElse(ProgressParams("undecodable", 0, line))
+
+  // A slower machine sends more ticks, so only their numbering is fixed.
+  private def ticks(sent: Chunk[ProgressParams], token: String): Boolean =
+    sent.nonEmpty && sent.zipWithIndex.forall((params, index) =>
+      params.progressToken == token && params.progress == index + 1
+    )
 
   private def secondReply(output: Console.Out): String =
     output.stdOut.linesIterator.find(_.contains(""""id":2""")).getOrElse("")

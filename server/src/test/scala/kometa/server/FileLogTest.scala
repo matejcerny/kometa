@@ -13,7 +13,7 @@ class FileLogTest extends Test[Any]:
       _ <- Log.flush
       names <- names(folder)
     yield
-      val pattern = s"""\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-${ProcessHandle.current().pid()}\\.log"""
+      val pattern = s"""\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-${Pid.current}\\.log"""
       assert(names.size == 1 && names.forall(_.matches(pattern)), names.toString)
 
   "the folder is $XDG_STATE_HOME/kometa" in:

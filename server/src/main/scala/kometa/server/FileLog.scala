@@ -57,7 +57,7 @@ private[server] object FileLog:
   def init(folder: Path, maxBytes: Long = 1_000_000)(using Frame): Log < (Sync & Abort[FileSystemException]) =
     for
       start <- Clock.now
-      pid <- Sync.defer(ProcessHandle.current().pid())
+      pid <- Sync.defer(Pid.current)
       _ <- Path.run(folder.mkDir)
       name = s"${fileTime.format(start.toJava)}-$pid.log"
     yield Log(FileLog(folder / name, folder / s"$name.1", maxBytes, "kometa", Log.Level.info))

@@ -84,5 +84,5 @@ object DiagnosticsStore:
       case Present(3) => Severity.Information
       case Present(4) => Severity.Hint
       case _          => Severity.Error
-    Diagnostic(wire.range.start, wire.range.end, severity, wire.message)
+    Diagnostic(wire.range.start, wire.range.end, severity, BspClient.uncolored(wire.message))
 end DiagnosticsStore

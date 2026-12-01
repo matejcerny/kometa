@@ -152,7 +152,7 @@ private[server] object Compile:
       error match
         case _: FileNotFoundException => Left(s"$path: no such file")
         case _                        => Left(s"$path: ${error.getMessage}")
-    )(Path.runReadOnly(Path(path).realPath).map(Right(_)))
+    )(RealPath.of(Path(path)).map(Right(_)))
 
   private def withWorkspace(workspaces: Workspaces, nameOrPath: String)(
       use: (BspClient, Progress) => ToolOutcome < (Async & Abort[BspTool.Failure])

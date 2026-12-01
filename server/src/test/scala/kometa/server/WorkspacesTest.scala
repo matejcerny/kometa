@@ -82,6 +82,27 @@ class WorkspacesTest extends Test[Any]:
       assert(denied.definitions.map(_.name) == Chunk("Gamma"), denied.toString)
       assert(denied.failedFiles.map(_.path) == Chunk(Path("target/managed/Gamma.scala")), denied.toString)
 
+  "a generated subfolder that cannot be listed keeps the folder's last good definitions" in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      _ <- write(repository, ".gitignore", text = "target/\n")
+      _ <- write(repository, "target/managed/Alpha.scala", text = "object Alpha\n")
+      _ <- write(repository, "target/managed/nested/Gamma.scala", text = "object Gamma\n")
+      replies = Map(
+        "workspace/buildTargets" -> s"""{"targets":[${target("core", scalaVersion = "3.9.0")}]}""",
+        "buildTarget/sources" -> s"""{"items":[${sourcesItem("core", (repository / "target/managed", true))}]}"""
+      )
+      workspaces <- Workspaces.init(Chunk(repository), fakeSbt(replies), _ => Kyo.unit)
+      workspace = workspaces.all.head
+      _ <- workspace.bsp.client
+      _ <- workspace.index.refresh
+      _ <- Scope.ensure(Abort.run(chmod(repository, target = "target/managed/nested", mode = "755")))
+      _ <- chmod(repository, target = "target/managed/nested", mode = "000")
+      denied <- workspace.index.refresh
+    yield
+      assert(denied.definitions.map(_.name).sorted == Chunk("Alpha", "Gamma"), denied.toString)
+      assert(denied.failedFiles.map(_.path) == Chunk(Path("target/managed/nested/Gamma.scala")), denied.toString)
+
   private def fakeSbt(replies: Map[String, String]): Workspaces.Connector = workspace =>
     for
       (clientSide, serverSide) <- WirePair.init

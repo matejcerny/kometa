@@ -37,8 +37,8 @@ private[server] object SbtClients:
     Path.runReadOnly(folder(workspace).list).map(Kyo.filter(_)(isRunning)).map(_.isEmpty)
 
   private def ownFile(workspace: Path)(using Frame): Path < Sync =
-    Sync.defer(folder(workspace) / ProcessHandle.current().pid().toString)
+    Sync.defer(folder(workspace) / Pid.current.toString)
 
   private def isRunning(file: Path)(using Frame): Boolean < Sync =
-    Sync.defer(file.name.exists(_.toLongOption.exists(pid => ProcessHandle.of(pid).filter(_.isAlive).isPresent)))
+    Sync.defer(file.name.exists(_.toIntOption.exists(Pid.isAlive)))
 end SbtClients

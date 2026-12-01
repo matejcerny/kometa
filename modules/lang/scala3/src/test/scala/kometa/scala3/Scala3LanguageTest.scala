@@ -100,6 +100,36 @@ class Scala3LanguageTest extends Test[Any]:
           signatures.toString
         )
 
+  "parent constructor arguments are dropped from signatures" in:
+    val text =
+      """object Spec
+        |    extends Suite
+        |    with Shared[Repository](
+        |      table,
+        |      ops =>
+        |        given Logger = noop
+        |        Resource.pure(ops)
+        |    )
+        |final case class SweepFailed(count: Int) extends RuntimeException(s"${count} failed")
+        |enum Failure(val message: String):
+        |  case Missing(id: Int) extends Failure(s"No $id")
+        |given base: Base(limit = 1) with
+        |  def size: Int = 1
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val signatures = definitions.map(_.signature)
+        val expected = Chunk(
+          "object Spec extends Suite with Shared[Repository]",
+          "final case class SweepFailed(count: Int) extends RuntimeException",
+          "enum Failure(val message: String)",
+          "case Missing(id: Int) extends Failure",
+          "given base: Base",
+          "def size: Int"
+        )
+        assert(signatures == expected, signatures.mkString("\n"))
+
   "nested packages qualify the names inside them" in:
     val text =
       """package kometa
@@ -213,6 +243,20 @@ class Scala3LanguageTest extends Test[Any]:
         val signatures = definitions.drop(1).map(_.signature)
         assert(signatures == Chunk("given Show[? <: Int]", "given Show[?]"), signatures.toString)
 
+  "wildcards print as written in signatures" in:
+    val text =
+      """object Instances:
+        |  given Show[Map[?, ?]] with
+        |    def show: String = ???
+        |  def parse(text: String): Either[?, ?] = ???
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val signatures = definitions.drop(1).map(_.signature)
+        val expected = Chunk("given Show[Map[?, ?]]", "def show: String", "def parse(text: String): Either[?, ?]")
+        assert(signatures == expected, signatures.toString)
+
   "extension methods keep their extension clause" in:
     val text =
       """object Syntax:
@@ -230,6 +274,14 @@ class Scala3LanguageTest extends Test[Any]:
           ("Syntax.smallest", Kind.Extension, "extension [A](list: List[A])(using Ordering[A]) def smallest: A")
         )
         assert(actual == expected, actual.mkString("\n"))
+
+  "inline methods keep their Scala 3 modifiers" in:
+    val text = "object Strings:\n  inline def from(inline text: String): String = text\n"
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val signatures = definitions.drop(1).map(_.signature)
+        assert(signatures == Chunk("inline def from(inline text: String): String"), signatures.toString)
 
   "definitions inside bodies are skipped" in:
     val text =
