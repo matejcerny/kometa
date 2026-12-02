@@ -83,26 +83,11 @@ class KometaServerTest extends Test[Any]:
           annotations = Annotations(readOnlyHint = true)
         ),
         ListedTool(
-          name = "compile-file",
-          inputSchema = InputSchema(Map("path" -> Property("string")) ++ outputArguments, required = Chunk("path")),
-          annotations = compileAnnotations
-        ),
-        ListedTool(
-          name = "compile-module",
+          name = "compile",
           inputSchema = InputSchema(
-            Map("workspace" -> Property("string"), "module" -> Property("string")) ++ outputArguments,
-            required = Chunk("workspace", "module")
-          ),
-          annotations = compileAnnotations
-        ),
-        ListedTool(
-          name = "compile-full",
-          inputSchema = InputSchema(
-            Map(
-              "workspace" -> Property("string"),
-              "platform" -> Property(oneOf = Chunk(PropertyType("string"), PropertyType("null")))
-            ) ++ outputArguments,
-            required = Chunk("workspace")
+            Map("scope" -> Property("string")) ++
+              Chunk("path", "workspace", "module", "platform").map(_ -> optionalString).toMap ++ outputArguments,
+            required = Chunk("scope")
           ),
           annotations = compileAnnotations
         ),
@@ -260,7 +245,7 @@ class KometaServerTest extends Test[Any]:
         ToolResult(Chunk(TextContent("text", "build.sbt:3: error: not found: value foo")), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "compile-file compiles the module holding the file, given a path relative to the working folder" in:
+  "compile compiles the module holding the file, given a path relative to the working folder" in:
     for
       repository <- gitRepository.map(real)
       _ <- write(repository, "core/src/A.scala")
@@ -280,7 +265,7 @@ class KometaServerTest extends Test[Any]:
         )
       )
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("compile-file", s"""{"path":"$relative"}"""))(serve(Chunk(repository), sbt))
+        Console.withIn(toolCall("compile", s"""{"scope":"file","path":"$relative"}"""))(serve(Chunk(repository), sbt))
       )
       compiled <- compiledTargets(servers)
     yield
@@ -291,13 +276,13 @@ class KometaServerTest extends Test[Any]:
         s"$result\n$compiled\n$output"
       )
 
-  "compile-file answers a file outside every workspace with the workspaces and their paths" in:
+  "compile answers a file outside every workspace with the workspaces and their paths" in:
     for
       repository <- gitRepository.map(real)
       outside <- Path.run(Path.tempDir("kometa-outside")).map(real)
       _ <- write(outside, "A.scala")
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("compile-file", s"""{"path":"$outside/A.scala"}"""))(serve(Chunk(repository)))
+        Console.withIn(toolCall("compile", s"""{"scope":"file","path":"$outside/A.scala"}"""))(serve(Chunk(repository)))
       )
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
@@ -306,18 +291,20 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "compile-file answers a missing file with an error" in:
+  "compile answers a missing file with an error" in:
     for
       repository <- gitRepository.map(real)
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("compile-file", s"""{"path":"$repository/A.scala"}"""))(serve(Chunk(repository)))
+        Console.withIn(toolCall("compile", s"""{"scope":"file","path":"$repository/A.scala"}"""))(
+          serve(Chunk(repository))
+        )
       )
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       val expected = ToolResult(Chunk(TextContent("text", s"$repository/A.scala: no such file")), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "compile-file answers a file behind a locked folder with permission denied" in:
+  "compile answers a file behind a locked folder with permission denied" in:
     for
       repository <- gitRepository.map(real)
       parent <- Path.run(Path.tempDir("kometa-locked")).map(real)
@@ -326,7 +313,9 @@ class KometaServerTest extends Test[Any]:
         Abort.run(chmod(parent, target = "locked", mode = "700"))
       )
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("compile-file", s"""{"path":"$parent/locked/A.scala"}"""))(serve(Chunk(repository)))
+        Console.withIn(toolCall("compile", s"""{"scope":"file","path":"$parent/locked/A.scala"}"""))(
+          serve(Chunk(repository))
+        )
       )
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
@@ -334,7 +323,61 @@ class KometaServerTest extends Test[Any]:
         reply.isError && reply.content.map(_.text).exists(_.startsWith(s"$parent/locked/A.scala: Permission denied"))
       assert(denied, s"$result\n$output")
 
-  "compile-module compiles the named module and shows up to limit errors sbt published" in:
+  "compile with a platform compiles that platform's module of a file shared across platforms" in:
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(repository, "core/shared/src/A.scala")
+      sources = s"""{"items":[${sourcesItem("core", repository / "core/shared/src")},
+                   |${sourcesItem("coreJS", repository / "core/shared/src")}]}""".stripMargin
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(
+            scalaTarget("core", platform = 1),
+            scalaTarget("coreJS", platform = 1)
+          ),
+          "buildTarget/sources" -> sources
+        )
+      )
+      call = toolCall("compile", s"""{"scope":"file","path":"$repository/core/shared/src/A.scala","platform":"JS"}""")
+      (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), sbt)))
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "Compiled: 0 errors, 0 warnings")), isError = false)
+      assert(
+        result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#coreJS/Compile")),
+        s"$result\n$compiled\n$output"
+      )
+
+  "compile with a platform answers a file in no module of that platform with an error" in:
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(repository, "core/shared/src/A.scala")
+      sources = s"""{"items":[${sourcesItem("core", repository / "core/shared/src")}]}"""
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(
+            scalaTarget("core", platform = 1),
+            scalaTarget("coreJS", platform = 1)
+          ),
+          "buildTarget/sources" -> sources
+        )
+      )
+      file = repository / "core/shared/src/A.scala"
+      call = toolCall("compile", s"""{"scope":"file","path":"$file","platform":"js"}""")
+      (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), sbt)))
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val message = s"$file is in no JS module of ${repository.name.getOrElse("")}."
+      val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
+      assert(result == Result.succeed(expected) && compiled.isEmpty, s"$result\n$compiled\n$output")
+
+  "compile compiles the named module and shows up to limit errors sbt published" in:
     for
       repository <- gitRepository
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
@@ -349,9 +392,9 @@ class KometaServerTest extends Test[Any]:
         ),
         beforeCompileReply = _ => Chunk(FakeBspServer.publishDiagnostics("A.scala", reset = true, "boom", "bang"))
       )
-      arguments = s"""{"workspace":"${repository.name.getOrElse("")}","module":"core","limit":1}"""
+      arguments = s"""{"scope":"module","workspace":"${repository.name.getOrElse("")}","module":"core","limit":1}"""
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("compile-module", arguments))(serve(Chunk(repository), sbt))
+        Console.withIn(toolCall("compile", arguments))(serve(Chunk(repository), sbt))
       )
       compiled <- compiledTargets(servers)
     yield
@@ -364,15 +407,15 @@ class KometaServerTest extends Test[Any]:
         s"$result\n$compiled\n$output"
       )
 
-  "compile-full compiles the modules of the platform given" in:
+  "compile compiles every module of the platform given" in:
     for
       repository <- gitRepository.map(real)
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
       targets = buildTargets(scalaTarget("core", platform = 1), scalaTarget("coreJS", platform = 2))
       sbt = fakeSbt(servers, Map("workspace/buildTargets" -> targets))
-      arguments = s"""{"workspace":"$repository","platform":"JS"}"""
+      arguments = s"""{"scope":"all","workspace":"$repository","platform":"JS"}"""
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("compile-full", arguments))(serve(Chunk(repository), sbt))
+        Console.withIn(toolCall("compile", arguments))(serve(Chunk(repository), sbt))
       )
       compiled <- compiledTargets(servers)
     yield
@@ -430,7 +473,7 @@ class KometaServerTest extends Test[Any]:
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       assert(ticks(sent, "boot") && sent.forall(_.message == loading) && result.exists(!_.isError), output.toString)
 
-  "compile-module reports sbt's compile progress" in:
+  "compile reports sbt's compile progress" in:
     val taskStart =
       "build/taskStart" ->
         """{"taskId":{"id":"7","parents":[]},"eventTime":1,"message":"Compiling core",
@@ -444,8 +487,8 @@ class KometaServerTest extends Test[Any]:
         beforeCompileReply = _ => Chunk(taskStart),
         holdReply = method => if method == "buildTarget/compile" then Async.sleep(1500.millis) else Kyo.unit
       )
-      arguments = s"""{"workspace":"$repository","module":"core"}"""
-      call = toolCall("compile-module", arguments, progressToken = Present("compile"))
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core"}"""
+      call = toolCall("compile", arguments, progressToken = Present("compile"))
       (output, _) <- Console.withOut(Console.withIn(call)(serve(Chunk(repository), sbt)))
     yield
       val sent = progressSent(output)
@@ -557,6 +600,8 @@ class KometaServerTest extends Test[Any]:
       )
       stoppedIn <- stopped.get
     yield stoppedIn
+
+  private val optionalString = Property(oneOf = Chunk(PropertyType("string"), PropertyType("null")))
 
   private val outputArguments = Map("limit" -> Property("integer"), "fullMessages" -> Property("boolean"))
 

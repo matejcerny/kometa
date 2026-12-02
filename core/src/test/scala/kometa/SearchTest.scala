@@ -39,11 +39,23 @@ class SearchTest extends Test[Any]:
     val found = Search(all, query = "flatMap", kinds = Set.empty, limit = 2)
     assert(found == Chunk(flatMap, flatMapClass), found.toString)
 
+  "matching case comes first within a rank" in:
+    val testValue = definition("kometa.ConnectionTest.workspace", Kind.Val)
+    val workspaceClass = definition("kometa.Workspace", Kind.Class)
+    val found = Search(Chunk(testValue, workspaceClass), query = "Workspace", kinds = Set.empty)
+    assert(found == Chunk(workspaceClass, testValue), found.toString)
+
+  "main sources come before test sources within a rank" in:
+    val inTest = definition("kometa.Workspace", Kind.Class, path = "core/src/test/scala/Workspace.scala")
+    val inMain = definition("kometa.Workspace", Kind.Class, path = "core/src/main/scala/Workspace.scala")
+    val found = Search(Chunk(inTest, inMain), query = "Workspace", kinds = Set.empty)
+    assert(found == Chunk(inMain, inTest), found.toString)
+
   "the default limit is 50" in:
     val many = Chunk.from((1 to 60).map(number => definition(s"kometa.Value$number", Kind.Val)))
     val found = Search(many, query = "value", kinds = Set.empty)
     assert(found == many.take(50), found.size.toString)
 
-  private def definition(name: String, kind: Kind): Definition =
-    Definition(name, kind, Path("src/A.scala"), line = 1, signature = name)
+  private def definition(name: String, kind: Kind, path: String = "src/A.scala"): Definition =
+    Definition(name, kind, Path(path), line = 1, signature = name)
 end SearchTest

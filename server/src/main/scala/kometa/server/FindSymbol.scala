@@ -14,7 +14,9 @@ import kyo.schema.doc
 
 private[server] object FindSymbol:
   final case class Input(
-      @doc("Case-insensitive name; exact matches first, then prefix, then contains.") query: String,
+      @doc(
+        "Case-insensitive name; exact matches first, then prefix, then contains, each with matching case and main sources first."
+      ) query: String,
       @doc(
         "Kinds to keep, empty for all: class, trait, object, enum, enumcase, method, extension, val, var, type, given."
       ) kinds: Chunk[String] = Chunk.empty,
@@ -58,7 +60,7 @@ private[server] object FindSymbol:
       val snapshots = indexes.collect { case Indexed(_, root, Right(snapshot)) => (root, snapshot) }
       val topHits = snapshots.flatMap: (root, snapshot) =>
         Search(snapshot.definitions, input.query, known.toSet, input.limit).map(hit => hit.copy(path = root / hit.path))
-      // Re-ranks each workspace's top hits: rank depends on the name only.
+      // Re-ranks each workspace's top hits: rank depends on the hit only.
       // Distinct: a workspace in a subfolder of another lists its files twice.
       val hits = Search(topHits.distinct, input.query, known.toSet, input.limit)
       val failedFiles = snapshots

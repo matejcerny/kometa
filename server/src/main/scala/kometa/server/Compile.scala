@@ -16,93 +16,136 @@ import kyo.schema.doc
 
 import java.util.Locale
 
-/** `compile-file`, `compile-module` and `compile-full`. */
+/** `compile`. */
 private[server] object Compile:
   val DefaultLimit = 10
   val MessageLimit = 2000
 
-  final case class FileInput(
-      @doc("Absolute, or relative to Kometa's working folder.") path: String,
-      @doc("Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
-      @doc("Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
+  final case class Input(
+      @doc("file: the module holding path. module: one module. all: every module but the sbt build.")
+      scope: String,
+      @doc("For scope file. Absolute, or relative to Kometa's working folder.") path: Maybe[String] = Absent,
+      @doc("For scopes module and all. Name or path of the workspace.") workspace: Maybe[String] = Absent,
+      @doc(
+        "For scope module. Module name, as list-modules shows it. With platform, a name without a platform suffix " +
+          "is a base name: core with JS compiles coreJS."
+      ) module: Maybe[String] = Absent,
+      @doc(
+        "For every scope. Only the modules of this platform: JVM, JS or Native. Without it, a file shared across " +
+          "platforms compiles its JVM module."
+      ) platform: Maybe[String] = Absent,
+      @doc("For every scope. Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
+      @doc("For every scope. Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
   ) derives Schema
 
-  final case class ModuleInput(
-      @doc("Name or path of the workspace.") workspace: String,
-      @doc("Module name, as list-modules shows it.") module: String,
-      @doc("Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
-      @doc("Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
-  ) derives Schema
+  enum Target:
+    case File(path: String)
+    case Named(workspace: String, module: String)
+    case All(workspace: String)
 
-  final case class FullInput(
-      @doc("Name or path of the workspace.") workspace: String,
-      @doc("Only the modules of this platform: JVM, JS or Native.") platform: Maybe[String] = Absent,
-      @doc("Most errors, warnings and infos to show, errors first.") limit: Int = DefaultLimit,
-      @doc("Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
-  ) derives Schema
+  final case class Request(target: Target, platform: Maybe[Platform])
 
   private val annotations =
     ToolAnnotations(readOnlyHint = Present(false), destructiveHint = Present(false), idempotentHint = Present(true))
 
   private val startsSbt = "Starts the workspace's sbt when it isn't running."
 
-  def fileHandler(workspaces: Workspaces)(using Frame): McpHandler[FileInput, ToolOutcome, Nothing] =
-    McpHandler.toolRaw[FileInput](
-      name = "compile-file",
-      description =
-        s"Compiles the module a file belongs to, in the innermost workspace holding the file. $startsSbt\n${workspaces.listing}",
+  def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
+    McpHandler.toolRaw[Input](
+      name = "compile",
+      description = "Compiles the module holding a file, in the innermost workspace holding it (scope file), " +
+        "one module (scope module), or every module of a workspace but the sbt build (scope all); " +
+        s"platform narrows each. $startsSbt\n${workspaces.listing}",
       annotations = annotations
     ): input =>
-      realPath(input.path).map:
-        case Left(problem) => ToolOutcome.error(problem)
-        case Right(file)   =>
-          workspaces.containing(file) match
-            case Present(workspace) =>
-              BspTool.run(workspace)(compileFile(_, _, workspace, file, input.limit, input.fullMessages))
-            case Absent => ToolOutcome.error(s"$file is outside every workspace. ${workspaces.listing}")
+      request(input) match
+        case Left(problem)                               => ToolOutcome.error(problem)
+        case Right(Request(Target.File(path), platform)) =>
+          realPath(path).map:
+            case Left(problem) => ToolOutcome.error(problem)
+            case Right(file)   =>
+              workspaces.containing(file) match
+                case Present(workspace) =>
+                  BspTool.run(workspace)(
+                    compileFile(_, _, workspace, file, platform, input.limit, input.fullMessages)
+                  )
+                case Absent => ToolOutcome.error(s"$file is outside every workspace. ${workspaces.listing}")
+        case Right(Request(Target.Named(workspace, module), platform)) =>
+          withWorkspace(workspaces, workspace): (client, progress) =>
+            client.modules
+              .map(named(_, module, platform))
+              .map(compileOrFail(client, progress, _, input.limit, input.fullMessages))
+        case Right(Request(Target.All(workspace), platform)) =>
+          withWorkspace(workspaces, workspace): (client, progress) =>
+            client.modules
+              .map(ofPlatform(_, platform))
+              .map(compileOrFail(client, progress, _, input.limit, input.fullMessages))
 
-  def moduleHandler(workspaces: Workspaces)(using Frame): McpHandler[ModuleInput, ToolOutcome, Nothing] =
-    McpHandler.toolRaw[ModuleInput](
-      name = "compile-module",
-      description = s"Compiles one module of a workspace. $startsSbt\n${workspaces.listing}",
-      annotations = annotations
-    ): input =>
-      withWorkspace(workspaces, input.workspace): (client, progress) =>
-        client.modules
-          .map(named(_, input.module))
-          .map(compileOrFail(client, progress, _, input.limit, input.fullMessages))
+  /** The input checked for the fields its scope needs, and only those. */
+  def request(input: Input): Either[String, Request] =
+    def needs(field: String, value: Maybe[String]): Either[String, String] =
+      value.toOption.toRight(s"Scope ${input.scope} needs $field.")
+    def takesNo(fields: (String, Maybe[String])*): Either[String, Unit] =
+      val extra = fields.collect { case (field, Present(_)) => field }
+      Either.cond(extra.isEmpty, (), s"Scope ${input.scope} takes no ${extra.mkString(" or ")}.")
+    val target = input.scope match
+      case "file" =>
+        for
+          path <- needs("path", input.path)
+          _ <- takesNo("workspace" -> input.workspace, "module" -> input.module)
+        yield Target.File(path)
+      case "module" =>
+        for
+          workspace <- needs("workspace", input.workspace)
+          module <- needs("module", input.module)
+          _ <- takesNo("path" -> input.path)
+        yield Target.Named(workspace, module)
+      case "all" =>
+        for
+          workspace <- needs("workspace", input.workspace)
+          _ <- takesNo("path" -> input.path, "module" -> input.module)
+        yield Target.All(workspace)
+      case other => Left(s"Unknown scope: $other. Known: file, module, all.")
+    for
+      selected <- target
+      platform <- parsePlatform(input.platform)
+    yield Request(selected, platform)
+  end request
 
-  def fullHandler(workspaces: Workspaces)(using Frame): McpHandler[FullInput, ToolOutcome, Nothing] =
-    McpHandler.toolRaw[FullInput](
-      name = "compile-full",
-      description =
-        s"Compiles every module of a workspace, or those of one platform; not the sbt build. $startsSbt\n${workspaces.listing}",
-      annotations = annotations
-    ): input =>
-      withWorkspace(workspaces, input.workspace): (client, progress) =>
-        client.modules
-          .map(ofPlatform(_, input.platform))
-          .map(compileOrFail(client, progress, _, input.limit, input.fullMessages))
-
-  /** The module named `name`, or the error listing the known names. */
-  def named(modules: Chunk[Module], name: String): Either[String, Chunk[Module]] =
-    modules
-      .find(_.name == name)
-      .map(Chunk(_))
-      .toRight(s"Unknown module: $name. Known: ${modules.map(_.name).sorted.mkString(", ")}.")
+  /** The module named `name`. With `platform`, a name without a platform suffix may be that platform's base name. */
+  def named(modules: Chunk[Module], name: String, platform: Maybe[Platform]): Either[String, Chunk[Module]] =
+    platform match
+      case Absent =>
+        modules
+          .find(_.name == name)
+          .map(Chunk(_))
+          .toRight(s"Unknown module: $name. Known: ${modules.map(_.name).sorted.mkString(", ")}.")
+      case Present(wanted) =>
+        val candidates = modules.filter(_.platform == wanted)
+        val wantedName = BspTool.platformName(wanted)
+        val names = if candidates.isEmpty then "none" else candidates.map(_.name).sorted.mkString(", ")
+        val listing = s"$wantedName modules: $names."
+        candidates.find(_.name == name) match
+          case Some(module) => Right(Chunk(module))
+          case None         =>
+            Module.platformSuffix(name) match
+              case Present(suffix) if suffix != wanted =>
+                Left(s"$name names a ${BspTool.platformName(suffix)} module, not $wantedName. $listing")
+              case suffix =>
+                // A suffixed name is never a base name.
+                val matches = if suffix.isEmpty then candidates.filter(_.baseName == name) else Chunk.empty
+                val count = if matches.isEmpty then "No" else "Several"
+                Either.cond(matches.size == 1, matches, s"$count $wantedName modules for $name. $listing")
+  end named
 
   /** Every module but the sbt build, only those of `platform` when given. */
-  def ofPlatform(modules: Chunk[Module], platform: Maybe[String]): Either[String, Chunk[Module]] =
+  def ofPlatform(modules: Chunk[Module], platform: Maybe[Platform]): Either[String, Chunk[Module]] =
     val code = modules.filterNot(_.isSbtBuild)
     platform match
-      case Absent        => Either.cond(code.nonEmpty, code, "No modules.")
-      case Present(name) =>
-        Platform.values.find(BspTool.platformName(_).equalsIgnoreCase(name)) match
-          case Some(known) =>
-            val selected = code.filter(_.platform == known)
-            Either.cond(selected.nonEmpty, selected, s"No ${BspTool.platformName(known)} modules.")
-          case None =>
-            Left(s"Unknown platform: $name. Known: ${Platform.values.map(BspTool.platformName).mkString(", ")}.")
+      case Absent         => Either.cond(code.nonEmpty, code, "No modules.")
+      case Present(known) =>
+        val selected = code.filter(_.platform == known)
+        Either.cond(selected.nonEmpty, selected, s"No ${BspTool.platformName(known)} modules.")
 
   /** A summary line, sbt's message when it failed the request, then at most `limit` errors sbt logged and stored
     * errors, warnings and infos.
@@ -151,6 +194,15 @@ private[server] object Compile:
     ToolOutcome.ok(McpContent.Text((summary +: (sbtMessage ++ shown.map((_, text) => text))).mkString("\n")))
   end reply
 
+  private def parsePlatform(name: Maybe[String]): Either[String, Maybe[Platform]] =
+    name match
+      case Absent        => Right(Absent)
+      case Present(name) =>
+        Platform.values.find(BspTool.platformName(_).equalsIgnoreCase(name)) match
+          case Some(known) => Right(Present(known))
+          case None        =>
+            Left(s"Unknown platform: $name. Known: ${Platform.values.map(BspTool.platformName).mkString(", ")}.")
+
   private def realPath(path: String)(using Frame): Either[String, Path] < Async =
     Abort.recover[FileSystemException](error =>
       error match
@@ -172,17 +224,19 @@ private[server] object Compile:
       progress: Progress,
       workspace: Workspace,
       file: Path,
+      platform: Maybe[Platform],
       limit: Int,
       fullMessages: Boolean
   )(using Frame): ToolOutcome < (Async & Abort[BspTool.Failure]) =
     for
-      modules <- client.modules
+      modules <- client.modules.map(all => platform.fold(all)(wanted => all.filter(_.platform == wanted)))
       sources <- client.sources(modules.map(_.id))
       owner = ModuleSources.moduleOf(file, modules, sources).toChunk
+      platformName = platform.fold("")(wanted => s"${BspTool.platformName(wanted)} ")
       outcome <- compileOrFail(
         client,
         progress,
-        Either.cond(owner.nonEmpty, owner, s"$file is in no module of ${workspace.name}."),
+        Either.cond(owner.nonEmpty, owner, s"$file is in no ${platformName}module of ${workspace.name}."),
         limit,
         fullMessages
       )

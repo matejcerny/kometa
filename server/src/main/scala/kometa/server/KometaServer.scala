@@ -39,9 +39,7 @@ object KometaServer:
       _ <- McpServer.init(transport, config)(
         FindSymbol.handler(workspaces),
         ListModules.handler(workspaces),
-        Compile.fileHandler(workspaces),
-        Compile.moduleHandler(workspaces),
-        Compile.fullHandler(workspaces),
+        Compile.handler(workspaces),
         ImportBuild.handler(workspaces)
       )
       _ <- transport.awaitEnd
