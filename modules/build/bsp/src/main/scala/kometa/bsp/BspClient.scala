@@ -1,5 +1,9 @@
 package kometa.bsp
 
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.FileDiagnostics
+import kometa.Platform
 import kometa.bsp.Protocol.*
 import kyo.*
 
@@ -101,7 +105,7 @@ object BspClient:
 
   private[bsp] def uncolored(text: String): String = colorCode.replaceAllIn(text, "")
 
-  private[bsp] def internalErrorMessage(error: JsonRpcInternalError): String =
+  def internalErrorMessage(error: JsonRpcInternalError): String =
     uncolored(internalErrorPrefix.replaceFirstIn(error.message, ""))
 
   def init(transport: JsonRpcTransport, workspace: Path)(using
@@ -169,7 +173,7 @@ object BspClient:
         Module(target.id, name, platform, scala.scalaVersion, isSbtBuild, isTest = target.tags.contains("test"))
     def platform(code: Int): Platform < Abort[UnsupportedBuildTarget] = code match
       // sbt reports every target as JVM.
-      case 1 => Module.project(target.id).flatMap(Module.platformSuffix).getOrElse(Platform.Jvm)
+      case 1 => Module.project(target.id).flatMap(Platform.fromSuffix).getOrElse(Platform.Jvm)
       case 2 => Platform.Js
       case 3 => Platform.Native
       case _ => Abort.fail(unsupported(s"unknown platform $code"))

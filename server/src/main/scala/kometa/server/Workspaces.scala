@@ -1,5 +1,6 @@
 package kometa.server
 
+import kometa.Build
 import kometa.SymbolIndex
 import kometa.bsp.BspClient
 import kometa.bsp.BspConnection
@@ -7,8 +8,17 @@ import kometa.bsp.ConnectionFailed
 import kometa.scala3.Scala3Language
 import kyo.*
 
+/** How Kometa lists a workspace's modules and compiles them by name. The other tools and scopes always use BSP. */
+enum BuildBackend derives CanEqual:
+  case Bsp
+  // Experimental: the running sbt's own socket.
+  case SbtServer
+
+/** A workspace folder as given at launch. */
+final case class WorkspaceFolder(path: Path, backend: BuildBackend) derives CanEqual
+
 /** `name` is the folder name, unique among the workspaces. */
-final case class Workspace(name: String, path: Path, index: SymbolIndex, bsp: BspConnection)
+final case class Workspace(name: String, path: Path, index: SymbolIndex, bsp: BspConnection, build: Build)
 
 /** The workspaces given at launch, in argument order. */
 final class Workspaces private (val all: Chunk[Workspace]):
@@ -48,11 +58,14 @@ object Workspaces:
     * When the scope closes, `shutdown` runs in each workspace whose sbt this process used, unless another running
     * Kometa still uses it.
     */
-  def init(paths: Chunk[Path], connector: Connector, shutdown: Shutdown)(using Frame): Workspaces < (Async & Scope) =
+  def init(folders: Chunk[WorkspaceFolder], connector: Connector, shutdown: Shutdown)(using
+      Frame
+  ): Workspaces < (Async & Scope) =
     for
       // Registered before the BSP connections, so it runs after they close.
-      _ <- Scope.ensure(Async.foreachDiscard(paths)(leave(_, shutdown)))
-      all <- Kyo.foreach(paths): path =>
+      _ <- Scope.ensure(Async.foreachDiscard(folders)(folder => leave(folder.path, shutdown)))
+      all <- Kyo.foreach(folders): folder =>
+        val path = folder.path
         for
           build <- AtomicRef.init(Maybe.empty[BuildSources])
           listings <- AtomicRef.init(Map.empty[Path, Chunk[Path]])
@@ -61,7 +74,10 @@ object Workspaces:
             join(path).andThen(connector(path)).map(ownSbt(path, _)),
             onLoad = client => BuildSources.refresh(path, client, build)
           )
-        yield Workspace(path.name.getOrElse(path.toString), path, index, bsp)
+          build = folder.backend match
+            case BuildBackend.Bsp       => BspBuild(bsp)
+            case BuildBackend.SbtServer => SbtServerBuild(path)
+        yield Workspace(path.name.getOrElse(path.toString), path, index, bsp, build)
     yield Workspaces(all)
 
   private def join(path: Path)(using Frame): Unit < (Async & Abort[ConnectionFailed]) =

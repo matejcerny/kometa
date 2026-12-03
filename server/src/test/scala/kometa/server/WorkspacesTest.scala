@@ -11,13 +11,15 @@ import kyo.test.*
 class WorkspacesTest extends Test[Any]:
   private val connecting: Workspaces.Connector = _ => Async.never[BspClient]
 
+  private def bsp(path: Path): WorkspaceFolder = WorkspaceFolder(path, BuildBackend.Bsp)
+
   "a file belongs to the innermost workspace holding it" in:
     for
       outer <- gitRepository
       inner = outer / "inner"
       _ <- Path.run(inner.mkDir)
       _ <- git(inner, "init", "-q")
-      workspaces <- Workspaces.init(Chunk(inner, outer), connecting, _ => Kyo.unit)
+      workspaces <- Workspaces.init(Chunk(inner, outer).map(bsp), connecting, _ => Kyo.unit)
     yield
       val owners = Chunk(inner / "A.scala", outer / "A.scala", outer / "innerSibling" / "A.scala", Path("/A.scala"))
         .map(file => workspaces.containing(file).map(_.path))
@@ -26,7 +28,7 @@ class WorkspacesTest extends Test[Any]:
   "a workspace is named after its folder" in:
     for
       repository <- gitRepository
-      workspaces <- Workspaces.init(Chunk(repository), connecting, _ => Kyo.unit)
+      workspaces <- Workspaces.init(Chunk(repository).map(bsp), connecting, _ => Kyo.unit)
     yield
       val names = workspaces.all.map(_.name)
       assert(names == Chunk(repository.name.getOrElse("")), names.toString)
@@ -37,7 +39,7 @@ class WorkspacesTest extends Test[Any]:
       links <- Path.run(Path.tempDir("kometa-links"))
       link = links / "linked"
       _ <- Command("ln", "-s", repository.toString, link.toString).stdin("").waitForSuccess
-      workspaces <- Workspaces.init(Chunk(repository), connecting, _ => Kyo.unit)
+      workspaces <- Workspaces.init(Chunk(repository).map(bsp), connecting, _ => Kyo.unit)
       lookups = Chunk(
         repository.name.getOrElse(""),
         repository.toString,
@@ -80,7 +82,7 @@ class WorkspacesTest extends Test[Any]:
         "workspace/buildTargets" -> targets.mkString("""{"targets":[""", ",", "]}"),
         "buildTarget/sources" -> sources.mkString("""{"items":[""", ",", "]}")
       )
-      workspaces <- Workspaces.init(Chunk(repository), fakeSbt(replies), _ => Kyo.unit)
+      workspaces <- Workspaces.init(Chunk(repository).map(bsp), fakeSbt(replies), _ => Kyo.unit)
       workspace = workspaces.all.head
       before <- workspace.index.refresh
       _ <- workspace.bsp.client
@@ -98,7 +100,7 @@ class WorkspacesTest extends Test[Any]:
         "workspace/buildTargets" -> s"""{"targets":[${target("core", scalaVersion = "3.9.0")}]}""",
         "buildTarget/sources" -> s"""{"items":[${sourcesItem("core", (repository / "target/managed", true))}]}"""
       )
-      workspaces <- Workspaces.init(Chunk(repository), fakeSbt(replies), _ => Kyo.unit)
+      workspaces <- Workspaces.init(Chunk(repository).map(bsp), fakeSbt(replies), _ => Kyo.unit)
       workspace = workspaces.all.head
       _ <- workspace.bsp.client
       _ <- workspace.index.refresh
@@ -120,7 +122,7 @@ class WorkspacesTest extends Test[Any]:
         "workspace/buildTargets" -> s"""{"targets":[${target("core", scalaVersion = "3.9.0")}]}""",
         "buildTarget/sources" -> s"""{"items":[${sourcesItem("core", (repository / "target/managed", true))}]}"""
       )
-      workspaces <- Workspaces.init(Chunk(repository), fakeSbt(replies), _ => Kyo.unit)
+      workspaces <- Workspaces.init(Chunk(repository).map(bsp), fakeSbt(replies), _ => Kyo.unit)
       workspace = workspaces.all.head
       _ <- workspace.bsp.client
       _ <- workspace.index.refresh

@@ -13,7 +13,7 @@ object KometaServer:
     * Indexing and `connector` start in the background in every workspace, and deleting old logs in `logFolder`.
     */
   def serve(
-      workspaces: Chunk[Path],
+      workspaces: Chunk[WorkspaceFolder],
       connector: Workspaces.Connector,
       shutdown: Workspaces.Shutdown,
       logFolder: Path
@@ -24,16 +24,20 @@ object KometaServer:
         Log.let(log):
           Scope.run:
             for
-              _ <- Log.info(s"Serving ${workspaces.mkString(", ")}")
+              _ <- Log.info(s"Serving ${workspaces.map(_.path).mkString(", ")}")
               _ <- Fiber.init(FileLog.deleteOld(logFolder))
               _ <- serveStdio(workspaces, connector, shutdown)
             yield ()
 
-  private[server] def serveStdio(paths: Chunk[Path], connector: Workspaces.Connector, shutdown: Workspaces.Shutdown)(
-      using Frame
+  private[server] def serveStdio(
+      folders: Chunk[WorkspaceFolder],
+      connector: Workspaces.Connector,
+      shutdown: Workspaces.Shutdown
+  )(using
+      Frame
   ): Unit < (Async & Scope) =
     for
-      workspaces <- Workspaces.init(paths, connector, shutdown)
+      workspaces <- Workspaces.init(folders, connector, shutdown)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
       _ <- McpServer.init(transport, config)(

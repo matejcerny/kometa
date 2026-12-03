@@ -1,5 +1,8 @@
 package kometa.bsp
 
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.Severity
 import kometa.server.FailedTest
 import kometa.server.JUnitReport
 import kyo.*

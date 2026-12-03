@@ -1,5 +1,6 @@
 package kometa.bsp
 
+import kometa.Position
 import kyo.*
 
 /** BSP wire messages. Field names match the BSP spec; fields Kometa doesn't read are not modelled. */
@@ -66,6 +67,8 @@ private[bsp] object Protocol:
   final case class TestResult(statusCode: Int) derives Schema
 
   final case class TextDocumentIdentifier(uri: String) derives Schema
+
+  given Schema[Position] = Schema.derived
 
   final case class Range(start: Position, end: Position) derives Schema
 

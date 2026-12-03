@@ -1,22 +1,15 @@
 package kometa.server
 
-import kometa.bsp.BuildTargetId
-import kometa.bsp.Module
-import kometa.bsp.Platform
+import kometa.Module
+import kometa.ModuleId
+import kometa.Platform
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
 
 class ListModulesTest extends Test[Any]:
   private def module(name: String, platform: Platform, isSbtBuild: Boolean = false): Module =
-    Module(
-      BuildTargetId(s"file:/work/#$name/Compile"),
-      name,
-      platform,
-      scalaVersion = "3.9.0",
-      isSbtBuild,
-      isTest = false
-    )
+    Module(ModuleId(name), name, baseName = name, platform, isSbtBuild)
 
   "each module is a line with its name and platform, sorted by name" in:
     val modules =

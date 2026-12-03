@@ -5,7 +5,9 @@ import kyo.*
 import kyo.test.*
 
 class MainTest extends Test[Any]:
-  private def problems(arguments: String*)(using Frame): Result[Any, Chunk[Path]] < (Async & Abort[UsageError]) =
+  private def problems(arguments: String*)(using
+      Frame
+  ): Result[Any, Chunk[WorkspaceFolder]] < (Async & Abort[UsageError]) =
     Abort.run[BadWorkspaces](Main.workspaces(Chunk.from(arguments)))
 
   private def real(folder: Path)(using Frame): Path < (Sync & Abort[FileSystemException]) =
@@ -15,7 +17,7 @@ class MainTest extends Test[Any]:
     for
       workspaces <- Main.workspaces(Chunk.empty)
       current <- Path.cwd.map(real)
-    yield assert(workspaces == Chunk(current), workspaces.toString)
+    yield assert(workspaces == Chunk(WorkspaceFolder(current, BuildBackend.Bsp)), workspaces.toString)
 
   "each --workspace adds a workspace, in order" in:
     for
@@ -23,7 +25,18 @@ class MainTest extends Test[Any]:
       second <- gitRepository
       workspaces <- Main.workspaces(Chunk("--workspace", first.toString, "--workspace", second.toString))
       expected <- Kyo.foreach(Chunk(first, second))(real)
-    yield assert(workspaces == expected, workspaces.toString)
+    yield assert(workspaces == expected.map(WorkspaceFolder(_, BuildBackend.Bsp)), workspaces.toString)
+
+  "each --direct-workspace adds a workspace that asks sbt without BSP, in order" in:
+    for
+      first <- gitRepository
+      second <- gitRepository
+      workspaces <- Main.workspaces(Chunk("--direct-workspace", first.toString, "--workspace", second.toString))
+      expected <- Kyo.foreach(Chunk(first, second))(real)
+    yield
+      val folders =
+        Chunk(WorkspaceFolder(expected(0), BuildBackend.SbtServer), WorkspaceFolder(expected(1), BuildBackend.Bsp))
+      assert(workspaces == folders, workspaces.toString)
 
   "a missing folder is refused" in:
     problems("--workspace", "/no/such/kometa/folder").map: result =>
@@ -63,7 +76,7 @@ class MainTest extends Test[Any]:
   "the same folder twice is refused" in:
     for
       repository <- gitRepository
-      result <- problems("--workspace", repository.toString, "--workspace", s"$repository/.")
+      result <- problems("--workspace", repository.toString, "--direct-workspace", s"$repository/.")
       workspace <- real(repository)
     yield
       val expected = BadWorkspaces(Chunk(s"$workspace: given more than once"))

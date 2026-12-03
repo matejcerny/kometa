@@ -1,8 +1,8 @@
 package kometa.server
 
+import kometa.Platform
 import kometa.bsp.BuildTargetId
 import kometa.bsp.Module
-import kometa.bsp.Platform
 import kyo.*
 import kyo.test.*
 

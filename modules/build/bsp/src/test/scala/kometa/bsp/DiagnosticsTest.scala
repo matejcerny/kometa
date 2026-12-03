@@ -1,5 +1,10 @@
 package kometa.bsp
 
+import kometa.CompileStatus
+import kometa.Diagnostic
+import kometa.FileDiagnostics
+import kometa.Position
+import kometa.Severity
 import kometa.bsp.FakeBspServer.publishDiagnostics
 import kyo.*
 import kyo.test.*
@@ -183,7 +188,7 @@ class DiagnosticsTest extends Test[Any]:
   private def messagesByTarget(stored: Chunk[FileDiagnostics]): Map[String, Chunk[String]] =
     stored
       .map: file =>
-        file.target.uri.stripPrefix("file:/work/#").stripSuffix("/Compile") -> file.diagnostics.map(_.message)
+        file.target.stripPrefix("file:/work/#").stripSuffix("/Compile") -> file.diagnostics.map(_.message)
       .toMap
 
   "a diagnostic's color codes are dropped" in:

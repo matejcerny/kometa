@@ -18,23 +18,31 @@ object Main extends KyoApp:
       _ <- KometaServer.serve(valid, SbtConnector.connect, SbtConnector.shutdown, logFolder)
     yield ()
 
-  /** Real paths of the `--workspace` folders in argument order, or the current folder without arguments. */
+  /** Real paths of the `--workspace` and `--direct-workspace` folders in argument order, or the current folder without
+    * arguments.
+    */
   private[server] def workspaces(arguments: Chunk[String])(using
       Frame
-  ): Chunk[Path] < (Async & Abort[UsageError | BadWorkspaces]) =
+  ): Chunk[WorkspaceFolder] < (Async & Abort[UsageError | BadWorkspaces]) =
     for
-      folders <- if arguments.isEmpty then Path.cwd.map(Chunk(_)) else Abort.get(parse(arguments.toList))
-      resolved <- Kyo.foreach(folders)(resolve)
+      folders <-
+        if arguments.isEmpty then Path.cwd.map(folder => Chunk(WorkspaceFolder(folder, BuildBackend.Bsp)))
+        else Abort.get(parse(arguments.toList))
+      resolved <- Kyo.foreach(folders)(folder => resolve(folder.path).map(_.map(WorkspaceFolder(_, folder.backend))))
       found = resolved.collect { case Right(workspace) => workspace }
-      problems = resolved.collect { case Left(problem) => problem } ++ duplicates(found)
+      problems = resolved.collect { case Left(problem) => problem } ++ duplicates(found.map(_.path))
       valid <- Abort.get(Either.cond(problems.isEmpty, found, BadWorkspaces(problems)))
     yield valid
 
-  private def parse(arguments: List[String]): Either[UsageError, Chunk[Path]] =
+  private def parse(arguments: List[String]): Either[UsageError, Chunk[WorkspaceFolder]] =
     arguments match
       case Nil                             => Right(Chunk.empty)
-      case "--workspace" :: folder :: rest => parse(rest).map(Path(folder) +: _)
-      case _                               => Left(UsageError("Usage: kometa [--workspace <dir>]..."))
+      case "--workspace" :: folder :: rest =>
+        parse(rest).map(WorkspaceFolder(Path(folder), BuildBackend.Bsp) +: _)
+      // Experimental: list-modules and compile by module ask the running sbt directly, without BSP.
+      case "--direct-workspace" :: folder :: rest =>
+        parse(rest).map(WorkspaceFolder(Path(folder), BuildBackend.SbtServer) +: _)
+      case _ => Left(UsageError("Usage: kometa [--workspace <dir> | --direct-workspace <dir>]..."))
 
   // Left is what is wrong with the folder.
   private def resolve(folder: Path)(using Frame): Either[String, Path] < Async =

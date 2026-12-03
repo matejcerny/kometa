@@ -1,13 +1,13 @@
 package kometa.server
 
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.FileDiagnostics
+import kometa.Severity
 import kometa.bsp.BspClient
 import kometa.bsp.BuildTargetId
-import kometa.bsp.CompileStatus
-import kometa.bsp.Compiled
-import kometa.bsp.FileDiagnostics
 import kometa.bsp.FileUri
 import kometa.bsp.Module
-import kometa.bsp.Severity
 import kometa.server.BspTool.Input
 import kometa.server.BspTool.Request
 import kometa.server.BspTool.Target
@@ -42,10 +42,13 @@ private[server] object Compile:
               .moduleOf(client, workspace, file, platform)
               .map(owner => compileOrFail(client, progress, owner.map(Chunk(_)), input.limit, input.fullMessages))
         case Right(Request(Target.Named(workspace, module), platform)) =>
-          BspTool.withWorkspace(workspaces, workspace): (client, progress) =>
-            client.modules
+          BspTool.withBuild(workspaces, workspace): (build, progress) =>
+            build.modules
               .map(BspTool.named(_, module, platform))
-              .map(compileOrFail(client, progress, _, input.limit, input.fullMessages))
+              .map:
+                case Right(selected) =>
+                  build.compile(selected.map(_.id), progress.update(_)).map(reply(_, _, input.limit, input.fullMessages))
+                case Left(problem) => ToolOutcome.error(problem)
         case Right(Request(Target.All(workspace), platform)) =>
           BspTool.withWorkspace(workspaces, workspace): (client, progress) =>
             client.modules
@@ -99,17 +102,17 @@ private[server] object Compile:
     ToolOutcome.ok(McpContent.Text((summary +: (sbtMessage ++ shown.map((_, text) => text))).mkString("\n")))
   end reply
 
-  /** Compiles `targets`, reporting sbt's progress, then reads every stored diagnostic. */
-  private[server] def compile(client: BspClient, progress: Progress, targets: Chunk[BuildTargetId])(using
-      Frame
+  /** Compiles `targets`, passing sbt's progress to `onProgress`, then reads every stored diagnostic. */
+  private[server] def compile(client: BspClient, onProgress: String => Unit < Sync, targets: Chunk[BuildTargetId])(
+      using Frame
   ): (Compiled, Chunk[FileDiagnostics]) < (Async & Abort[JsonRpcError | Closed]) =
     for
-      _ <- progress.update(s"Compiling ${counted(targets.size, "module")}")
+      _ <- onProgress(s"Compiling ${counted(targets.size, "module")}")
       compiled <- client.compile(
         targets,
         onProgress = event =>
           event.message match
-            case Present(message) => progress.update(message)
+            case Present(message) => onProgress(message)
             case Absent           => Kyo.unit
       )
       diagnostics <- client.diagnostics
@@ -131,7 +134,7 @@ private[server] object Compile:
   )(using Frame): ToolOutcome < (Async & Abort[JsonRpcError | Closed]) =
     modules match
       case Right(selected) =>
-        compile(client, progress, selected.map(_.id)).map(reply(_, _, limit, fullMessages))
+        compile(client, progress.update(_), selected.map(_.id)).map(reply(_, _, limit, fullMessages))
       case Left(problem) => ToolOutcome.error(problem)
 
   private def label(severity: Severity): String = severity match

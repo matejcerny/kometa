@@ -1,10 +1,13 @@
 package kometa.server
 
+import kometa.Build
+import kometa.BuildFailure
+import kometa.Named
+import kometa.Platform
 import kometa.bsp.BspClient
 import kometa.bsp.ConnectionFailed
 import kometa.bsp.Module
 import kometa.bsp.ModuleSources
-import kometa.bsp.Platform
 import kometa.bsp.UnsupportedBuildTarget
 import kyo.*
 import kyo.McpHandler.ToolOutcome
@@ -64,6 +67,21 @@ private[server] object BspTool:
         case Present(workspace) => run(workspace)(use)
         case Absent             => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
 
+  /** Runs `use` on the build of the workspace named or at `nameOrPath`, reporting progress; failures become tool
+    * errors.
+    */
+  def withBuild(workspaces: Workspaces, nameOrPath: String)(
+      use: (Build, Progress) => ToolOutcome < (Async & Abort[BuildFailure])
+  )(using Frame): ToolOutcome < Async =
+    workspaces
+      .find(nameOrPath)
+      .map:
+        case Present(workspace) =>
+          Abort.recover[BuildFailure](failure => ToolOutcome.error(failure.message))(
+            Progress.run(s"Loading the sbt build of ${workspace.name}")(use(workspace.build, _))
+          )
+        case Absent => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
+
   /** Like `run`, in the innermost workspace holding the file at `path`, given its real path. */
   def withFile(workspaces: Workspaces, path: String)(
       use: (Workspace, Path, BspClient, Progress) => ToolOutcome < (Async & Abort[Failure])
@@ -107,7 +125,7 @@ private[server] object BspTool:
   end request
 
   /** The module named `name`. With `platform`, a name without a platform suffix may be that platform's base name. */
-  def named(modules: Chunk[Module], name: String, platform: Maybe[Platform]): Either[String, Chunk[Module]] =
+  def named[M <: Named](modules: Chunk[M], name: String, platform: Maybe[Platform]): Either[String, Chunk[M]] =
     platform match
       case Absent =>
         modules
@@ -122,7 +140,7 @@ private[server] object BspTool:
         candidates.find(_.name == name) match
           case Some(module) => Right(Chunk(module))
           case None         =>
-            Module.platformSuffix(name) match
+            Platform.fromSuffix(name) match
               case Present(suffix) if suffix != wanted =>
                 Left(s"$name names a ${platformName(suffix)} module, not $wantedName. $listing")
               case suffix =>

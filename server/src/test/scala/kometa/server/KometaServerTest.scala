@@ -193,7 +193,7 @@ class KometaServerTest extends Test[Any]:
       folder <- Path.run(Path.tempDir("kometa-no-git"))
       (output, _) <- Console.withOut(
         Console.withIn(findSymbol("""{"query":"beta"}"""))(
-          Scope.run(KometaServer.serveStdio(Chunk(folder), connecting, noShutdown))
+          Scope.run(KometaServer.serveStdio(Chunk(WorkspaceFolder(folder, BuildBackend.Bsp)), connecting, noShutdown))
         )
       )
     yield
@@ -837,7 +837,14 @@ class KometaServerTest extends Test[Any]:
       second <- gitRepository
       logFolder <- Path.run(Path.tempDir("kometa-logs"))
       _ <- Console.withOut(
-        Console.withIn(Chunk.empty[String])(KometaServer.serve(Chunk(first, second), connecting, noShutdown, logFolder))
+        Console.withIn(Chunk.empty[String])(
+          KometaServer.serve(
+            Chunk(first, second).map(WorkspaceFolder(_, BuildBackend.Bsp)),
+            connecting,
+            noShutdown,
+            logFolder
+          )
+        )
       )
       _ <- Log.flush
       logs <- Path.runReadOnly(logFolder.list)
@@ -954,7 +961,9 @@ class KometaServerTest extends Test[Any]:
       connector: Workspaces.Connector = connecting,
       shutdown: Workspaces.Shutdown = noShutdown
   )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
-    Path.run(Path.tempDir("kometa-logs")).map(KometaServer.serve(workspaces, connector, shutdown, _))
+    Path
+      .run(Path.tempDir("kometa-logs"))
+      .map(KometaServer.serve(workspaces.map(WorkspaceFolder(_, BuildBackend.Bsp)), connector, shutdown, _))
 
   private def recording(stopped: AtomicRef[Chunk[Path]]): Workspaces.Shutdown =
     path => stopped.updateAndGet(_.append(path)).unit

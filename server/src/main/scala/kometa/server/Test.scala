@@ -1,14 +1,14 @@
 package kometa.server
 
+import kometa.CompileStatus
 import kometa.Definition
 import kometa.GitFailed
 import kometa.Kind
+import kometa.Platform
 import kometa.bsp.BspClient
-import kometa.bsp.CompileStatus
 import kometa.bsp.LogLevel
 import kometa.bsp.LogLine
 import kometa.bsp.Module
-import kometa.bsp.Platform
 import kometa.bsp.TestClasses
 import kometa.bsp.TestStatus
 import kometa.bsp.Tested
@@ -114,7 +114,7 @@ private[server] object Test:
       case Left(problem) => ToolOutcome.error(problem)
       case Right(items)  =>
         Compile
-          .compile(client, progress, items.map(_.target))
+          .compile(client, progress.update(_), items.map(_.target))
           .map: (compiled, diagnostics) =>
             if compiled.status != CompileStatus.Ok then
               Compile.reply(compiled, diagnostics, input.limit, input.fullMessages)

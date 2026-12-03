@@ -1,5 +1,6 @@
 package kometa.bsp
 
+import kometa.Platform
 import kyo.*
 
 final case class SourceEntry(path: Path, isDirectory: Boolean, generated: Boolean) derives CanEqual:

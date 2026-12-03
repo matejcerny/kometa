@@ -1,12 +1,11 @@
 package kometa.server
 
-import kometa.bsp.BuildTargetId
-import kometa.bsp.CompileStatus
-import kometa.bsp.Compiled
-import kometa.bsp.Diagnostic
-import kometa.bsp.FileDiagnostics
-import kometa.bsp.Position
-import kometa.bsp.Severity
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.Diagnostic
+import kometa.FileDiagnostics
+import kometa.Position
+import kometa.Severity
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -105,7 +104,7 @@ class CompileTest extends Test[Any]:
   private def compiled(status: CompileStatus): Compiled = Compiled(status, loggedErrors = Chunk.empty)
 
   private def file(name: String, diagnostics: Diagnostic*): FileDiagnostics =
-    FileDiagnostics(BuildTargetId("file:/work/#core/Compile"), s"file:///work/$name", Chunk.from(diagnostics))
+    FileDiagnostics("file:/work/#core/Compile", s"file:///work/$name", Chunk.from(diagnostics))
 
   private def error(line: Int, message: String): Diagnostic = diagnostic(line, Severity.Error, message)
 

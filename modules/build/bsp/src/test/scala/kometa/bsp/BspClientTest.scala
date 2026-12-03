@@ -1,5 +1,8 @@
 package kometa.bsp
 
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.Platform
 import kometa.bsp.Protocol.{CompileParams, InitializeBuildParams, ScalaTestParams, SourcesParams, TestParams}
 import kyo.*
 import kyo.test.*

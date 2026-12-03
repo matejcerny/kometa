@@ -1,5 +1,7 @@
 package kometa.bsp
 
+import kometa.FileDiagnostics
+import kometa.Severity
 import kyo.*
 
 /** sbt could not be reached, or its build failed to load. */

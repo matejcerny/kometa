@@ -1,5 +1,9 @@
 package kometa.bsp
 
+import kometa.CompileStatus
+import kometa.Diagnostic
+import kometa.FileDiagnostics
+import kometa.Severity
 import kometa.bsp.DiagnosticsStore.*
 import kometa.bsp.Protocol.CompileParams
 import kometa.bsp.Protocol.CompileResult
@@ -18,7 +22,8 @@ final class DiagnosticsStore private (
     entries.get.map: current =>
       Chunk.from:
         current.collect:
-          case ((target, fileUri), diagnostics) if diagnostics.nonEmpty => FileDiagnostics(target, fileUri, diagnostics)
+          case ((target, fileUri), diagnostics) if diagnostics.nonEmpty =>
+            FileDiagnostics(target.uri, fileUri, diagnostics)
 
   /** Drops the errors stored for `targets`, keeping their warnings. */
   private[bsp] def clearErrors(targets: Chunk[BuildTargetId])(using Frame): Unit < Sync =
@@ -40,7 +45,7 @@ final class DiagnosticsStore private (
   /** A successful compile's reply drops its targets' errors: sbt 2 sends a compile's diagnostics only to the client
     * that asked.
     */
-  private[bsp] def record(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
+  def record(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
     envelope match
       case JsonRpcNotification("build/publishDiagnostics", Present(params), _) =>
         Structure.decode[PublishDiagnosticsParams](params) match
