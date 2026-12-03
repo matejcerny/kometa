@@ -9,7 +9,14 @@ import kyo.test.*
 
 class ListModulesTest extends Test[Any]:
   private def module(name: String, platform: Platform, isSbtBuild: Boolean = false): Module =
-    Module(BuildTargetId(s"file:/work/#$name/Compile"), name, platform, scalaVersion = "3.9.0", isSbtBuild)
+    Module(
+      BuildTargetId(s"file:/work/#$name/Compile"),
+      name,
+      platform,
+      scalaVersion = "3.9.0",
+      isSbtBuild,
+      isTest = false
+    )
 
   "each module is a line with its name and platform, sorted by name" in:
     val modules =

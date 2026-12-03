@@ -7,8 +7,17 @@ final case class BuildTargetId(uri: String) derives Schema, CanEqual
 enum Platform derives CanEqual:
   case Jvm, Js, Native
 
-/** A build target as Kometa shows it. `isSbtBuild` marks the build definition (`project/`). */
-final case class Module(id: BuildTargetId, name: String, platform: Platform, scalaVersion: String, isSbtBuild: Boolean):
+/** A build target as Kometa shows it. `isSbtBuild` marks the build definition (`project/`), `isTest` a `Test`
+  * configuration.
+  */
+final case class Module(
+    id: BuildTargetId,
+    name: String,
+    platform: Platform,
+    scalaVersion: String,
+    isSbtBuild: Boolean,
+    isTest: Boolean
+):
   /** The name without its project's platform suffix: `kyo-core-test` for `kyo-coreJS-test`, `core2_13` for
     * `coreJS2_13`.
     */
@@ -18,6 +27,7 @@ final case class Module(id: BuildTargetId, name: String, platform: Platform, sca
       case Present(project @ Module.suffixed(base, _, scalaVersion)) if name.startsWith(project) =>
         base + scalaVersion + name.drop(project.length)
       case _ => name
+end Module
 
 object Module:
   /** An sbt project id ending in a platform suffix, then an optional Scala version, as in `coreJS2_13`. */

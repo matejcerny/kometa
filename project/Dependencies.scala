@@ -10,3 +10,4 @@ object Dependencies:
   val kyoTestApi = "io.getkyo" %% "kyo-test-api" % Versions.kyo % Test
   val kyoTestRunner = "io.getkyo" %% "kyo-test-runner" % Versions.kyo % Test
   val scalameta = "org.scalameta" %% "scalameta" % Versions.scalameta
+  val scalaXml = "org.scala-lang.modules" %% "scala-xml" % Versions.scalaXml

@@ -72,7 +72,7 @@ lazy val buildBsp = (projectMatrix in file("modules/build/bsp"))
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
 
 lazy val buildBspIt = (projectMatrix in file("modules/build/bsp-it"))
-  .dependsOn(buildBsp)
+  .dependsOn(buildBsp, server)
   .settings(
     name := "kometa-build-bsp-it",
     publish / skip := true,
@@ -86,7 +86,7 @@ lazy val server = (projectMatrix in file("server"))
   .settings(
     name := "kometa-server",
     Compile / mainClass := Some("kometa.server.Main"),
-    libraryDependencies ++= Seq(kyoMcp, kyoTestApi, kyoTestRunner)
+    libraryDependencies ++= Seq(kyoMcp, scalaXml, kyoTestApi, kyoTestRunner)
   )
   .jvmPlatform(
     scalaVersions = Seq(scala3),

@@ -38,8 +38,8 @@ class ModuleSourcesTest extends Test[Any]:
 
   "a file belongs to the module whose sources contain it, JVM first when shared" in:
     val modules = Chunk(
-      Module(coreJs, "coreJS", Platform.Js, "3.9.0", isSbtBuild = false),
-      Module(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false)
+      Module(coreJs, "coreJS", Platform.Js, "3.9.0", isSbtBuild = false, isTest = false),
+      Module(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false)
     )
     val sources = Chunk(
       ModuleSources(coreJs, Chunk(directory("/work/core/shared/src"), directory("/work/core/js/src"))),
@@ -60,8 +60,8 @@ class ModuleSourcesTest extends Test[Any]:
     assert(!entry.contains(Path("/work/core/A.scala.bak")))
 
   "a file shared only by JS and Native goes to the first in modules order" in:
-    val js = Module(coreJs, "coreJS", Platform.Js, "3.9.0", isSbtBuild = false)
-    val native = Module(coreNative, "coreNative", Platform.Native, "3.9.0", isSbtBuild = false)
+    val js = Module(coreJs, "coreJS", Platform.Js, "3.9.0", isSbtBuild = false, isTest = false)
+    val native = Module(coreNative, "coreNative", Platform.Native, "3.9.0", isSbtBuild = false, isTest = false)
     val sources = Chunk(
       ModuleSources(coreJs, Chunk(directory("/work/core/shared/src"))),
       ModuleSources(coreNative, Chunk(directory("/work/core/shared/src")))
@@ -72,12 +72,12 @@ class ModuleSourcesTest extends Test[Any]:
     assert(owner(Chunk(js, native)) == Present("coreJS"))
 
   "an owner missing from modules gives Absent" in:
-    val modules = Chunk(Module(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false))
+    val modules = Chunk(Module(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false))
     val sources = Chunk(ModuleSources(coreJs, Chunk(directory("/work/core/js/src"))))
     assert(ModuleSources.moduleOf(Path("/work/core/js/src/A.scala"), modules, sources) == Absent)
 
   "generated directories own their files" in:
-    val modules = Chunk(Module(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false))
+    val modules = Chunk(Module(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false))
     val generated = SourceEntry(Path("/work/core/target/src_managed/main"), isDirectory = true, generated = true)
     val sources = Chunk(ModuleSources(core, Chunk(generated)))
     val owner = ModuleSources.moduleOf(Path("/work/core/target/src_managed/main/A.scala"), modules, sources)

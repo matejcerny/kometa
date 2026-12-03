@@ -1,5 +1,7 @@
 package kometa.bsp
 
+import kometa.server.FailedTest
+import kometa.server.JUnitReport
 import kyo.*
 import kyo.test.*
 
@@ -33,6 +35,14 @@ abstract class SbtEndToEndTest(
   private val warned = "import scala.collection.mutable\n\nobject Warned\n"
   private val clean = "object Clean:\n  val number: Int = 1\n"
   private val broken = "object Clean:\n  val number: Int = \"one\"\n"
+  private val testBuildSbt = buildSbt +
+    "libraryDependencies ++= Seq(\"kyo-test-api\", \"kyo-test-runner\").map(\"io.getkyo\" %% _ % \"1.0.0-RC7\" % Test)\n" +
+    "testFrameworks += new TestFramework(\"kyo.test.runner.SbtFramework\")\n" +
+    "Test / fork := true\n"
+  private val passingTest =
+    "import kyo.test.*\n\nclass PassingTest extends Test[Any]:\n  \"passes\" in assert(1 == 1)\n"
+  private val failingTest =
+    "import kyo.test.*\n\nclass FailingTest extends Test[Any]:\n  \"fails\" in assert(1 == 2, \"one is not two\")\n"
 
   "connects, compiles and reloads".slow.timeout(10.minutes) in:
     for
@@ -98,6 +108,42 @@ abstract class SbtEndToEndTest(
       compiled == Compiled(failedCompile, loggedErrors = Chunk("No warnings can be incurred under -Werror")),
       compiled.toString
     )
+
+  "runs test classes and reads their JUnit reports".slow.timeout(10.minutes) in:
+    for
+      workspace <- project(testBuildSbt)
+      testFolder = workspace / "src" / "test" / "scala"
+      _ <- write(testFolder / "PassingTest.scala", passingTest)
+      _ <- write(testFolder / "FailingTest.scala", failingTest)
+      _ <- write(testFolder / "Helper.scala", "object Helper\n")
+      client <- BspConnection.init(SbtConnector.connect(workspace)).map(_.client)
+      modules <- client.modules
+      tests = modules.filter(_.isTest).map(_.id)
+      start <- Clock.now
+      passing <- client.test(tests.map(TestClasses(_, Chunk("PassingTest"))))
+      failing <- client.test(tests.map(TestClasses(_, Chunk("FailingTest"))))
+      everyTest <- client.test(tests.map(TestClasses(_, Chunk("*"))))
+      helper <- client.test(tests.map(TestClasses(_, Chunk("Helper"))))
+      folders <- client.outputPaths(tests).map(_.map(_ / "test-reports"))
+      failures <- Kyo.foreach(folders)(folder => JUnitReport.read(folder / "TEST-FailingTest.xml"))
+      written <- Path.runReadOnly:
+        Kyo.foreach(folders): folder =>
+          Kyo.foreach(Chunk("PassingTest", "Helper"))(name =>
+            JUnitReport.writtenSince(folder / s"TEST-$name.xml", start)
+          )
+    yield
+      assert(tests.size == 1, modules.toString)
+      assert(passing.status == TestStatus.Passed, passing.toString)
+      val errors = failing.log.filter(_.level == LogLevel.Error).map(_.message)
+      assert(failing.status == TestStatus.Failed && errors.exists(_.trim == "FailingTest"), failing.toString)
+      assert(everyTest.status == TestStatus.Failed, everyTest.toString)
+      // sbt passes a class that isn't a test, and writes it no report.
+      assert(helper.status == TestStatus.Passed, helper.toString)
+      assert(written == Chunk(Chunk(true, false)), written.toString)
+      val message =
+        "java.lang.AssertionError: \"fails\" in assert(1 == 2, \"one is not two\")\n// message: one is not two"
+      assert(failures == Chunk(Chunk(FailedTest("FailingTest", "fails", message))), failures.toString)
+    end for
 
   "two clients on one sbt server".slow.timeout(10.minutes) in:
     for

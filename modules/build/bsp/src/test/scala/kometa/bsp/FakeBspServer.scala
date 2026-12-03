@@ -22,7 +22,9 @@ object FakeBspServer:
       "build/initialize",
       "workspace/buildTargets",
       "buildTarget/sources",
+      "buildTarget/outputPaths",
       "buildTarget/compile",
+      "buildTarget/test",
       "workspace/reload",
       "build/shutdown"
     )
@@ -30,20 +32,23 @@ object FakeBspServer:
 
   private val defaultReplies = Map(
     "build/initialize" -> """{"displayName":"sbt","version":"2.1.0","bspVersion":"2.1.0","capabilities":{}}""",
-    "buildTarget/compile" -> """{"statusCode":1}"""
+    "buildTarget/outputPaths" -> """{"items":[]}""",
+    "buildTarget/compile" -> """{"statusCode":1}""",
+    "buildTarget/test" -> """{"statusCode":1}"""
   )
 
   /** `replies` maps a request method to its JSON result, overriding the defaults. `errors` maps a request method to the
     * error it answers with instead. `beforeCompileReply` gets the `originId`s of all compiles so far, the current one
-    * last, and returns the notifications (method, JSON params) to push before the compile reply. `beforeReloadReply`
-    * are the notifications to push before each reload reply. `holdReply` runs before each reply, given the request
-    * method.
+    * last, and returns the notifications (method, JSON params) to push before the compile reply. `beforeTestReply` and
+    * `beforeReloadReply` are the notifications to push before each test or reload reply. `holdReply` runs before each
+    * reply, given the request method.
     */
   def init(
       transport: JsonRpcTransport,
       replies: Map[String, String] = Map.empty,
       errors: Map[String, JsonRpcError] = Map.empty,
       beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
+      beforeTestReply: Chunk[(String, String)] = Chunk.empty,
       beforeReloadReply: Chunk[(String, String)] = Chunk.empty,
       holdReply: String => Unit < Async = _ => ()
   )(using Frame): FakeBspServer < (Async & Scope) =
@@ -65,6 +70,7 @@ object FakeBspServer:
         method match
           case "buildTarget/compile" =>
             push(beforeCompileReply(entries.filter(_.method == method).map(entry => originId(entry.params))))
+          case "buildTarget/test" => push(beforeTestReply)
           case "workspace/reload" => push(beforeReloadReply)
           case _                  => (): Unit < Async
       requestRoutes = requests.map: method =>
@@ -83,11 +89,12 @@ object FakeBspServer:
   def connect(
       replies: Map[String, String] = Map.empty,
       errors: Map[String, JsonRpcError] = Map.empty,
-      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty
+      beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
+      beforeTestReply: Chunk[(String, String)] = Chunk.empty
   )(using Frame): (BspClient, FakeBspServer) < (Async & Scope & Abort[JsonRpcError | Closed]) =
     for
       (clientSide, serverSide) <- WirePair.init
-      server <- init(serverSide, replies, errors, beforeCompileReply)
+      server <- init(serverSide, replies, errors, beforeCompileReply, beforeTestReply)
       client <- BspClient.init(clientSide, workspace = Path("/work"))
     yield (client, server)
 

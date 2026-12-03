@@ -6,6 +6,7 @@ import kometa.bsp.BuildTargetId
 import kometa.bsp.ConnectionFailed
 import kometa.bsp.FakeBspServer
 import kometa.bsp.FileUri
+import kometa.bsp.TestClasses
 import kometa.bsp.WirePair
 import kyo.*
 import kyo.test.*
@@ -65,6 +66,11 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(repository))))
     yield
       val tools = Json.decode[ToolsReply](secondReply(output)).map(_.result.tools)
+      val scopedSchema = InputSchema(
+        Map("scope" -> Property("string")) ++
+          Chunk("path", "workspace", "module", "platform").map(_ -> optionalString).toMap ++ outputArguments,
+        required = Chunk("scope")
+      )
       val properties = Map(
         "query" -> Property("string"),
         "kinds" -> Property("array"),
@@ -82,15 +88,8 @@ class KometaServerTest extends Test[Any]:
           inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
           annotations = Annotations(readOnlyHint = true)
         ),
-        ListedTool(
-          name = "compile",
-          inputSchema = InputSchema(
-            Map("scope" -> Property("string")) ++
-              Chunk("path", "workspace", "module", "platform").map(_ -> optionalString).toMap ++ outputArguments,
-            required = Chunk("scope")
-          ),
-          annotations = compileAnnotations
-        ),
+        ListedTool(name = "compile", inputSchema = scopedSchema, annotations = compileAnnotations),
+        ListedTool(name = "test", inputSchema = scopedSchema, annotations = compileAnnotations),
         ListedTool(
           name = "import-build",
           inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
@@ -426,6 +425,339 @@ class KometaServerTest extends Test[Any]:
         s"$result\n$compiled\n$output"
       )
 
+  "test compiles the named test module, runs all its tests, and shows sbt's summary and errors" in:
+    for
+      repository <- gitRepository.map(real)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(
+            scalaTarget("core", platform = 1),
+            scalaTarget("core-test", platform = 1, isTest = true)
+          ),
+          "buildTarget/test" -> """{"statusCode":2}"""
+        ),
+        beforeTestReply = Chunk(
+          logMessage(messageType = 1, "alpha failed: boom"),
+          logMessage(messageType = 3, "+ beta passes"),
+          logMessage(messageType = 1, "Failed: Total 2, Failed 1, Errors 0, Passed 1")
+        )
+      )
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core-test"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+      compiled <- compiledTargets(servers)
+      tested <- testedItems(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Tests failed: 1 error logged\nFailed: Total 2, Failed 1, Errors 0, Passed 1\nalpha failed: boom"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      val coreTest = BuildTargetId("file:/work/#core-test/Compile")
+      assert(
+        result == Result.succeed(expected) && compiled == Chunk(Chunk(coreTest.uri)) &&
+          tested == Chunk(Chunk(TestClasses(coreTest, Chunk("*")))),
+        s"$result\n$compiled\n$tested\n$output"
+      )
+
+  "test runs the classes and objects the file defines, in its test module" in:
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(
+        repository,
+        "core/src/test/AlphaTest.scala",
+        text = "package a\n\nclass AlphaTest\nobject Helper\ntrait Shared\n"
+      )
+      sources = s"""{"items":[${sourcesItem("core", repository / "core/src/main")},
+                   |${sourcesItem("core-test", repository / "core/src/test")}]}""".stripMargin
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(
+            scalaTarget("core", platform = 1),
+            scalaTarget("core-test", platform = 1, isTest = true)
+          ),
+          "buildTarget/sources" -> sources
+        )
+      )
+      arguments = s"""{"scope":"file","path":"$repository/core/src/test/AlphaTest.scala"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+      tested <- testedItems(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "Tests passed")), isError = false)
+      val items = Chunk(TestClasses(BuildTargetId("file:/work/#core-test/Compile"), Chunk("a.AlphaTest", "a.Helper")))
+      assert(result == Result.succeed(expected) && tested == Chunk(items), s"$result\n$tested\n$output")
+
+  "test answers a file outside test modules with an error, running nothing" in:
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(repository, "core/src/main/A.scala")
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1)),
+          "buildTarget/sources" -> s"""{"items":[${sourcesItem("core", repository / "core/src/main")}]}"""
+        )
+      )
+      file = repository / "core/src/main/A.scala"
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("test", s"""{"scope":"file","path":"$file"}"""))(serve(Chunk(repository), sbt))
+      )
+      compiled <- compiledTargets(servers)
+      tested <- testedItems(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", s"$file is in core, not a test module.")), isError = true)
+      assert(
+        result == Result.succeed(expected) && compiled.isEmpty && tested.isEmpty,
+        s"$result\n$compiled\n$tested\n$output"
+      )
+
+  "test answers a module that isn't a test module with the test modules" in:
+    for
+      repository <- gitRepository.map(real)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      targets = buildTargets(
+        scalaTarget("core", platform = 1),
+        scalaTarget("other-test", platform = 1, isTest = true),
+        scalaTarget("core-test", platform = 1, isTest = true)
+      )
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> targets))
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val message = "core is not a test module. Test modules: core-test, other-test."
+      val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
+      assert(result == Result.succeed(expected) && compiled.isEmpty, s"$result\n$compiled\n$output")
+
+  "test of every module runs only the test modules of the platform given" in:
+    for
+      repository <- gitRepository.map(real)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      targets = buildTargets(
+        scalaTarget("coreJS", platform = 2),
+        scalaTarget("core-test", platform = 1, isTest = true),
+        scalaTarget("coreJS-test", platform = 2, isTest = true)
+      )
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> targets))
+      arguments = s"""{"scope":"all","workspace":"$repository","platform":"JS"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+      tested <- testedItems(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "Tests passed")), isError = false)
+      val items = Chunk(TestClasses(BuildTargetId("file:/work/#coreJS-test/Compile"), Chunk("*")))
+      assert(result == Result.succeed(expected) && tested == Chunk(items), s"$result\n$tested\n$output")
+
+  "test answers a failed compile with the compile reply and runs no tests" in:
+    for
+      repository <- gitRepository.map(real)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1, isTest = true)),
+          "buildTarget/compile" -> """{"statusCode":2}"""
+        ),
+        beforeCompileReply = _ => Chunk(FakeBspServer.publishDiagnostics("A.scala", reset = true, "boom"))
+      )
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+      tested <- testedItems(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Compilation failed: 1 error, 0 warnings\n/work/core/src/main/scala/A.scala:2:3: error: boom"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(result == Result.succeed(expected) && tested.isEmpty, s"$result\n$tested\n$output")
+
+  "test shows each failed test from the reports of the classes sbt listed, under either file name" in:
+    val alpha = junitReport(
+      "a.AlphaTest",
+      s"""<testcase classname="a.AlphaTest" name="passes"/>
+         |<testcase classname="a.AlphaTest" name="fails">
+         |<failure message="one is not two" type="java.lang.AssertionError">sbt.internal.worker1.PersistedException: java.lang.AssertionError: [91mone is not two[0m
+         |\tat a.AlphaTest.fails(AlphaTest.scala:7)
+         |</failure>
+         |</testcase>""".stripMargin
+    )
+    val beta = junitReport(
+      "a.BetaTest",
+      """<testcase classname="a.BetaTest" name="crashes"><error message="boom" type="java.lang.Error"/></testcase>"""
+    )
+    for
+      repository <- gitRepository.map(real)
+      _ <- writeReport(repository, "core/target/test-reports/TEST-a.AlphaTest.xml", alpha, fromRun = true)
+      _ <- writeReport(repository, "core/target/test-reports/a.BetaTest.xml", beta, fromRun = true)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(scalaTarget("core-test", platform = 1, isTest = true)),
+          "buildTarget/outputPaths" -> outputPaths("core-test" -> repository / "core/target"),
+          "buildTarget/test" -> """{"statusCode":2}"""
+        ),
+        beforeTestReply = Chunk(
+          logMessage(messageType = 1, "failed: total 3, failed 1, errors 1, passed 1, cached 0"),
+          logMessage(messageType = 1, "failed tests:"),
+          logMessage(messageType = 1, "        a.AlphaTest"),
+          logMessage(messageType = 1, "error during tests:"),
+          logMessage(messageType = 1, "        a.BetaTest")
+        )
+      )
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core-test"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text =
+        """Tests failed: 2 failed tests
+          |failed: total 3, failed 1, errors 1, passed 1, cached 0
+          |a.AlphaTest > fails: java.lang.AssertionError: one is not two
+          |a.BetaTest > crashes: boom""".stripMargin
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+    end for
+
+  "test shows sbt's log when a class sbt listed has no report" in:
+    val alpha = junitReport(
+      "a.AlphaTest",
+      """<testcase classname="a.AlphaTest" name="fails"><failure message="one is not two"/></testcase>"""
+    )
+    for
+      repository <- gitRepository.map(real)
+      _ <- writeReport(repository, "core/target/test-reports/TEST-a.AlphaTest.xml", alpha, fromRun = true)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(scalaTarget("core-test", platform = 1, isTest = true)),
+          "buildTarget/outputPaths" -> outputPaths("core-test" -> repository / "core/target"),
+          "buildTarget/test" -> """{"statusCode":2}"""
+        ),
+        beforeTestReply = Chunk(
+          logMessage(messageType = 1, "Failed: Total 3, Failed 2, Errors 0, Passed 1"),
+          logMessage(messageType = 1, "Failed tests:"),
+          logMessage(messageType = 1, "\\ta.AlphaTest\\n\\ta.BetaTest")
+        )
+      )
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core-test"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Tests failed: 2 errors logged\nFailed: Total 3, Failed 2, Errors 0, Passed 1\nFailed tests:\n" +
+        "\ta.AlphaTest\n\ta.BetaTest"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+    end for
+
+  "test skips reports from before the run" in:
+    val fresh = junitReport(
+      "a.AlphaTest",
+      """<testcase classname="a.AlphaTest" name="fails"><failure message="one is not two"/></testcase>"""
+    )
+    val stale = junitReport(
+      "a.AlphaTest",
+      """<testcase classname="a.AlphaTest" name="failed before"><failure message="old"/></testcase>"""
+    )
+    for
+      repository <- gitRepository.map(real)
+      _ <- writeReport(repository, "core/target/test-reports/TEST-a.AlphaTest.xml", fresh, fromRun = true)
+      _ <- writeReport(repository, "core/target/test-reports/a.AlphaTest.xml", stale, fromRun = false)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(scalaTarget("core-test", platform = 1, isTest = true)),
+          "buildTarget/outputPaths" -> outputPaths("core-test" -> repository / "core/target"),
+          "buildTarget/test" -> """{"statusCode":2}"""
+        ),
+        beforeTestReply = Chunk(
+          logMessage(messageType = 1, "Failed: Total 1, Failed 1, Errors 0, Passed 0"),
+          logMessage(messageType = 1, "Failed tests:"),
+          logMessage(messageType = 1, "\\ta.AlphaTest")
+        )
+      )
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core-test"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Tests failed: 1 failed test\nFailed: Total 1, Failed 1, Errors 0, Passed 0\n" +
+        "a.AlphaTest > fails: one is not two"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+    end for
+
+  "test of every module shows each module's failures once when sbt lists the class in each" in:
+    def failing(message: String): String = junitReport(
+      "a.AlphaTest",
+      s"""<testcase classname="a.AlphaTest" name="fails"><failure message="$message"/></testcase>"""
+    )
+    for
+      repository <- gitRepository.map(real)
+      _ <- writeReport(repository, "core/jvm/target/test-reports/TEST-a.AlphaTest.xml", failing("jvm"), fromRun = true)
+      _ <- writeReport(repository, "core/js/target/test-reports/TEST-a.AlphaTest.xml", failing("js"), fromRun = true)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      targets = buildTargets(
+        scalaTarget("core-test", platform = 1, isTest = true),
+        scalaTarget("coreJS-test", platform = 2, isTest = true)
+      )
+      folders = outputPaths(
+        "core-test" -> repository / "core/jvm/target",
+        "coreJS-test" -> repository / "core/js/target"
+      )
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> targets,
+          "buildTarget/outputPaths" -> folders,
+          "buildTarget/test" -> """{"statusCode":2}"""
+        ),
+        beforeTestReply = Chunk(
+          logMessage(messageType = 1, "Failed tests:"),
+          logMessage(messageType = 1, "\\ta.AlphaTest"),
+          logMessage(messageType = 1, "Failed tests:"),
+          logMessage(messageType = 1, "\\ta.AlphaTest")
+        )
+      )
+      arguments = s"""{"scope":"all","workspace":"$repository"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Tests failed: 2 failed tests\na.AlphaTest > fails: jvm\na.AlphaTest > fails: js"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+    end for
+
+  "test answers a request sbt rejects with sbt's message, without kyo's prefix" in:
+    for
+      repository <- gitRepository.map(real)
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map("workspace/buildTargets" -> buildTargets(scalaTarget("core-test", platform = 1, isTest = true))),
+        errors = Map("buildTarget/test" -> FakeBspServer.sbtError("(core-test / Test / testOnly) boom"))
+      )
+      arguments = s"""{"scope":"module","workspace":"$repository","module":"core-test"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected =
+        ToolResult(Chunk(TextContent("text", "Tests failed\n(core-test / Test / testOnly) boom")), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "test of a file answers No tests ran when its classes' reports are all older than the run" in:
+    testAlphaFile(reportFromRun = false).map: (result, output) =>
+      val expected = ToolResult(Chunk(TextContent("text", "No tests ran")), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "test of a file answers Tests passed when sbt wrote one of its classes' reports during the run" in:
+    testAlphaFile(reportFromRun = true).map: (result, output) =>
+      val expected = ToolResult(Chunk(TextContent("text", "Tests passed")), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
   "import-build on a workspace whose sbt isn't running only starts it" in:
     for
       repository <- gitRepository
@@ -574,6 +906,48 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
       assert(result == Result.succeed(expected) && stoppedIn.isEmpty, s"$result\n$stoppedIn\n$output")
 
+  /** `test` on a file defining `a.AlphaTest`, whose report is from this run or an older one. */
+  private def testAlphaFile(reportFromRun: Boolean)(using
+      Frame
+  ): (Result[DecodeException, ToolResult], Console.Out) <
+    (Async & Scope & Abort[FileSystemException | CommandException | Process.ExitCode]) =
+    val report = "core/target/test-reports/TEST-a.AlphaTest.xml"
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(repository, "core/src/test/AlphaTest.scala", text = "package a\n\nclass AlphaTest\n")
+      _ <- writeReport(
+        repository,
+        report,
+        junitReport("a.AlphaTest", """<testcase classname="a.AlphaTest" name="passes"/>"""),
+        fromRun = reportFromRun
+      )
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbt = fakeSbt(
+        servers,
+        Map(
+          "workspace/buildTargets" -> buildTargets(scalaTarget("core-test", platform = 1, isTest = true)),
+          "buildTarget/sources" -> s"""{"items":[${sourcesItem("core-test", repository / "core/src/test")}]}""",
+          "buildTarget/outputPaths" -> outputPaths("core-test" -> repository / "core/target")
+        )
+      )
+      arguments = s"""{"scope":"file","path":"$repository/core/src/test/AlphaTest.scala"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository), sbt)))
+    yield (Json.decode[ToolReply](secondReply(output)).map(_.result), output)
+    end for
+  end testAlphaFile
+
+  /** Writes `text` to `file`, dated during the run or before it. */
+  private def writeReport(repository: Path, file: String, text: String, fromRun: Boolean)(using
+      Frame
+  ): Unit < (Sync & Abort[FileSystemException]) =
+    for
+      _ <- write(repository, file, text = text)
+      now <- Clock.now
+      // An hour ahead stands in for a report sbt writes during the run.
+      modified = if fromRun then now + 1.hour else now - 1.hour
+      _ <- Path.run((repository / file).setLastModified(modified.toDuration.toMillis))
+    yield ()
+
   // Logs to a fresh folder, not the user's.
   private def serve(
       workspaces: Chunk[Path],
@@ -617,11 +991,20 @@ class KometaServerTest extends Test[Any]:
       servers: AtomicRef[Chunk[FakeBspServer]],
       replies: Map[String, String],
       beforeCompileReply: Chunk[String] => Chunk[(String, String)] = _ => Chunk.empty,
-      holdReply: String => Unit < Async = _ => ()
+      beforeTestReply: Chunk[(String, String)] = Chunk.empty,
+      holdReply: String => Unit < Async = _ => (),
+      errors: Map[String, JsonRpcError] = Map.empty
   ): Workspaces.Connector = workspace =>
     for
       (clientSide, serverSide) <- WirePair.init
-      server <- FakeBspServer.init(serverSide, replies, beforeCompileReply = beforeCompileReply, holdReply = holdReply)
+      server <- FakeBspServer.init(
+        serverSide,
+        replies,
+        errors = errors,
+        beforeCompileReply = beforeCompileReply,
+        beforeTestReply = beforeTestReply,
+        holdReply = holdReply
+      )
       _ <- servers.updateAndGet(_.append(server))
       client <- BspClient.init(clientSide, workspace)
     yield client
@@ -635,14 +1018,40 @@ class KometaServerTest extends Test[Any]:
           .filter(_.method == "buildTarget/compile")
           .map(entry => Structure.decode[CompileRequest](entry.params).toMaybe.fold(Chunk.empty)(_.targets.map(_.uri)))
 
+  /** The items of each test request, in order. */
+  private def testedItems(servers: AtomicRef[Chunk[FakeBspServer]])(using Frame): Chunk[Chunk[TestClasses]] < Sync =
+    servers.get
+      .map(Kyo.foreach(_)(_.received))
+      .map:
+        _.flatten
+          .filter(_.method == "buildTarget/test")
+          .map(entry => Structure.decode[TestRequest](entry.params).toMaybe.fold(Chunk.empty)(_.data.testClasses))
+
+  private def logMessage(messageType: Int, message: String): (String, String) =
+    "build/logMessage" -> s"""{"type":$messageType,"message":"$message"}"""
+
   /** sbt ends `base` with a slash. */
-  private def scalaTarget(name: String, platform: Int, base: Maybe[Path] = Absent): String =
+  private def scalaTarget(name: String, platform: Int, base: Maybe[Path] = Absent, isTest: Boolean = false): String =
     val baseDirectory = base.fold("")(folder => s""""baseDirectory":"${FileUri.fromPath(folder)}/",""")
-    s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name",$baseDirectory"tags":[],"languageIds":["scala"],
+    val tags = if isTest then """["test"]""" else "[]"
+    s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name",$baseDirectory"tags":$tags,"languageIds":["scala"],
        |"dependencies":[],"capabilities":{},"dataKind":"scala",
        |"data":{"scalaVersion":"3.9.0","platform":$platform}}""".stripMargin
 
   private def buildTargets(targets: String*): String = targets.mkString("""{"targets":[""", ",", "]}")
+
+  /** sbt ends `folder` with a slash. */
+  private def outputPaths(folders: (String, Path)*): String =
+    val items = folders.map: (module, folder) =>
+      s"""{"target":{"uri":"file:/work/#$module/Compile"},
+         |"outputPaths":[{"uri":"${FileUri.fromPath(folder)}/"}]}""".stripMargin
+    items.mkString("""{"items":[""", ",", "]}")
+
+  private def junitReport(className: String, testcases: String): String =
+    s"""<?xml version='1.0' encoding='UTF-8'?>
+       |<testsuite name="$className">
+       |$testcases
+       |</testsuite>""".stripMargin
 
   private def sourcesItem(module: String, folder: Path): String =
     s"""{"target":{"uri":"file:/work/#$module/Compile"},
@@ -698,6 +1107,8 @@ final private case class ProgressNotification(jsonrpc: String, method: String, p
 final private case class ProgressParams(progressToken: String, progress: Double, message: String) derives Schema
 
 final private case class CompileRequest(targets: Chunk[BuildTargetId], originId: String) derives Schema
+final private case class TestRequest(data: TestRequestData) derives Schema
+final private case class TestRequestData(testClasses: Chunk[TestClasses]) derives Schema
 
 final private case class DescribedToolsReply(result: DescribedToolList) derives Schema
 final private case class DescribedToolList(tools: Chunk[DescribedTool]) derives Schema

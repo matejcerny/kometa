@@ -20,6 +20,7 @@ private[bsp] object Protocol:
       id: BuildTargetId,
       displayName: Maybe[String] = Absent,
       baseDirectory: Maybe[String] = Absent,
+      tags: Chunk[String] = Chunk.empty,
       dataKind: Maybe[String] = Absent,
       data: Maybe[Structure.Value] = Absent
   ) derives Schema
@@ -41,9 +42,28 @@ private[bsp] object Protocol:
 
   final case class SourcesResult(items: Chunk[SourcesItem]) derives Schema
 
+  final case class OutputPathsParams(targets: Chunk[BuildTargetId]) derives Schema
+
+  final case class OutputPathItem(uri: String) derives Schema
+
+  final case class OutputPathsItem(target: BuildTargetId, outputPaths: Chunk[OutputPathItem]) derives Schema
+
+  final case class OutputPathsResult(items: Chunk[OutputPathsItem]) derives Schema
+
   final case class CompileParams(targets: Chunk[BuildTargetId], originId: String) derives Schema
 
   final case class CompileResult(statusCode: Int) derives Schema
+
+  final case class TestParams(
+      targets: Chunk[BuildTargetId],
+      originId: String,
+      dataKind: String,
+      data: ScalaTestParams
+  ) derives Schema
+
+  final case class ScalaTestParams(testClasses: Chunk[TestClasses]) derives Schema
+
+  final case class TestResult(statusCode: Int) derives Schema
 
   final case class TextDocumentIdentifier(uri: String) derives Schema
 
@@ -72,7 +92,7 @@ private[bsp] object Protocol:
 
   final case class TaskFinishParams(taskId: TaskId, message: Maybe[String] = Absent) derives Schema
 
-  /** `type` 1 is an error. */
+  /** `type`: 1 error, 2 warning, 3 info, 4 log. */
   final case class LogMessageParams(`type`: Int, message: String) derives Schema
 
   final case class PublishDiagnosticsParams(

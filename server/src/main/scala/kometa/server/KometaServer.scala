@@ -40,6 +40,7 @@ object KometaServer:
         FindSymbol.handler(workspaces),
         ListModules.handler(workspaces),
         Compile.handler(workspaces),
+        Test.handler(workspaces),
         ImportBuild.handler(workspaces)
       )
       _ <- transport.awaitEnd

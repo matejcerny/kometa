@@ -1,6 +1,6 @@
 package kometa.bsp
 
-import kometa.bsp.Protocol.{CompileParams, InitializeBuildParams, SourcesParams}
+import kometa.bsp.Protocol.{CompileParams, InitializeBuildParams, ScalaTestParams, SourcesParams, TestParams}
 import kyo.*
 import kyo.test.*
 import scala.Console.RED
@@ -71,11 +71,45 @@ class BspClientTest extends Test[Any]:
       modules <- client.modules
     yield assert(
       modules == Chunk(
-        Module(BuildTargetId("file:/work/#core/Compile"), "core", Platform.Jvm, "3.9.0", isSbtBuild = false),
-        Module(BuildTargetId("file:/work/#coreJS/Compile"), "coreJS", Platform.Js, "3.9.0", isSbtBuild = false),
-        Module(BuildTargetId("file:/work/project/#work-build"), "work-build", Platform.Jvm, "3.7.4", isSbtBuild = true)
+        Module(
+          BuildTargetId("file:/work/#core/Compile"),
+          "core",
+          Platform.Jvm,
+          "3.9.0",
+          isSbtBuild = false,
+          isTest = false
+        ),
+        Module(
+          BuildTargetId("file:/work/#coreJS/Compile"),
+          "coreJS",
+          Platform.Js,
+          "3.9.0",
+          isSbtBuild = false,
+          isTest = false
+        ),
+        Module(
+          BuildTargetId("file:/work/project/#work-build"),
+          "work-build",
+          Platform.Jvm,
+          "3.7.4",
+          isSbtBuild = true,
+          isTest = false
+        )
       )
     )
+    end for
+
+  "a module sbt tags test is a test module" in:
+    def target(config: String, tags: String): String =
+      s"""{"id":{"uri":"file:/work/#core/$config"},"tags":$tags,"languageIds":["scala"],"dependencies":[],
+         |  "capabilities":{},"dataKind":"scala","data":{"scalaVersion":"3.9.0","platform":1}}""".stripMargin
+    val targets =
+      Chunk(target("Test", """["test"]"""), target("Compile", """["library"]"""), target("IntegrationTest", "[]"))
+        .mkString("""{"targets":[""", ",", "]}")
+    for
+      (client, _) <- FakeBspServer.connect(replies = Map("workspace/buildTargets" -> targets))
+      modules <- client.modules
+    yield assert(modules.map(_.isTest) == Chunk(true, false, false), modules.toString)
 
   "a module without displayName is named by its URI" in:
     val targets =
@@ -204,6 +238,67 @@ class BspClientTest extends Test[Any]:
       val expected = Compiled(CompileStatus.Error, loggedErrors = Chunk("No warnings can be incurred under -Werror"))
       assert(compiled == expected, compiled.toString)
     end for
+
+  "a test sends scala-test data with each target's classes, its originId counted with compiles'" in:
+    val coreTest = BuildTargetId("file:/work/#core/Test")
+    val otherTest = BuildTargetId("file:/work/#other/Test")
+    val items = Chunk(TestClasses(coreTest, Chunk("kometa.ATest", "kometa.BTest")), TestClasses(otherTest, Chunk("*")))
+    for
+      (client, server) <- FakeBspServer.connect()
+      _ <- client.compile(core)
+      _ <- client.test(items)
+      received <- server.received
+    yield
+      val sent = received
+        .filter(_.method == "buildTarget/test")
+        .map(entry => Structure.decode[TestParams](entry.params).toMaybe)
+      val expected = TestParams(Chunk(coreTest, otherTest), "kometa-2", "scala-test", ScalaTestParams(items))
+      assert(sent == Chunk(Present(expected)), sent.toString)
+
+  "a test returns and passes on every line sbt logged before its reply, with its level and without colors" in:
+    def logged(messageType: Int, message: String): (String, String) =
+      "build/logMessage" -> s"""{"type":$messageType,"message":"$message"}"""
+    for
+      (client, _) <- FakeBspServer.connect(
+        replies = Map("buildTarget/test" -> """{"statusCode":2}"""),
+        beforeTestReply = Chunk(
+          logged(messageType = 4, "running kometa.ATest"),
+          logged(messageType = 3, "\\u001b[32m+ passes\\u001b[0m"),
+          logged(messageType = 1, "==> X kometa.ATest.fails\\n  at kometa.ATest.scala:7"),
+          logged(messageType = 2, "slow")
+        )
+      )
+      passed <- AtomicRef.init(Chunk.empty[LogLine])
+      tested <- client.test(
+        Chunk(TestClasses(BuildTargetId("file:/work/#core/Test"), Chunk("*"))),
+        onLog = line => passed.updateAndGet(_.append(line)).unit
+      )
+      passedOn <- passed.get
+    yield
+      val lines = Chunk(
+        LogLine(LogLevel.Log, "running kometa.ATest"),
+        LogLine(LogLevel.Info, "+ passes"),
+        LogLine(LogLevel.Error, "==> X kometa.ATest.fails\n  at kometa.ATest.scala:7"),
+        LogLine(LogLevel.Warning, "slow")
+      )
+      assert(tested == Tested(TestStatus.Failed, lines) && passedOn == lines, s"$tested\n$passedOn")
+    end for
+
+  "test statusCode 1 is Passed, 3 Cancelled; others are Failed" in:
+    def statusOf(code: Int): TestStatus < (Async & Scope & Abort[JsonRpcError | Closed]) =
+      FakeBspServer
+        .connect(replies = Map("buildTarget/test" -> s"""{"statusCode":$code}"""))
+        .map((client, _) => client.test(Chunk(TestClasses(core.head, Chunk("*")))).map(_.status))
+    for
+      passed <- statusOf(1)
+      cancelled <- statusOf(3)
+      error <- statusOf(2)
+      unknown <- statusOf(99)
+    yield assert(
+      passed == TestStatus.Passed && cancelled == TestStatus.Cancelled && error == TestStatus.Failed &&
+        unknown == TestStatus.Failed,
+      s"$passed $cancelled $error $unknown"
+    )
 
   "internalErrorMessage strips the prefix however often it repeats, only at the start" in:
     def stripped(operation: JsonRpcInternalError.Operation, message: String): String =

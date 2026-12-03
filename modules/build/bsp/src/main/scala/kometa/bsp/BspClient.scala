@@ -8,7 +8,7 @@ final class BspClient private (
     handler: JsonRpcHandler,
     store: DiagnosticsStore,
     progress: ProgressListeners,
-    compileCount: AtomicLong,
+    originCount: AtomicLong,
     closed: Latch
 ):
 
@@ -41,11 +41,17 @@ final class BspClient private (
                 .toChunk
           )
 
+  /** sbt answers each target's `target` folder. */
+  def outputPaths(targets: Chunk[BuildTargetId])(using Frame): Chunk[Path] < (Async & Abort[JsonRpcError | Closed]) =
+    handler
+      .call[OutputPathsParams, OutputPathsResult]("buildTarget/outputPaths", OutputPathsParams(targets))
+      .map(_.items.flatMap(_.outputPaths.flatMap(item => FileUri.toPath(item.uri).toChunk)))
+
   /** `onProgress` runs on the connection's reader, so it must not block. Success drops the targets' stored errors. */
   def compile(targets: Chunk[BuildTargetId], onProgress: CompileProgress => Unit < Async = _ => ())(using
       Frame
   ): Compiled < (Async & Abort[JsonRpcError | Closed]) =
-    compileCount.incrementAndGet.map: count =>
+    originCount.incrementAndGet.map: count =>
       val originId = s"kometa-$count"
       progress
         .listen(originId, targets, onProgress)(
@@ -56,6 +62,23 @@ final class BspClient private (
           )
         )
         .map(Compiled(_, _))
+
+  /** sbt runs `testOnly` with each item's classes. `onLog` runs on the connection's reader, so it must not block. */
+  def test(items: Chunk[TestClasses], onLog: LogLine => Unit < Async = _ => ())(using
+      Frame
+  ): Tested < (Async & Abort[JsonRpcError | Closed]) =
+    originCount.incrementAndGet.map: count =>
+      val originId = s"kometa-$count"
+      val params = TestParams(items.map(_.target), originId, dataKind = "scala-test", ScalaTestParams(items))
+      progress
+        .listenTest(originId, onLog)(
+          Abort.recover[JsonRpcInternalError](error => TestStatus.Rejected(BspClient.internalErrorMessage(error)))(
+            handler
+              .call[TestParams, TestResult]("buildTarget/test", params)
+              .map(result => BspClient.testStatus(result.statusCode))
+          )
+        )
+        .map(Tested(_, _))
 
   def diagnostics(using Frame): Chunk[FileDiagnostics] < Sync = store.snapshot
 
@@ -94,12 +117,13 @@ object BspClient:
     for
       store <- DiagnosticsStore.init
       progress <- ProgressListeners.init
-      compileCount <- AtomicLong.init
+      originCount <- AtomicLong.init
       closed <- Latch.init(1)
-      handler <- JsonRpcHandler.init(tap(transport, store, progress, closed))
+      sending <- Meter.initMutex
+      handler <- JsonRpcHandler.init(tap(transport, store, progress, closed, sending))
       _ <- handler.call[InitializeBuildParams, Structure.Value]("build/initialize", params)
       _ <- handler.notify("build/initialized", ())
-    yield BspClient(handler, store, progress, compileCount, closed)
+    yield BspClient(handler, store, progress, originCount, closed)
   end init
 
   /** Handles diagnostics and progress in wire order, so the compile reply that follows can't overtake them.
@@ -110,11 +134,13 @@ object BspClient:
       transport: JsonRpcTransport,
       store: DiagnosticsStore,
       progress: ProgressListeners,
-      closed: Latch
+      closed: Latch,
+      sending: Meter
   ): JsonRpcTransport =
     new JsonRpcTransport:
+      // One at a time, so the listeners see requests in wire order.
       def send(envelope: JsonRpcEnvelope)(using Frame): Unit < (Async & Abort[Closed | JsonRpcError]) =
-        store.sent(envelope).andThen(progress.sent(envelope)).andThen(transport.send(envelope))
+        sending.run(store.sent(envelope).andThen(progress.sent(envelope)).andThen(transport.send(envelope)))
       def incoming(using Frame): Stream[JsonRpcEnvelope, Async & Abort[Closed]] =
         transport.incoming
           .map: received =>
@@ -128,13 +154,19 @@ object BspClient:
     case 3 => CompileStatus.Cancelled
     case _ => CompileStatus.Error
 
+  private def testStatus(statusCode: Int): TestStatus = statusCode match
+    case 1 => TestStatus.Passed
+    case 3 => TestStatus.Cancelled
+    case _ => TestStatus.Failed
+
   private def toModule(target: BuildTarget)(using Frame): Module < Abort[UnsupportedBuildTarget] =
     def unsupported(reason: String): UnsupportedBuildTarget = UnsupportedBuildTarget(target.id, reason)
     def decode[A: Schema](data: Structure.Value): A < Abort[UnsupportedBuildTarget] =
       Abort.get(Structure.decode[A](data).mapFailure(error => unsupported(error.getMessage)))
     def module(scala: ScalaBuildTarget, isSbtBuild: Boolean): Module < Abort[UnsupportedBuildTarget] =
       platform(scala.platform).map: platform =>
-        Module(target.id, target.displayName.getOrElse(target.id.uri), platform, scala.scalaVersion, isSbtBuild)
+        val name = target.displayName.getOrElse(target.id.uri)
+        Module(target.id, name, platform, scala.scalaVersion, isSbtBuild, isTest = target.tags.contains("test"))
     def platform(code: Int): Platform < Abort[UnsupportedBuildTarget] = code match
       // sbt reports every target as JVM.
       case 1 => Module.project(target.id).flatMap(Module.platformSuffix).getOrElse(Platform.Jvm)

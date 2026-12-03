@@ -17,15 +17,20 @@ final class BspConnection private (
   import BspConnection.Connection
   import BspConnection.State
 
-  // A waiter's interrupt would otherwise complete the shared promise.
   def client(using Frame): BspClient < (Async & Abort[ConnectionFailed]) =
-    started.map(_.uninterruptible.map(_.get))
+    started.map(awaitClient)
 
   /** Reloads a ready build, or reconnects and reloads after a failure; when not started it only connects. A call during
     * a connect or import joins it.
     */
   def importBuild(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
-    state.get.map(claimSettled).andThen(client).unit
+    state.get.map(claimSettled).map(awaitClient).unit
+
+  // A waiter's interrupt would otherwise complete the shared promise.
+  private def awaitClient(outcome: Promise[BspClient, Abort[ConnectionFailed]])(using
+      Frame
+  ): BspClient < (Async & Abort[ConnectionFailed]) =
+    outcome.uninterruptible.map(_.get)
 
   /** The current promise, connecting first when not started. */
   private def started(using Frame): Promise[BspClient, Abort[ConnectionFailed]] < Async =
@@ -43,21 +48,22 @@ final class BspConnection private (
       .compareAndSet(State.NotStarted, State.Started(first))
       .map(claimed => if claimed then reconnect(first, reload = false) else Kyo.unit)
 
-  private def claimSettled(current: State)(using Frame): Unit < Async =
+  /** The promise an import waits on: its own reload's, so sbt closing the connection can't swap it for a reconnect. */
+  private def claimSettled(current: State)(using Frame): Promise[BspClient, Abort[ConnectionFailed]] < Async =
     current match
-      case State.NotStarted       => Kyo.unit
-      case started: State.Started =>
-        started.outcome.done.map: settled =>
+      case State.NotStarted       => started
+      case pending: State.Started =>
+        pending.outcome.done.map: settled =>
           // Runs on its own fiber, so cancelling the caller can't leave the state pending.
-          if settled then Async.uninterruptible(claim(started)) else Kyo.unit
+          if settled then Async.uninterruptible(claim(pending)) else pending.outcome
 
-  private def claim(settled: State.Started)(using Frame): Unit < Async =
+  private def claim(settled: State.Started)(using Frame): Promise[BspClient, Abort[ConnectionFailed]] < Async =
     for
       outcome <- Abort.run[ConnectionFailed](settled.outcome.get)
       next <- Promise.init[BspClient, Abort[ConnectionFailed]]
       claimed <- state.compareAndSet(settled, State.Started(next))
-      _ <- if claimed then start(outcome, next) else Kyo.unit
-    yield ()
+      awaited <- if claimed then start(outcome, next).andThen(next) else started
+    yield awaited
 
   private def start(outcome: Result[ConnectionFailed, BspClient], next: Promise[BspClient, Abort[ConnectionFailed]])(
       using Frame

@@ -5,8 +5,8 @@ import kometa.bsp.ProgressListeners.*
 import kometa.bsp.Protocol.*
 import kyo.*
 
-/** Routes task notifications to the running compile of the task's target, and logged errors to the running compile; sbt
-  * omits their `originId`.
+/** Routes task notifications to the running compile of the task's target, and log messages to the running compile or
+  * test; sbt omits their `originId`.
   */
 final class ProgressListeners private (state: AtomicRef[State]):
 
@@ -17,19 +17,25 @@ final class ProgressListeners private (state: AtomicRef[State]):
     AtomicRef
       .init(Chunk.empty[String])
       .map: loggedErrors =>
-        state
-          .updateAndGet(_.added(Compile(originId, targets.toSet, listener, loggedErrors)))
-          .andThen(Sync.ensure(state.updateAndGet(_.removed(originId)).unit)(body))
+        tracked(Run.Compile(originId, targets.toSet, listener, loggedErrors))(body)
           .map(result => loggedErrors.get.map(result -> _))
 
-  /** Call on each outgoing envelope before it's sent, so the compile's reply can retire it in wire order. */
+  /** `body`'s result, with every line sbt logged before its test's reply. */
+  def listenTest[A, S](originId: String, listener: LogLine => Unit < Async)(body: A < S)(using
+      Frame
+  ): (A, Chunk[LogLine]) < (S & Sync) =
+    AtomicRef
+      .init(Chunk.empty[LogLine])
+      .map: logged =>
+        tracked(Run.Test(originId, listener, logged))(body).map(result => logged.get.map(result -> _))
+
+  /** Call on each outgoing envelope in wire order, so routing and retiring follow the order sbt runs requests. */
   private[bsp] def sent(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
     envelope match
       case JsonRpcRequest(id, "buildTarget/compile", Present(params), _) =>
-        Structure.decode[CompileParams](params) match
-          case Result.Success(compile) => state.updateAndGet(_.requested(id, compile.originId)).unit
-          case _                       => ()
-      case _ => ()
+        requested[CompileParams](id, params)(_.originId)
+      case JsonRpcRequest(id, "buildTarget/test", Present(params), _) => requested[TestParams](id, params)(_.originId)
+      case _                                                          => ()
 
   private[bsp] def deliver(envelope: JsonRpcEnvelope)(using Frame): Unit < Async =
     envelope match
@@ -52,13 +58,26 @@ final class ProgressListeners private (state: AtomicRef[State]):
             .map(previous => send(previous, task.taskId.id, Finished(task.taskId.id, task.message)))
       case JsonRpcNotification("build/logMessage", Present(params), _) =>
         decoded[LogMessageParams](params): log =>
-          if log.`type` == 1 && !log.message.contains('\n') && !tally.matches(log.message) then
-            state.get.map:
-              _.running match
-                case Some(compile) => compile.loggedErrors.updateAndGet(_.append(log.message)).unit
-                case None          => ()
-          else ()
+          state.get.map:
+            _.running match
+              case Some(Run.Compile(_, _, _, loggedErrors))
+                  if log.`type` == 1 && !log.message.contains('\n') && !tally.matches(log.message) =>
+                loggedErrors.updateAndGet(_.append(log.message)).unit
+              case Some(Run.Test(_, listener, logged)) =>
+                val line = LogLine(logLevel(log.`type`), BspClient.uncolored(log.message))
+                logged.updateAndGet(_.append(line)).andThen(listener(line))
+              case _ => ()
       case _ => ()
+
+  private def tracked[A, S](run: Run)(body: A < S)(using Frame): A < (S & Sync) =
+    state.updateAndGet(_.added(run)).andThen(Sync.ensure(state.updateAndGet(_.removed(run.originId)).unit)(body))
+
+  private def requested[A: Schema](requestId: JsonRpcId, params: Structure.Value)(originId: A => String)(using
+      Frame
+  ): Unit < Sync =
+    Structure.decode[A](params) match
+      case Result.Success(request) => state.updateAndGet(_.requested(requestId, originId(request))).unit
+      case _                       => ()
 
   private def decoded[A: Schema](params: Structure.Value)(deliver: A => Unit < Async)(using Frame): Unit < Async =
     Structure.decode[A](params) match
@@ -72,52 +91,65 @@ final class ProgressListeners private (state: AtomicRef[State]):
 end ProgressListeners
 
 object ProgressListeners:
-  final private case class Compile(
-      originId: String,
-      targets: Set[BuildTargetId],
-      listener: CompileProgress => Unit < Async,
-      loggedErrors: AtomicRef[Chunk[String]]
-  )
+  private enum Run:
+    case Compile(
+        originId: String,
+        targets: Set[BuildTargetId],
+        listener: CompileProgress => Unit < Async,
+        loggedErrors: AtomicRef[Chunk[String]]
+    )
+    case Test(originId: String, listener: LogLine => Unit < Async, logged: AtomicRef[Chunk[LogLine]])
+
+    def originId: String
 
   // sbt also logs each diagnostic, over several lines, and zinc's tally.
   private val tally = "\\S+ errors? found".r
 
-  /** `compiles` oldest first; `requests` maps a compile request's ID to its `originId`; `tasks` maps a task ID to the
-    * compile that claimed it.
+  /** `runs` are the registered runs; `requests` the sent, unanswered ones with their request IDs, in wire order;
+    * `tasks` maps a task ID to the compile that claimed it.
     */
   final private case class State(
-      compiles: Chunk[Compile],
-      requests: Map[JsonRpcId, String],
-      tasks: Map[String, Compile]
+      runs: Chunk[Run],
+      requests: Chunk[(JsonRpcId, Run)],
+      tasks: Map[String, Run.Compile]
   ):
-    def added(compile: Compile): State = copy(compiles = compiles.append(compile))
+    def added(run: Run): State = copy(runs = runs.append(run))
 
     def requested(requestId: JsonRpcId, originId: String): State =
-      copy(requests = requests.updated(requestId, originId))
+      runs.find(_.originId == originId).fold(this)(run => copy(requests = requests.append(requestId -> run)))
 
-    def replied(requestId: JsonRpcId): State = requests.get(requestId).fold(this)(removed)
+    def replied(requestId: JsonRpcId): State =
+      requests.collectFirst { case (`requestId`, run) => run.originId }.fold(this)(removed)
 
     def removed(originId: String): State =
       State(
-        compiles.filterNot(_.originId == originId),
-        requests.filterNot((_, requestOriginId) => requestOriginId == originId),
+        runs.filterNot(_.originId == originId),
+        requests.filterNot((_, run) => run.originId == originId),
         tasks.filterNot((_, compile) => compile.originId == originId)
       )
 
-    // sbt runs compiles in request order, so the oldest match owns it.
+    // sbt runs compiles in request order, so the first sent match owns it.
     def claimed(taskId: String, target: Maybe[BuildTargetId]): State =
-      target.toOption.flatMap(target => compiles.find(_.targets.contains(target))) match
+      val owner = target.toOption.flatMap: target =>
+        requests.collectFirst { case (_, compile: Run.Compile) if compile.targets.contains(target) => compile }
+      owner match
         case Some(compile) => copy(tasks = tasks.updated(taskId, compile))
         case None          => this
 
     def finished(taskId: String): State = copy(tasks = tasks.removed(taskId))
 
-    // sbt runs compiles in request order, so the oldest unanswered one is running.
-    def running: Option[Compile] = compiles.find(compile => requests.valuesIterator.contains(compile.originId))
+    // sbt runs requests in order, so the first sent and unanswered one is running.
+    def running: Option[Run] = requests.headOption.map((_, run) => run)
   end State
 
   def init(using Frame): ProgressListeners < Sync =
-    AtomicRef.init(State(Chunk.empty, Map.empty, Map.empty)).map(ProgressListeners(_))
+    AtomicRef.init(State(Chunk.empty, Chunk.empty, Map.empty)).map(ProgressListeners(_))
+
+  private def logLevel(messageType: Int): LogLevel = messageType match
+    case 1 => LogLevel.Error
+    case 2 => LogLevel.Warning
+    case 3 => LogLevel.Info
+    case _ => LogLevel.Log
 
   private def compiledTarget(task: TaskStartParams)(using Frame): Maybe[BuildTargetId] =
     (task.dataKind, task.data) match
