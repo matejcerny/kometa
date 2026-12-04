@@ -9,7 +9,7 @@ import kyo.test.*
 
 class ListModulesTest extends Test[Any]:
   private def module(name: String, platform: Platform, isSbtBuild: Boolean = false): Module =
-    Module(ModuleId(name), name, baseName = name, platform, isSbtBuild)
+    Module(ModuleId(name), name, baseName = name, platform, isSbtBuild, isTest = false)
 
   "each module is a line with its name and platform, sorted by name" in:
     val modules =
@@ -20,6 +20,12 @@ class ListModulesTest extends Test[Any]:
   "the sbt build module is marked" in:
     val outcome = ListModules.reply(Chunk(module("work-build", Platform.Jvm, isSbtBuild = true)))
     assert(text(outcome) == "work-build  JVM  sbt build", text(outcome))
+
+  "the reply shows no module IDs" in:
+    val core = module("core", Platform.Jvm).copy(id = ModuleId("file:/work/#core/Compile"))
+    val other = core.copy(id = ModuleId("file:/other/#core/Compile"))
+    val replies = Chunk(core, other).map(module => text(ListModules.reply(Chunk(module))))
+    assert(replies == Chunk("core  JVM", "core  JVM"), replies.toString)
 
   "no modules says so" in:
     val outcome = ListModules.reply(Chunk.empty)

@@ -2,7 +2,12 @@ package kometa.bsp
 
 import kometa.CompileStatus
 import kometa.Compiled
+import kometa.LogLevel
+import kometa.LogLine
 import kometa.Platform
+import kometa.SourceEntry
+import kometa.TestStatus
+import kometa.Tested
 import kometa.bsp.Protocol.{CompileParams, InitializeBuildParams, ScalaTestParams, SourcesParams, TestParams}
 import kyo.*
 import kyo.test.*

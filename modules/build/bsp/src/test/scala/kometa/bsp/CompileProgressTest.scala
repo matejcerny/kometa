@@ -1,5 +1,7 @@
 package kometa.bsp
 
+import kometa.LogLevel
+import kometa.LogLine
 import kometa.bsp.CompileProgress.*
 import kyo.*
 import kyo.test.*

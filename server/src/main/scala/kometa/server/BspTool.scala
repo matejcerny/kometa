@@ -1,13 +1,10 @@
 package kometa.server
 
-import kometa.Build
 import kometa.BuildFailure
+import kometa.Module
 import kometa.Named
 import kometa.Platform
-import kometa.bsp.BspClient
 import kometa.bsp.ConnectionFailed
-import kometa.bsp.Module
-import kometa.bsp.ModuleSources
 import kometa.bsp.UnsupportedBuildTarget
 import kyo.*
 import kyo.McpHandler.ToolOutcome
@@ -43,55 +40,34 @@ private[server] object BspTool:
 
   final case class Request(target: Target, platform: Maybe[Platform])
 
-  /** Runs `use` on the workspace's client, connecting first, reporting progress; failures become tool errors. */
-  def run(workspace: Workspace)(use: (BspClient, Progress) => ToolOutcome < (Async & Abort[Failure]))(using
-      Frame
-  ): ToolOutcome < Async =
-    loading(workspace)(progress => workspace.bsp.client.map(use(_, progress)))
-
-  /** Runs `use`, reporting the build loading until `use` updates the progress; failures become tool errors. */
-  def loading(workspace: Workspace)(use: Progress => ToolOutcome < (Async & Abort[Failure]))(using
-      Frame
-  ): ToolOutcome < Async =
-    Abort.recover[Failure](failure => ToolOutcome.error(message(failure)))(
-      Progress.run(s"Loading the sbt build of ${workspace.name}")(use)
-    )
-
-  /** Like `run`, for the workspace named or at `nameOrPath`. */
-  def withWorkspace(workspaces: Workspaces, nameOrPath: String)(
-      use: (BspClient, Progress) => ToolOutcome < (Async & Abort[Failure])
+  /** Runs `use` on the workspace named or at `nameOrPath`, reporting progress; build failures become tool errors. */
+  def withBuild(workspaces: Workspaces, nameOrPath: String)(
+      use: (Workspace, Progress) => ToolOutcome < (Async & Abort[BuildFailure])
   )(using Frame): ToolOutcome < Async =
     workspaces
       .find(nameOrPath)
       .map:
-        case Present(workspace) => run(workspace)(use)
+        case Present(workspace) => building(workspace)(use(workspace, _))
         case Absent             => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
 
-  /** Runs `use` on the build of the workspace named or at `nameOrPath`, reporting progress; failures become tool
-    * errors.
-    */
-  def withBuild(workspaces: Workspaces, nameOrPath: String)(
-      use: (Build, Progress) => ToolOutcome < (Async & Abort[BuildFailure])
-  )(using Frame): ToolOutcome < Async =
-    workspaces
-      .find(nameOrPath)
-      .map:
-        case Present(workspace) =>
-          Abort.recover[BuildFailure](failure => ToolOutcome.error(failure.message))(
-            Progress.run(s"Loading the sbt build of ${workspace.name}")(use(workspace.build, _))
-          )
-        case Absent => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
-
-  /** Like `run`, in the innermost workspace holding the file at `path`, given its real path. */
-  def withFile(workspaces: Workspaces, path: String)(
-      use: (Workspace, Path, BspClient, Progress) => ToolOutcome < (Async & Abort[Failure])
+  /** Like `withBuild`, in the innermost workspace holding the file at `path`, given its real path. */
+  def withBuildOf(workspaces: Workspaces, path: String)(
+      use: (Workspace, Path, Progress) => ToolOutcome < (Async & Abort[BuildFailure])
   )(using Frame): ToolOutcome < Async =
     realPath(path).map:
       case Left(problem) => ToolOutcome.error(problem)
       case Right(file)   =>
         workspaces.containing(file) match
-          case Present(workspace) => run(workspace)(use(workspace, file, _, _))
+          case Present(workspace) => building(workspace)(use(workspace, file, _))
           case Absent             => ToolOutcome.error(s"$file is outside every workspace. ${workspaces.listing}")
+
+  /** Runs `use`, reporting the build loading until `use` updates the progress; build failures become tool errors. */
+  private def building(workspace: Workspace)(use: Progress => ToolOutcome < (Async & Abort[BuildFailure]))(using
+      Frame
+  ): ToolOutcome < Async =
+    Abort.recover[BuildFailure](failure => ToolOutcome.error(failure.message))(
+      Progress.run(s"Loading the sbt build of ${workspace.name}")(use)
+    )
 
   /** The input checked for the fields its scope needs, and only those. */
   def request(input: Input): Either[String, Request] =
@@ -159,19 +135,10 @@ private[server] object BspTool:
         val selected = code.filter(_.platform == known)
         Either.cond(selected.nonEmpty, selected, s"No ${platformName(known)} modules.")
 
-  /** The module holding `file`, only among those of `platform` when given. */
-  def moduleOf(client: BspClient, workspace: Workspace, file: Path, platform: Maybe[Platform])(using
-      Frame
-  ): Either[String, Module] < (Async & Abort[Failure]) =
-    for
-      modules <- client.modules.map(all => platform.fold(all)(wanted => all.filter(_.platform == wanted)))
-      sources <- client.sources(modules.map(_.id))
-    yield
-      val platformLabel = platform.fold("")(wanted => s"${platformName(wanted)} ")
-      ModuleSources
-        .moduleOf(file, modules, sources)
-        .toOption
-        .toRight(s"$file is in no ${platformLabel}module of ${workspace.name}.")
+  /** The error for a file no module holds. */
+  def noModule(workspace: Workspace, file: Path, platform: Maybe[Platform]): String =
+    val platformLabel = platform.fold("")(wanted => s"${platformName(wanted)} ")
+    s"$file is in no ${platformLabel}module of ${workspace.name}."
 
   private def realPath(path: String)(using Frame): Either[String, Path] < Async =
     Abort.recover[FileSystemException](error =>
@@ -188,10 +155,10 @@ private[server] object BspTool:
 
   def message(failure: Failure): String =
     failure match
-      case ConnectionFailed(message)          => message
-      case error: JsonRpcError                => error.message
-      case _: Closed                          => "sbt closed the connection."
-      case UnsupportedBuildTarget(id, reason) => s"Unsupported build target ${id.uri}: $reason"
+      case ConnectionFailed(message)           => message
+      case error: JsonRpcError                 => error.message
+      case _: Closed                           => "sbt closed the connection."
+      case unsupported: UnsupportedBuildTarget => unsupported.message
 
   private def parsePlatform(name: Maybe[String]): Either[String, Maybe[Platform]] =
     name match

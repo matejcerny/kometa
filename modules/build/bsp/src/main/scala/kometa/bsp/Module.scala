@@ -37,6 +37,6 @@ object Module:
     id.uri match
       case targetId(project) => Present(project)
       case _                 => Absent
-end Module
 
-final case class UnsupportedBuildTarget(id: BuildTargetId, reason: String)
+final case class UnsupportedBuildTarget(id: BuildTargetId, reason: String):
+  def message: String = s"Unsupported build target ${id.uri}: $reason"

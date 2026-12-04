@@ -16,7 +16,7 @@ private[server] object ListModules:
         s"Lists a workspace's modules (build targets) and their platforms. Starts the workspace's sbt when it isn't running.\n${workspaces.listing}",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
-      BspTool.withBuild(workspaces, input.workspace)((build, _) => build.modules.map(reply))
+      BspTool.withBuild(workspaces, input.workspace)((workspace, _) => workspace.listing.modules.map(reply))
 
   /** One line per module, by name: name, platform, then `sbt build` for the build definition. */
   def reply(modules: Chunk[Module]): ToolOutcome =

@@ -2,7 +2,9 @@ package kometa.bsp
 
 import kometa.CompileStatus
 import kometa.Compiled
+import kometa.LogLevel
 import kometa.Severity
+import kometa.TestStatus
 import kometa.server.FailedTest
 import kometa.server.JUnitReport
 import kyo.*

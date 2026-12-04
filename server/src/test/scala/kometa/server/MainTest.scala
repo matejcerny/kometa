@@ -5,38 +5,84 @@ import kyo.*
 import kyo.test.*
 
 class MainTest extends Test[Any]:
+  private def workspaces(arguments: String*)(using
+      Frame
+  ): Chunk[WorkspaceFolder] < (Async & Abort[UsageError | BadWorkspaces]) =
+    Path.cwd.map(current => Main.workspaces(Chunk.from(arguments), current))
+
   private def problems(arguments: String*)(using
       Frame
   ): Result[Any, Chunk[WorkspaceFolder]] < (Async & Abort[UsageError]) =
-    Abort.run[BadWorkspaces](Main.workspaces(Chunk.from(arguments)))
+    Abort.run[BadWorkspaces](workspaces(arguments*))
 
   private def real(folder: Path)(using Frame): Path < (Sync & Abort[FileSystemException]) =
     Path.runReadOnly(folder.realPath)
 
+  /** A git repository holding the given files, as path and text. */
+  private def repository(files: (String, String)*)(using
+      Frame
+  ): Path < (Async & Scope & Abort[FileSystemException | CommandException | Process.ExitCode]) =
+    gitRepository.map(repository =>
+      Kyo.foreachDiscard(Chunk.from(files))((file, text) => write(repository, file, text)).andThen(repository)
+    )
+
+  private def sbtRepository(using
+      Frame
+  ): Path < (Async & Scope & Abort[FileSystemException | CommandException | Process.ExitCode]) =
+    repository("build.sbt" -> "")
+
+  private def asWorkspaces(folders: Chunk[Path]): Chunk[String] =
+    folders.flatMap(folder => Chunk("--workspace", folder.toString))
+
   "without arguments the workspace is the current folder" in:
     for
-      workspaces <- Main.workspaces(Chunk.empty)
-      current <- Path.cwd.map(real)
-    yield assert(workspaces == Chunk(WorkspaceFolder(current, BuildBackend.Bsp)), workspaces.toString)
+      current <- sbtRepository.map(real)
+      workspaces <- Main.workspaces(Chunk.empty, current)
+    yield assert(workspaces == Chunk(WorkspaceFolder(current, sbtVersion = Absent)), workspaces.toString)
+
+  "without arguments a current folder with no build is refused" in:
+    for
+      current <- gitRepository.map(real)
+      result <- Abort.run[BadWorkspaces](Main.workspaces(Chunk.empty, current))
+    yield
+      val expected = BadWorkspaces(Chunk(s"No sbt build in $current. Point --workspace at the build root."))
+      assert(result.failure == Present(expected), result.toString)
 
   "each --workspace adds a workspace, in order" in:
     for
-      first <- gitRepository
-      second <- gitRepository
-      workspaces <- Main.workspaces(Chunk("--workspace", first.toString, "--workspace", second.toString))
+      first <- sbtRepository
+      second <- sbtRepository
+      workspaces <- workspaces("--workspace", first.toString, "--workspace", second.toString)
       expected <- Kyo.foreach(Chunk(first, second))(real)
-    yield assert(workspaces == expected.map(WorkspaceFolder(_, BuildBackend.Bsp)), workspaces.toString)
+    yield assert(workspaces == expected.map(WorkspaceFolder(_, sbtVersion = Absent)), workspaces.toString)
 
-  "each --direct-workspace adds a workspace that asks sbt without BSP, in order" in:
+  "an sbt build is found by build.sbt or by sbt.version in project/build.properties, which pins its version" in:
     for
-      first <- gitRepository
-      second <- gitRepository
-      workspaces <- Main.workspaces(Chunk("--direct-workspace", first.toString, "--workspace", second.toString))
-      expected <- Kyo.foreach(Chunk(first, second))(real)
+      byBuild <- sbtRepository
+      byProperties <- repository("project/build.properties" -> "sbt.log.noformat=true\nsbt.version = 2.1.0\n")
+      workspaces <- workspaces(asWorkspaces(Chunk(byBuild, byProperties))*)
+      expected <- Kyo.foreach(Chunk(byBuild, byProperties))(real)
     yield
       val folders =
-        Chunk(WorkspaceFolder(expected(0), BuildBackend.SbtServer), WorkspaceFolder(expected(1), BuildBackend.Bsp))
+        Chunk(WorkspaceFolder(expected(0), sbtVersion = Absent), WorkspaceFolder(expected(1), Present("2.1.0")))
       assert(workspaces == folders, workspaces.toString)
+
+  "Mill, both tools, and no build at the root are all refused at once" in:
+    for
+      mill <- Kyo.foreach(Chunk("build.mill", "build.mill.scala", "build.sc"))(file => repository(file -> ""))
+      both <- repository("build.sbt" -> "", "build.mill" -> "")
+      unversioned <- repository("project/build.properties" -> "sbt.log.noformat=true\n")
+      nested <- repository("module/build.sbt" -> "")
+      folders = mill ++ Chunk(both, unversioned, nested)
+      result <- problems(asWorkspaces(folders)*)
+      resolved <- Kyo.foreach(folders)(real)
+    yield
+      val expected = BadWorkspaces(
+        resolved.take(3).map(folder => s"Detected Mill in $folder. Kometa currently supports only sbt.") ++
+          Chunk(s"Detected both sbt and Mill in ${resolved(3)}. Kometa can't tell which one to use.") ++
+          resolved.drop(4).map(folder => s"No sbt build in $folder. Point --workspace at the build root.")
+      )
+      assert(result.failure == Present(expected), result.toString)
 
   "a missing folder is refused" in:
     problems("--workspace", "/no/such/kometa/folder").map: result =>
@@ -75,8 +121,8 @@ class MainTest extends Test[Any]:
 
   "the same folder twice is refused" in:
     for
-      repository <- gitRepository
-      result <- problems("--workspace", repository.toString, "--direct-workspace", s"$repository/.")
+      repository <- sbtRepository
+      result <- problems("--workspace", repository.toString, "--workspace", s"$repository/.")
       workspace <- real(repository)
     yield
       val expected = BadWorkspaces(Chunk(s"$workspace: given more than once"))
@@ -87,6 +133,7 @@ class MainTest extends Test[Any]:
       parent <- Path.run(Path.tempDir("kometa-workspaces"))
       _ <- Kyo.foreach(Chunk("a", "b"))(folder => Path.run((parent / folder / "repo").mkDir))
       _ <- Kyo.foreach(Chunk("a", "b"))(folder => git(parent / folder / "repo", "init", "-q"))
+      _ <- Kyo.foreach(Chunk("a", "b"))(folder => write(parent / folder / "repo", "build.sbt"))
       first <- real(parent / "a" / "repo")
       second <- real(parent / "b" / "repo")
       result <- problems("--workspace", first.toString, "--workspace", second.toString)
@@ -96,16 +143,15 @@ class MainTest extends Test[Any]:
 
   "every problem is reported at once" in:
     for
-      repository <- gitRepository
-      arguments = Chunk("/no/such/one", "/no/such/two", repository.toString, repository.toString)
-      result <- problems(arguments.flatMap(folder => Chunk("--workspace", folder))*)
+      repository <- sbtRepository
+      result <- problems(asWorkspaces(Chunk(Path("/no/such/one"), Path("/no/such/two"), repository, repository))*)
     yield
       val reported = result.failure.collect { case BadWorkspaces(problems) => problems.size }
       assert(reported == Present(3), result.toString)
 
   "any other argument is refused" in:
     Kyo
-      .foreach(Chunk(Chunk("--verbose"), Chunk("--workspace")))(arguments =>
+      .foreach(Chunk(Chunk("--verbose"), Chunk("--workspace"), Chunk("--direct-workspace", "/tmp")))(arguments =>
         Abort.run[UsageError](problems(arguments*))
       )
       .map(results => assert(results.forall(_.isFailure), results.toString))

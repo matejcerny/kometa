@@ -32,7 +32,7 @@ addCommandAlias("testAll", "test; buildBspIt/test; buildBspItNative/test")
 
 lazy val root = project
   .in(file("."))
-  .aggregate(Seq(core, langScala3, buildBsp, server).flatMap(_.projectRefs) *)
+  .aggregate(Seq(core, langScala3, buildApi, buildBsp, buildSbt, server).flatMap(_.projectRefs) *)
   .settings(name := "kometa", publish / skip := true)
 
 lazy val core = (projectMatrix in file("core"))
@@ -62,17 +62,32 @@ lazy val langScala3 = (projectMatrix in file("modules/lang/scala3"))
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
 
+lazy val buildApi = (projectMatrix in file("modules/build/api"))
+  .settings(name := "kometa-build-api", libraryDependencies ++= Seq(kyoCore, kyoSystem))
+  .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
+  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
+
 lazy val buildBsp = (projectMatrix in file("modules/build/bsp"))
-  .dependsOn(core)
+  .dependsOn(buildApi)
   .settings(
     name := "kometa-build-bsp",
+    libraryDependencies ++= Seq(kyoJsonRpc, kyoSystem, kyoTestApi, kyoTestRunner)
+  )
+  .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
+  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
+
+// Reuses the BSP adapter's diagnostics store: sbt's own socket sends the same notifications.
+lazy val buildSbt = (projectMatrix in file("modules/build/sbt"))
+  .dependsOn(buildApi, buildBsp)
+  .settings(
+    name := "kometa-build-sbt",
     libraryDependencies ++= Seq(kyoJsonRpc, kyoTestApi, kyoTestRunner)
   )
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
 
 lazy val buildBspIt = (projectMatrix in file("modules/build/bsp-it"))
-  .dependsOn(buildBsp, server)
+  .dependsOn(buildBsp, server, buildSbt % "test->test")
   .settings(
     name := "kometa-build-bsp-it",
     publish / skip := true,
@@ -82,7 +97,13 @@ lazy val buildBspIt = (projectMatrix in file("modules/build/bsp-it"))
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
 
 lazy val server = (projectMatrix in file("server"))
-  .dependsOn(core % "compile->compile;test->test", langScala3, buildBsp % "compile->compile;test->test")
+  .dependsOn(
+    core % "compile->compile;test->test",
+    langScala3,
+    buildApi,
+    buildBsp % "compile->compile;test->test",
+    buildSbt % "compile->compile;test->test"
+  )
   .settings(
     name := "kometa-server",
     Compile / mainClass := Some("kometa.server.Main"),

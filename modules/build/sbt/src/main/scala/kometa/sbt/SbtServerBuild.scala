@@ -1,0 +1,412 @@
+package kometa.sbt
+
+import java.net.URI
+import kometa.BuildFailure
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.FileDiagnostics
+import kometa.LogLine
+import kometa.Module
+import kometa.ModuleId
+import kometa.ModuleTests
+import kometa.Platform
+import kometa.Reloading
+import kometa.ScalaSources
+import kometa.TestStatus
+import kometa.Tested
+import kometa.Testing
+import kometa.bsp.BspClient
+import kometa.bsp.BspConnection
+import kometa.bsp.BuildTargetId
+import kometa.bsp.BuildTargets
+import kometa.bsp.DiagnosticsStore
+import kometa.bsp.Module as Target
+import kometa.bsp.ModuleSources
+import kometa.bsp.NullResult
+import kometa.bsp.OutputPaths
+import kometa.bsp.Sources
+import kometa.bsp.TestClasses
+import kometa.bsp.UnsupportedBuildTarget
+import kyo.*
+import kyo.net.Connection
+import kyo.net.NetException
+import kyo.net.NetPlatform
+import scala.util.Try
+
+/** The build as the workspace's sbt answers on its own socket, without BSP. Lists BSP's build targets and their
+  * sources; a module's ID is its target URI.
+  *
+  * When no sbt answers, `start` runs and the call connects once more. `accept` gets each listing's base folders, and
+  * fails to refuse that sbt.
+  */
+final class SbtServerBuild(
+    workspace: Path,
+    start: Unit < (Async & Abort[BuildFailure]),
+    accept: Chunk[Path] => Unit < (Async & Abort[BuildFailure])
+) extends Testing
+    with Reloading:
+  import SbtServerBuild.*
+
+  def modules(using Frame): Chunk[Module] < (Async & Abort[BuildFailure]) =
+    Scope.run(connect(onReceived = _ => ()).map(session => targets(session.handler))).map(_.map(module))
+
+  def moduleOf(file: Path, platform: Maybe[Platform])(using Frame): Maybe[Module] < (Async & Abort[BuildFailure]) =
+    Scope.run:
+      for
+        session <- connect(onReceived = _ => ())
+        all <- targets(session.handler)
+        candidates = platform.fold(all)(wanted => all.filter(_.platform == wanted))
+        held <- sources(session.handler, candidates)
+      yield ModuleSources.moduleOf(file, candidates, held).map(module)
+
+  /** Every module's sources but the sbt build's. */
+  def scalaSources(using Frame): Chunk[ScalaSources] < (Async & Abort[BuildFailure]) =
+    Scope.run:
+      for
+        session <- connect(onReceived = _ => ())
+        code <- targets(session.handler).map(_.filterNot(_.isSbtBuild))
+        held <- sources(session.handler, code)
+      yield ModuleSources.scalaSources(code, held)
+
+  /** Runs the command BSP's `workspace/reload` runs, which fails without prompting. With no sbt running, starts one and
+    * only lists: a fresh sbt has just loaded the build.
+    */
+  def reload(using Frame): Unit < (Async & Abort[BuildFailure]) =
+    Scope.run:
+      DiagnosticsStore.init.map: store =>
+        Abort.recover[NotRunning](_ =>
+          start.andThen(connectStarted(store.record)).map(session => targets(session.handler)).unit
+        )(
+          connectRunning(store.record).map(session => targets(session.handler).andThen(bspReload(session, store)))
+        )
+
+  /** Runs the command BSP's `buildTarget/compile` runs, which compiles only the given targets. A fresh connection gets
+    * sbt's stored diagnostics again, so each compile opens one.
+    */
+  def compile(modules: Chunk[ModuleId], onProgress: String => Unit < Sync)(using
+      Frame
+  ): (Compiled, Chunk[FileDiagnostics]) < (Async & Abort[BuildFailure]) =
+    val command = modules.map(_.value).mkString("bspBuildTargetCompile ", " ", "")
+    Scope.run:
+      for
+        store <- DiagnosticsStore.init
+        loggedErrors <- AtomicRef.init(Chunk.empty[String])
+        session <- connect(received(store, loggedErrors, onProgress))
+        status <- runCompile(session.handler, command)
+        logged <- loggedErrors.get
+        diagnostics <- store.snapshot
+      yield
+        // sbt also logs the failure it replies with.
+        val shown = status match
+          case CompileStatus.Failed(message) => logged.filterNot(_ == message)
+          case _                             => logged
+        (Compiled(status, shown), diagnostics)
+  end compile
+
+  /** Runs the command BSP's `buildTarget/test` runs, so sbt answers with BSP's test result. */
+  def test(tests: Chunk[ModuleTests], onLog: LogLine => Unit < Sync)(using
+      Frame
+  ): Tested < (Async & Abort[BuildFailure]) =
+    val items = tests.map(item => TestClasses(BuildTargetId(item.module.value), item.classes))
+    val params = TestParams(items.map(_.target), dataKind = "scala-test", ScalaTestParams(items))
+    Scope.run:
+      for
+        log <- AtomicRef.init(Chunk.empty[LogLine])
+        session <- connect(logged(log, onLog))
+        status <- runTests(session.handler, s"bspBuildTargetTest ${Json.encode(params)}")
+        lines <- log.get
+      yield Tested(status, lines)
+
+  def outputPaths(modules: Chunk[ModuleId])(using Frame): Chunk[Path] < (Async & Abort[BuildFailure]) =
+    val command = modules.map(_.value).mkString("bspBuildTargetOutputPaths ", " ", "")
+    Scope.run:
+      for
+        session <- connect(onReceived = _ => ())
+        answer <- ask[ExecParams, OutputPaths](
+          session.handler,
+          "sbt/exec",
+          ExecParams(command),
+          request = "the output paths"
+        )
+      yield answer.paths
+
+  /** BSP's build targets, once `accept` takes their base folders. */
+  private def targets(handler: JsonRpcHandler)(using Frame): Chunk[Target] < (Async & Abort[BuildFailure]) =
+    for
+      listed <- ask[ExecParams, BuildTargets](
+        handler,
+        "sbt/exec",
+        ExecParams("bspWorkspaceBuildTargets"),
+        request = "the build targets"
+      )
+      _ <- accept(listed.baseFolders)
+      modules <- Abort.recover[UnsupportedBuildTarget](unsupported => Abort.fail(BuildFailure(unsupported.message)))(
+        listed.modules
+      )
+    yield modules
+
+  /** No sources are asked for no modules. */
+  private def sources(handler: JsonRpcHandler, modules: Chunk[Target])(using
+      Frame
+  ): Chunk[ModuleSources] < (Async & Abort[BuildFailure]) =
+    if modules.isEmpty then Kyo.lift(Chunk.empty[ModuleSources])
+    else
+      val command = modules.map(_.id.uri).mkString("bspBuildTargetSources ", " ", "")
+      ask[ExecParams, Sources](handler, "sbt/exec", ExecParams(command), request = "the sources").map(_.items)
+
+  /** sbt answers `bspReload <id>` to the request with that ID, and publishes the errors of a build that fails to load.
+    */
+  private def bspReload(session: Session, store: DiagnosticsStore)(using Frame): Unit < (Async & Abort[BuildFailure]) =
+    def failed(error: JsonRpcError | Closed): Unit < (Sync & Abort[BuildFailure]) =
+      error match
+        case _: Closed           => Abort.fail(closedConnection)
+        case error: JsonRpcError =>
+          val reply = error match
+            case internal: JsonRpcInternalError => BspClient.internalErrorMessage(internal)
+            case other                          => other.message
+          store.snapshot.map(published => Abort.fail(BuildFailure(BspConnection.reloadFailure(reply, published))))
+    session.nextId.map: id =>
+      Abort.recover[JsonRpcError | Closed](failed)(
+        session.handler.call[ExecParams, Structure.Value]("sbt/exec", ExecParams(s"bspReload $id")).unit
+      )
+
+  private def module(target: Target): Module =
+    Module(ModuleId(target.id.uri), target.name, target.baseName, target.platform, target.isSbtBuild, target.isTest)
+
+  /** `onReceived` sees each envelope sbt sends, in wire order, before the handler does. */
+  private def connect(onReceived: JsonRpcEnvelope => Unit < Sync)(using
+      Frame
+  ): Session < (Async & Scope & Abort[BuildFailure]) =
+    Abort.recover[NotRunning](_ => start.andThen(connectStarted(onReceived)))(connectRunning(onReceived))
+
+  /** Connects after the start-up, when no sbt answering fails the call. */
+  private def connectStarted(onReceived: JsonRpcEnvelope => Unit < Sync)(using
+      Frame
+  ): Session < (Async & Scope & Abort[BuildFailure]) =
+    Abort.recover[NotRunning](notRunning => Abort.fail(BuildFailure(notRunning.message)))(connectRunning(onReceived))
+
+  private def connectRunning(onReceived: JsonRpcEnvelope => Unit < Sync)(using
+      Frame
+  ): Session < (Async & Scope & Abort[BuildFailure | NotRunning]) =
+    for
+      server <- activeServer
+      connection <- open(server.address)
+      transport <- JsonRpcTransport.fromWire(SocketWire(connection), JsonRpcFramer.contentLength)
+      sent <- AtomicLong.init
+      ids = JsonRpcIdStrategy.Custom(() => sent.incrementAndGet.map(count => JsonRpcId(s"kometa-$count")))
+      handler <- JsonRpcHandler.init(Tapped(transport, onReceived), JsonRpcHandler.Config.default.idStrategy(ids))()
+      _ <- server.tokenFile match
+        case Present(tokenFile) => authenticate(handler, tokenFile, attempt = 1)
+        case Absent             => initialize(handler, token = Absent)
+    yield Session(handler, sent)
+
+  private def initialize(handler: JsonRpcHandler, token: Maybe[String])(using
+      Frame
+  ): Unit < (Async & Abort[BuildFailure]) =
+    val params = Initialize(InitializationOptions(token, skipAnalysis = true))
+    ask[Initialize, Structure.Value](handler, "initialize", params, request = "initialize").unit
+
+  /** sbt replaces its token on each use, so a refused one may be spent; sbtn reads it again too. */
+  private def authenticate(handler: JsonRpcHandler, tokenFile: Path, attempt: Int)(using
+      Frame
+  ): Unit < (Async & Abort[BuildFailure]) =
+    token(tokenFile).map: current =>
+      val initialized = initialize(handler, Present(current))
+      if attempt == handshakeAttempts then initialized
+      else Abort.recover[BuildFailure](_ => authenticate(handler, tokenFile, attempt + 1))(initialized)
+
+  private def token(tokenFile: Path)(using Frame): String < (Sync & Abort[BuildFailure]) =
+    for
+      text <- Abort.recover[FileSystemException](error => Abort.fail(BuildFailure(s"$tokenFile: ${error.getMessage}")))(
+        Path.runReadOnly(tokenFile.read)
+      )
+      file <- Abort.get(
+        Json.decode[TokenFile](text).mapFailure(error => BuildFailure(s"$tokenFile: ${error.getMessage}"))
+      )
+    yield file.token
+
+  private def activeServer(using Frame): Server < (Sync & Abort[BuildFailure | NotRunning]) =
+    val file = workspace / "project" / "target" / "active.json"
+    def unreadable(error: FileSystemException): BuildFailure | NotRunning =
+      error match
+        case _: FileNotFoundException => NotRunning(s"No sbt server is running in $workspace.")
+        case _                        => BuildFailure(s"$file: ${error.getMessage}")
+    for
+      text <- Abort.recover[FileSystemException](error => Abort.fail(unreadable(error)))(Path.runReadOnly(file.read))
+      active <- Abort.get(
+        Json.decode[ActiveServer](text).mapFailure(error => BuildFailure(s"$file: ${error.getMessage}"))
+      )
+      address <- Abort.get(
+        Address.of(active.uri).toRight(BuildFailure(s"$file: ${active.uri} is neither a Unix socket nor TCP."))
+      )
+    yield Server(address, active.tokenfilePath.map(Path(_)))
+  end activeServer
+
+  private def open(address: Address)(using Frame): Connection < (Async & Scope & Abort[NotRunning]) =
+    val location = address match
+      case Address.Unix(socket)    => socket.toString
+      case Address.Tcp(host, port) => s"$host:$port"
+    Abort.recover[NetException](error =>
+      Abort.fail(NotRunning(s"No sbt server answers at $location for $workspace: ${error.getMessage}."))
+    )(
+      Scope.acquireRelease(
+        Sync.Unsafe.defer:
+          val connecting = address match
+            case Address.Unix(socket)    => NetPlatform.transport.connectUnix(socket.toString)
+            case Address.Tcp(host, port) => NetPlatform.transport.connect(host, port)
+          connecting.safe.get
+      )(connection => Sync.Unsafe.defer(connection.close()))
+    )
+  end open
+
+  /** sbt answers compile errors with a status, and fails a request it can't run. */
+  private def runCompile(handler: JsonRpcHandler, command: String)(using
+      Frame
+  ): CompileStatus < (Async & Abort[BuildFailure]) =
+    def failed(error: JsonRpcError | Closed): CompileStatus < Abort[BuildFailure] =
+      error match
+        case error: JsonRpcInternalError => CompileStatus.Failed(BspClient.internalErrorMessage(error))
+        // sbt rejects an unknown command with an empty message.
+        case _: JsonRpcError => Abort.fail(BuildFailure(s"sbt couldn't run $command."))
+        case _: Closed       => Abort.fail(closedConnection)
+    Abort.recover[JsonRpcError | Closed](failed)(
+      handler
+        .call[ExecParams, CompileResult]("sbt/exec", ExecParams(command))
+        .map(result => BspClient.compileStatus(result.statusCode))
+    )
+
+  /** sbt answers failed tests with a status, and fails a request it can't run. */
+  private def runTests(handler: JsonRpcHandler, command: String)(using
+      Frame
+  ): TestStatus < (Async & Abort[BuildFailure]) =
+    def failed(error: JsonRpcError | Closed): TestStatus < Abort[BuildFailure] =
+      error match
+        case error: JsonRpcInternalError => TestStatus.Rejected(BspClient.internalErrorMessage(error))
+        case _: JsonRpcError             => Abort.fail(BuildFailure("sbt couldn't run the tests."))
+        case _: Closed                   => Abort.fail(closedConnection)
+    Abort.recover[JsonRpcError | Closed](failed)(
+      handler
+        .call[ExecParams, TestResult]("sbt/exec", ExecParams(command))
+        .map(result => BspClient.testStatus(result.statusCode))
+    )
+
+  /** Keeps every line sbt logs, passing each to `onLog`. */
+  private def logged(log: AtomicRef[Chunk[LogLine]], onLog: LogLine => Unit < Sync)(envelope: JsonRpcEnvelope)(using
+      Frame
+  ): Unit < Sync =
+    envelope match
+      case JsonRpcNotification("build/logMessage", Present(params), _) =>
+        Structure.decode[LogMessageParams](params) match
+          case Result.Success(message) =>
+            val line = BspClient.logLine(message.`type`, message.message)
+            log.updateAndGet(_.append(line)).andThen(onLog(line))
+          case _ => ()
+      case _ => ()
+
+  /** Keeps the command's diagnostics and one-line logged errors, and passes its task messages to `onProgress`. */
+  private def received(
+      store: DiagnosticsStore,
+      loggedErrors: AtomicRef[Chunk[String]],
+      onProgress: String => Unit < Sync
+  )(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
+    envelope match
+      case JsonRpcNotification("build/taskStart" | "build/taskProgress" | "build/taskFinish", Present(params), _) =>
+        Structure.decode[TaskParams](params) match
+          case Result.Success(TaskParams(Present(message))) => onProgress(message)
+          case _                                            => ()
+      case JsonRpcNotification("build/logMessage", Present(params), _) =>
+        Structure.decode[LogMessageParams](params) match
+          case Result.Success(LogMessageParams(1, message)) if !message.contains('\n') && !tally.matches(message) =>
+            loggedErrors.updateAndGet(_.append(message)).unit
+          case _ => ()
+      case _ => store.record(envelope)
+
+  private def ask[In: Schema, Out: Schema](handler: JsonRpcHandler, method: String, params: In, request: String)(using
+      Frame
+  ): Out < (Async & Abort[BuildFailure]) =
+    def failed(error: JsonRpcError | Closed): BuildFailure =
+      error match
+        // kyo drops sbt's message from invalid-params replies.
+        case _: JsonRpcInvalidParamsError => BuildFailure(s"sbt rejected $request.")
+        case error: JsonRpcInternalError  =>
+          BuildFailure(s"sbt couldn't answer $request: ${BspClient.internalErrorMessage(error)}")
+        case error: JsonRpcError => BuildFailure(s"sbt couldn't answer $request: ${error.message}")
+        case _: Closed           => closedConnection
+    Abort.recover[JsonRpcError | Closed](error => Abort.fail(failed(error)))(handler.call[In, Out](method, params))
+
+  private def closedConnection: BuildFailure = BuildFailure(s"The sbt server of $workspace closed the connection.")
+end SbtServerBuild
+
+object SbtServerBuild:
+  /** No sbt answers, so starting one may help. */
+  private final case class NotRunning(message: String)
+
+  /** An open connection, whose requests have IDs `kometa-1`, `kometa-2` and so on, in order. */
+  private final class Session(val handler: JsonRpcHandler, sent: AtomicLong):
+    def nextId(using Frame): String < Sync = sent.get.map(count => s"kometa-${count + 1}")
+
+  /** The sbt that `project/target/active.json` names; `tokenFile` when it checks tokens, as over TCP. */
+  private final case class Server(address: Address, tokenFile: Maybe[Path])
+
+  final case class ActiveServer(uri: String, tokenfilePath: Maybe[String] = Absent) derives Schema
+  final case class TokenFile(token: String) derives Schema
+
+  /** sbtn's limit. */
+  private val handshakeAttempts = 3
+
+  final case class InitializationOptions(token: Maybe[String], skipAnalysis: Boolean)
+  object InitializationOptions:
+    given Schema[InitializationOptions] = Schema[InitializationOptions].omitNone
+
+  final case class Initialize(initializationOptions: InitializationOptions) derives Schema
+  final case class ExecParams(commandLine: String) derives Schema
+
+  /** `statusCode`: 1 compiled, 2 failed, 3 cancelled. */
+  final case class CompileResult(statusCode: Int) derives Schema
+
+  /** BSP's `buildTarget/test` params, the `bspBuildTargetTest` command's argument. */
+  final case class TestParams(targets: Chunk[BuildTargetId], dataKind: String, data: ScalaTestParams) derives Schema
+  final case class ScalaTestParams(testClasses: Chunk[TestClasses]) derives Schema
+
+  /** `statusCode`: 1 passed, 2 failed, 3 cancelled. */
+  final case class TestResult(statusCode: Int) derives Schema
+
+  /** Params of `build/taskStart`, `build/taskProgress` and `build/taskFinish`. */
+  final case class TaskParams(message: Maybe[String] = Absent) derives Schema
+
+  /** `type`: 1 error, 2 warning, 3 info, 4 log. */
+  final case class LogMessageParams(`type`: Int, message: String) derives Schema
+
+  // sbt also logs each diagnostic, over several lines, and zinc's tally.
+  private val tally = "\\S+ errors? found".r
+
+  /** Where sbt listens, per its `serverConnectionType`. */
+  enum Address derives CanEqual:
+    case Unix(socket: Path)
+    case Tcp(host: String, port: Int)
+
+  object Address:
+    /** sbt writes `local:///<escaped path>` or `tcp://<host>:<port>`. */
+    def of(uri: String): Option[Address] =
+      Try(URI(uri)).toOption.flatMap: parsed =>
+        parsed.getScheme match
+          case "local" => Option(parsed.getPath).filter(_.startsWith("/")).map(path => Unix(Path(path)))
+          case "tcp"   => Option(parsed.getHost).filter(_ => parsed.getPort >= 0).map(Tcp(_, parsed.getPort))
+          case _       => None
+
+  /** Handles envelopes in wire order, so a reply can't overtake the notifications before it. Repairs `null` results. */
+  private final class Tapped(transport: JsonRpcTransport, onReceived: JsonRpcEnvelope => Unit < Sync)
+      extends JsonRpcTransport:
+    def send(envelope: JsonRpcEnvelope)(using Frame): Unit < (Async & Abort[Closed | JsonRpcError]) =
+      transport.send(envelope)
+    def incoming(using Frame): Stream[JsonRpcEnvelope, Async & Abort[Closed]] =
+      transport.incoming.map(NullResult.repair(_)).tap(onReceived)
+    def close(using Frame): Unit < Async = transport.close
+
+  private final class SocketWire(connection: Connection) extends JsonRpcWireTransport:
+    def send(bytes: Chunk[Byte])(using Frame): Unit < (Async & Abort[Closed]) =
+      connection.outbound.safe.put(Span.from(bytes.toArray))
+    def incoming(using Frame): Stream[Chunk[Byte], Async & Abort[Closed]] =
+      connection.inbound.safe.streamUntilClosed().map(span => Chunk.from(span.toArray))
+    def close(using Frame): Unit < Async = Sync.Unsafe.defer(connection.close())
+end SbtServerBuild

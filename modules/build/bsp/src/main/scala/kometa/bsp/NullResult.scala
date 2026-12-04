@@ -2,8 +2,10 @@ package kometa.bsp
 
 import kyo.*
 
-/** kyo RC7 rejects `"result": null` as malformed; sbt answers `build/shutdown` and `workspace/reload` with it. */
-private[bsp] object NullResult:
+/** kyo RC7 rejects `"result": null` as malformed; sbt answers `build/shutdown`, `workspace/reload` and `bspReload` with
+  * it.
+  */
+object NullResult:
   private val nullResult = "result" -> Structure.Value.Null
 
   /** Replaces a `null` result with `{}`. */

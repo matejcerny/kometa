@@ -3,7 +3,12 @@ package kometa.bsp
 import kometa.CompileStatus
 import kometa.Compiled
 import kometa.FileDiagnostics
+import kometa.LogLevel
+import kometa.LogLine
 import kometa.Platform
+import kometa.ScalaSources
+import kometa.TestStatus
+import kometa.Tested
 import kometa.bsp.Protocol.*
 import kyo.*
 
@@ -20,36 +25,36 @@ final class BspClient private (
   def awaitClosed(using Frame): Unit < Async = closed.await
 
   def modules(using Frame): Chunk[Module] < (Async & Abort[JsonRpcError | Closed | UnsupportedBuildTarget]) =
-    handler
-      .call[Unit, WorkspaceBuildTargetsResult]("workspace/buildTargets", ())
-      .map(result => Kyo.foreach(result.targets)(BspClient.toModule))
+    handler.call[Unit, BuildTargets]("workspace/buildTargets", ()).map(_.modules)
 
   def baseFolders(using Frame): Chunk[Path] < (Async & Abort[JsonRpcError | Closed]) =
-    handler
-      .call[Unit, WorkspaceBuildTargetsResult]("workspace/buildTargets", ())
-      .map(_.targets.flatMap(_.baseDirectory.flatMap(FileUri.toPath).toChunk))
+    handler.call[Unit, BuildTargets]("workspace/buildTargets", ()).map(_.baseFolders)
 
   def sources(
       targets: Chunk[BuildTargetId]
   )(using Frame): Chunk[ModuleSources] < (Async & Abort[JsonRpcError | Closed]) =
-    handler
-      .call[SourcesParams, SourcesResult]("buildTarget/sources", SourcesParams(targets))
-      .map:
-        _.items.map: item =>
-          ModuleSources(
-            item.target,
-            item.sources.flatMap: source =>
-              FileUri
-                .toPath(source.uri)
-                .map(path => SourceEntry(path, isDirectory = source.kind == 2, generated = source.generated))
-                .toChunk
-          )
+    handler.call[SourcesParams, Sources]("buildTarget/sources", SourcesParams(targets)).map(_.items)
 
-  /** sbt answers each target's `target` folder. */
+  /** The module holding `file`, among those of `platform` when given. */
+  def moduleOf(file: Path, platform: Maybe[Platform])(using
+      Frame
+  ): Maybe[Module] < (Async & Abort[JsonRpcError | Closed | UnsupportedBuildTarget]) =
+    for
+      candidates <- modules.map(all => platform.fold(all)(wanted => all.filter(_.platform == wanted)))
+      held <- sources(candidates.map(_.id))
+    yield ModuleSources.moduleOf(file, candidates, held)
+
+  /** Every module's sources but the sbt build's. */
+  def scalaSources(using
+      Frame
+  ): Chunk[ScalaSources] < (Async & Abort[JsonRpcError | Closed | UnsupportedBuildTarget]) =
+    for
+      code <- modules.map(_.filterNot(_.isSbtBuild))
+      held <- sources(code.map(_.id))
+    yield ModuleSources.scalaSources(code, held)
+
   def outputPaths(targets: Chunk[BuildTargetId])(using Frame): Chunk[Path] < (Async & Abort[JsonRpcError | Closed]) =
-    handler
-      .call[OutputPathsParams, OutputPathsResult]("buildTarget/outputPaths", OutputPathsParams(targets))
-      .map(_.items.flatMap(_.outputPaths.flatMap(item => FileUri.toPath(item.uri).toChunk)))
+    handler.call[OutputPathsParams, OutputPaths]("buildTarget/outputPaths", OutputPathsParams(targets)).map(_.paths)
 
   /** `onProgress` runs on the connection's reader, so it must not block. Success drops the targets' stored errors. */
   def compile(targets: Chunk[BuildTargetId], onProgress: CompileProgress => Unit < Async = _ => ())(using
@@ -108,6 +113,15 @@ object BspClient:
   def internalErrorMessage(error: JsonRpcInternalError): String =
     uncolored(internalErrorPrefix.replaceFirstIn(error.message, ""))
 
+  /** A `build/logMessage` of `messageType` 1 error, 2 warning, 3 info or 4 log. */
+  def logLine(messageType: Int, message: String): LogLine =
+    val level = messageType match
+      case 1 => LogLevel.Error
+      case 2 => LogLevel.Warning
+      case 3 => LogLevel.Info
+      case _ => LogLevel.Log
+    LogLine(level, uncolored(message))
+
   def init(transport: JsonRpcTransport, workspace: Path)(using
       Frame
   ): BspClient < (Async & Scope & Abort[JsonRpcError | Closed]) =
@@ -153,36 +167,13 @@ object BspClient:
           .handle(Sync.ensure(closed.release)(_))
       def close(using Frame): Unit < Async = transport.close
 
-  private[bsp] def compileStatus(statusCode: Int): CompileStatus = statusCode match
+  def compileStatus(statusCode: Int): CompileStatus = statusCode match
     case 1 => CompileStatus.Ok
     case 3 => CompileStatus.Cancelled
     case _ => CompileStatus.Error
 
-  private def testStatus(statusCode: Int): TestStatus = statusCode match
+  def testStatus(statusCode: Int): TestStatus = statusCode match
     case 1 => TestStatus.Passed
     case 3 => TestStatus.Cancelled
     case _ => TestStatus.Failed
-
-  private def toModule(target: BuildTarget)(using Frame): Module < Abort[UnsupportedBuildTarget] =
-    def unsupported(reason: String): UnsupportedBuildTarget = UnsupportedBuildTarget(target.id, reason)
-    def decode[A: Schema](data: Structure.Value): A < Abort[UnsupportedBuildTarget] =
-      Abort.get(Structure.decode[A](data).mapFailure(error => unsupported(error.getMessage)))
-    def module(scala: ScalaBuildTarget, isSbtBuild: Boolean): Module < Abort[UnsupportedBuildTarget] =
-      platform(scala.platform).map: platform =>
-        val name = target.displayName.getOrElse(target.id.uri)
-        Module(target.id, name, platform, scala.scalaVersion, isSbtBuild, isTest = target.tags.contains("test"))
-    def platform(code: Int): Platform < Abort[UnsupportedBuildTarget] = code match
-      // sbt reports every target as JVM.
-      case 1 => Module.project(target.id).flatMap(Platform.fromSuffix).getOrElse(Platform.Jvm)
-      case 2 => Platform.Js
-      case 3 => Platform.Native
-      case _ => Abort.fail(unsupported(s"unknown platform $code"))
-
-    (target.dataKind, target.data) match
-      case (Present("scala"), Present(data)) =>
-        decode[ScalaBuildTarget](data).map(scala => module(scala, isSbtBuild = false))
-      case (Present("sbt"), Present(data)) =>
-        decode[SbtBuildTarget](data).map(sbt => module(sbt.scalaBuildTarget, isSbtBuild = true))
-      case (dataKind, _) => Abort.fail(unsupported(s"no Scala data, dataKind $dataKind"))
-  end toModule
 end BspClient

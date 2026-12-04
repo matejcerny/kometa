@@ -163,24 +163,22 @@ object BspConnection:
       before <- client.diagnostics
       reloaded <- Abort.run[JsonRpcError | Closed](client.reload)
       after <- client.diagnostics
-      _ <- Abort.get(reloaded.mapError(error => reloadFailed(error, before, after)))
+      _ <- Abort.get(
+        reloaded.mapError(error =>
+          ConnectionFailed(reloadFailure(failed(error).message, after.filterNot(before.contains)))
+        )
+      )
     yield client
 
-  /** sbt's reply says only e.g. `Type error in expression`; the errors arrive as diagnostics. */
-  private def reloadFailed(
-      error: Result.Error[JsonRpcError | Closed],
-      before: Chunk[FileDiagnostics],
-      after: Chunk[FileDiagnostics]
-  ): ConnectionFailed =
-    val published = after
-      .filterNot(before.contains)
-      .flatMap: file =>
-        val location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
-        file.diagnostics
-          .filter(_.severity == Severity.Error)
-          .map: diagnostic =>
-            s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
-    ConnectionFailed((failed(error).message +: published).mkString("\n"))
+  /** sbt's `reply` says only e.g. `Type error in expression`, so each error `published` follows it as a line. */
+  def reloadFailure(reply: String, published: Chunk[FileDiagnostics]): String =
+    val errors = published.flatMap: file =>
+      val location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
+      file.diagnostics
+        .filter(_.severity == Severity.Error)
+        .map: diagnostic =>
+          s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
+    (reply +: errors).mkString("\n")
 
   private def failed(error: Result.Error[JsonRpcError | Closed | ConnectionFailed]): ConnectionFailed =
     error.failureOrPanic match

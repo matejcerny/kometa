@@ -1,5 +1,6 @@
 package kometa.bsp
 
+import kometa.LogLine
 import kometa.bsp.CompileProgress.*
 import kometa.bsp.ProgressListeners.*
 import kometa.bsp.Protocol.*
@@ -64,7 +65,7 @@ final class ProgressListeners private (state: AtomicRef[State]):
                   if log.`type` == 1 && !log.message.contains('\n') && !tally.matches(log.message) =>
                 loggedErrors.updateAndGet(_.append(log.message)).unit
               case Some(Run.Test(_, listener, logged)) =>
-                val line = LogLine(logLevel(log.`type`), BspClient.uncolored(log.message))
+                val line = BspClient.logLine(log.`type`, log.message)
                 logged.updateAndGet(_.append(line)).andThen(listener(line))
               case _ => ()
       case _ => ()
@@ -144,12 +145,6 @@ object ProgressListeners:
 
   def init(using Frame): ProgressListeners < Sync =
     AtomicRef.init(State(Chunk.empty, Chunk.empty, Map.empty)).map(ProgressListeners(_))
-
-  private def logLevel(messageType: Int): LogLevel = messageType match
-    case 1 => LogLevel.Error
-    case 2 => LogLevel.Warning
-    case 3 => LogLevel.Info
-    case _ => LogLevel.Log
 
   private def compiledTarget(task: TaskStartParams)(using Frame): Maybe[BuildTargetId] =
     (task.dataKind, task.data) match

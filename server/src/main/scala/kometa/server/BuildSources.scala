@@ -1,9 +1,10 @@
 package kometa.server
 
+import kometa.BuildFailure
 import kometa.GitFailed
 import kometa.GitFiles
-import kometa.bsp.BspClient
-import kometa.bsp.SourceEntry
+import kometa.ScalaSources
+import kometa.SourceEntry
 import kyo.*
 
 /** The source entries of a loaded build's modules, except the sbt build's. Paths are real paths. */
@@ -31,18 +32,18 @@ private[server] object BuildSources:
             generated(workspace, sources, listings).map: added =>
               (listed ++ added).distinct.filterNot(file => sources.scala2Only(workspace / file))
 
-  /** Replaces `build` with the client's; keeps the previous one when sbt can't answer. */
-  def refresh(workspace: Path, client: BspClient, build: AtomicRef[Maybe[BuildSources]])(using Frame): Unit < Async =
-    Abort.recover[BspTool.Failure](failure =>
-      Log.warn(s"Could not read the module sources of $workspace: ${BspTool.message(failure)}")
+  /** Replaces `build` with the build's `sources`, or keeps the previous one when sbt can't answer. True if replaced. */
+  def refresh(
+      workspace: Path,
+      sources: Chunk[ScalaSources] < (Async & Abort[BuildFailure]),
+      build: AtomicRef[Maybe[BuildSources]]
+  )(using Frame): Boolean < Async =
+    Abort.recover[BuildFailure](failure =>
+      Log.warn(s"Could not read the module sources of $workspace: ${failure.message}").andThen(false)
     ):
-      for
-        modules <- client.modules.map(_.filterNot(_.isSbtBuild))
-        items <- client.sources(modules.map(_.id))
-        scala2 = modules.filter(_.scalaVersion.startsWith("2.")).map(_.id).toSet
-        (scala2Items, scala3Items) = items.partition(item => scala2.contains(item.module))
-        _ <- build.set(Present(BuildSources(scala3Items.flatMap(_.entries), scala2Items.flatMap(_.entries))))
-      yield ()
+      sources.map: items =>
+        val (scala2, scala3) = items.partition(_.scalaVersion.startsWith("2."))
+        build.set(Present(BuildSources(scala3.flatMap(_.entries), scala2.flatMap(_.entries)))).andThen(true)
 
   private def generated(workspace: Path, sources: BuildSources, listings: AtomicRef[Map[Path, Chunk[Path]]])(using
       Frame

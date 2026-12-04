@@ -1,6 +1,7 @@
 package kometa.bsp
 
 import kometa.Platform
+import kometa.SourceEntry
 import kyo.*
 import kyo.test.*
 

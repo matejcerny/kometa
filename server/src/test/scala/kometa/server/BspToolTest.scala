@@ -1,5 +1,7 @@
 package kometa.server
 
+import kometa.Module as Listed
+import kometa.ModuleId
 import kometa.Platform
 import kometa.bsp.BuildTargetId
 import kometa.bsp.Module
@@ -20,7 +22,12 @@ class BspToolTest extends Test[Any]:
   private val coreJs = module("coreJS", Platform.Js)
   private val coreJvm = module("coreJVM")
   private val coreNative = module("coreNative", Platform.Native)
-  private val build = module("work-build", isSbtBuild = true)
+  private def listed(name: String, platform: Platform = Platform.Jvm, isSbtBuild: Boolean = false): Listed =
+    Listed(ModuleId(name), name, baseName = name, platform, isSbtBuild, isTest = false)
+
+  private val listedCore = listed("core")
+  private val listedCoreJs = listed("coreJS", Platform.Js)
+  private val listedBuild = listed("work-build", isSbtBuild = true)
 
   "a request takes each scope's fields and the platform, in any case" in:
     val file = BspTool.request(BspTool.Input(scope = "file", path = Present("A.scala")))
@@ -130,14 +137,14 @@ class BspToolTest extends Test[Any]:
     )
 
   "without a platform, every module but the sbt build" in:
-    val result = BspTool.ofPlatform(Chunk(core, coreJs, build), platform = Absent)
-    assert(result == Right(Chunk(core, coreJs)), result.toString)
+    val result = BspTool.ofPlatform(Chunk(listedCore, listedCoreJs, listedBuild), platform = Absent)
+    assert(result == Right(Chunk(listedCore, listedCoreJs)), result.toString)
 
   "a platform keeps its modules" in:
-    val result = BspTool.ofPlatform(Chunk(core, coreJs, build), Present(Platform.Js))
-    assert(result == Right(Chunk(coreJs)), result.toString)
+    val result = BspTool.ofPlatform(Chunk(listedCore, listedCoreJs, listedBuild), Present(Platform.Js))
+    assert(result == Right(Chunk(listedCoreJs)), result.toString)
 
   "a platform without modules is an error" in:
-    val result = BspTool.ofPlatform(Chunk(core, build), Present(Platform.Native))
+    val result = BspTool.ofPlatform(Chunk(listedCore, listedBuild), Present(Platform.Native))
     assert(result == Left("No Native modules."), result.toString)
 end BspToolTest

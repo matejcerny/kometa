@@ -1,9 +1,9 @@
 package kometa.server
 
-import kometa.bsp.LogLevel
-import kometa.bsp.LogLine
-import kometa.bsp.TestStatus
-import kometa.bsp.Tested
+import kometa.LogLevel
+import kometa.LogLine
+import kometa.TestStatus
+import kometa.Tested
 import kometa.server.Test as TestTool
 import kyo.*
 import kyo.McpHandler.ToolOutcome

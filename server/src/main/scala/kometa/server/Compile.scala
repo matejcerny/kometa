@@ -1,13 +1,13 @@
 package kometa.server
 
+import kometa.BuildFailure
+import kometa.Compilation
 import kometa.CompileStatus
 import kometa.Compiled
 import kometa.FileDiagnostics
+import kometa.Module
 import kometa.Severity
-import kometa.bsp.BspClient
-import kometa.bsp.BuildTargetId
 import kometa.bsp.FileUri
-import kometa.bsp.Module
 import kometa.server.BspTool.Input
 import kometa.server.BspTool.Request
 import kometa.server.BspTool.Target
@@ -37,23 +37,25 @@ private[server] object Compile:
       BspTool.request(input) match
         case Left(problem)                               => ToolOutcome.error(problem)
         case Right(Request(Target.File(path), platform)) =>
-          BspTool.withFile(workspaces, path): (workspace, file, client, progress) =>
-            BspTool
-              .moduleOf(client, workspace, file, platform)
-              .map(owner => compileOrFail(client, progress, owner.map(Chunk(_)), input.limit, input.fullMessages))
-        case Right(Request(Target.Named(workspace, module), platform)) =>
-          BspTool.withBuild(workspaces, workspace): (build, progress) =>
-            build.modules
-              .map(BspTool.named(_, module, platform))
-              .map:
-                case Right(selected) =>
-                  build.compile(selected.map(_.id), progress.update(_)).map(reply(_, _, input.limit, input.fullMessages))
-                case Left(problem) => ToolOutcome.error(problem)
-        case Right(Request(Target.All(workspace), platform)) =>
-          BspTool.withWorkspace(workspaces, workspace): (client, progress) =>
-            client.modules
-              .map(BspTool.ofPlatform(_, platform))
-              .map(compileOrFail(client, progress, _, input.limit, input.fullMessages))
+          BspTool.withBuildOf(workspaces, path): (workspace, file, progress) =>
+            val compilation = workspace.compilation
+            compilation
+              .moduleOf(file, platform)
+              .map: owner =>
+                val selected = owner.map(Chunk(_)).toOption.toRight(BspTool.noModule(workspace, file, platform))
+                compileOrFail(compilation, progress, selected, input)
+        case Right(Request(Target.Named(name, module), platform)) =>
+          BspTool.withBuild(workspaces, name): (workspace, progress) =>
+            val compilation = workspace.compilation
+            compilation.modules.map(all =>
+              compileOrFail(compilation, progress, BspTool.named(all, module, platform), input)
+            )
+        case Right(Request(Target.All(name), platform)) =>
+          BspTool.withBuild(workspaces, name): (workspace, progress) =>
+            val compilation = workspace.compilation
+            compilation.modules.map(all =>
+              compileOrFail(compilation, progress, BspTool.ofPlatform(all, platform), input)
+            )
 
   /** A summary line, sbt's message when it failed the request, then at most `limit` errors sbt logged and stored
     * errors, warnings and infos.
@@ -102,22 +104,6 @@ private[server] object Compile:
     ToolOutcome.ok(McpContent.Text((summary +: (sbtMessage ++ shown.map((_, text) => text))).mkString("\n")))
   end reply
 
-  /** Compiles `targets`, passing sbt's progress to `onProgress`, then reads every stored diagnostic. */
-  private[server] def compile(client: BspClient, onProgress: String => Unit < Sync, targets: Chunk[BuildTargetId])(
-      using Frame
-  ): (Compiled, Chunk[FileDiagnostics]) < (Async & Abort[JsonRpcError | Closed]) =
-    for
-      _ <- onProgress(s"Compiling ${counted(targets.size, "module")}")
-      compiled <- client.compile(
-        targets,
-        onProgress = event =>
-          event.message match
-            case Present(message) => onProgress(message)
-            case Absent           => Kyo.unit
-      )
-      diagnostics <- client.diagnostics
-    yield (compiled, diagnostics)
-
   private[server] def cut(message: String): String =
     if message.length <= MessageLimit then message
     else s"${message.take(MessageLimit)}… (${grouped(message.length - MessageLimit)} more characters)"
@@ -126,16 +112,25 @@ private[server] object Compile:
     s"${grouped(number)} $noun${if number == 1 then "" else "s"}"
 
   private def compileOrFail(
-      client: BspClient,
+      compilation: Compilation,
       progress: Progress,
       modules: Either[String, Chunk[Module]],
-      limit: Int,
-      fullMessages: Boolean
-  )(using Frame): ToolOutcome < (Async & Abort[JsonRpcError | Closed]) =
-    modules match
+      input: Input
+  )(using Frame): ToolOutcome < (Async & Abort[BuildFailure]) =
+    // Over BSP, sbt skips the build definition; sbt's own socket can't address it.
+    val compilable = modules.flatMap: selected =>
+      selected
+        .find(_.isSbtBuild)
+        .map(build => s"${build.name} is the sbt build; import-build compiles it.")
+        .toLeft(selected)
+    compilable match
       case Right(selected) =>
-        compile(client, progress.update(_), selected.map(_.id)).map(reply(_, _, limit, fullMessages))
+        progress
+          .update(s"Compiling ${counted(selected.size, "module")}")
+          .andThen(compilation.compile(selected.map(_.id), progress.update(_)))
+          .map(reply(_, _, input.limit, input.fullMessages))
       case Left(problem) => ToolOutcome.error(problem)
+  end compileOrFail
 
   private def label(severity: Severity): String = severity match
     case Severity.Error       => "error"

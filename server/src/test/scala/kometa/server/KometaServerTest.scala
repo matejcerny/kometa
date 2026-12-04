@@ -18,6 +18,7 @@ class KometaServerTest extends Test[Any]:
 
   // Keeps real sbt out of the tests.
   private val connecting: Workspaces.Connector = _ => Async.never[BspClient]
+  private val noStart: Workspaces.Start = _ => Kyo.unit
   private val noShutdown: Workspaces.Shutdown = _ => Kyo.unit
 
   "answers initialize as kometa and returns when stdin closes" in:
@@ -193,7 +194,10 @@ class KometaServerTest extends Test[Any]:
       folder <- Path.run(Path.tempDir("kometa-no-git"))
       (output, _) <- Console.withOut(
         Console.withIn(findSymbol("""{"query":"beta"}"""))(
-          Scope.run(KometaServer.serveStdio(Chunk(WorkspaceFolder(folder, BuildBackend.Bsp)), connecting, noShutdown))
+          Scope.run(
+            KometaServer
+              .serveStdio(Chunk(WorkspaceFolder(folder, sbtVersion = Absent)), connecting, noStart, noShutdown)
+          )
         )
       )
     yield
@@ -424,6 +428,23 @@ class KometaServerTest extends Test[Any]:
         result == Result.succeed(expected) && compiled == Chunk(Chunk("file:/work/#coreJS/Compile")),
         s"$result\n$compiled\n$output"
       )
+
+  "compile answers the sbt build with import-build, compiling nothing" in:
+    for
+      repository <- gitRepository
+      servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
+      sbtBuild = """{"id":{"uri":"file:/work/#work-build"},"displayName":"work-build","tags":[],"languageIds":["scala"],
+                   |"dependencies":[],"capabilities":{},"dataKind":"sbt",
+                   |"data":{"scalaBuildTarget":{"scalaVersion":"2.12.21","platform":1}}}""".stripMargin
+      sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(scalaTarget("core", platform = 1), sbtBuild)))
+      arguments = s"""{"scope":"module","workspace":"${repository.name.getOrElse("")}","module":"work-build"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("compile", arguments))(serve(Chunk(repository), sbt)))
+      compiled <- compiledTargets(servers)
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val message = "work-build is the sbt build; import-build compiles it."
+      val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
+      assert(result == Result.succeed(expected) && compiled.isEmpty, s"$result\n$compiled\n$output")
 
   "test compiles the named test module, runs all its tests, and shows sbt's summary and errors" in:
     for
@@ -839,8 +860,9 @@ class KometaServerTest extends Test[Any]:
       _ <- Console.withOut(
         Console.withIn(Chunk.empty[String])(
           KometaServer.serve(
-            Chunk(first, second).map(WorkspaceFolder(_, BuildBackend.Bsp)),
+            Chunk(first, second).map(WorkspaceFolder(_, sbtVersion = Absent)),
             connecting,
+            noStart,
             noShutdown,
             logFolder
           )
@@ -857,7 +879,7 @@ class KometaServerTest extends Test[Any]:
         s"$logs\n$text\n$status"
       )
 
-  "at exit, stops the sbt it used and deletes its client file" in:
+  "at exit, stops the sbt it booted and deletes its client file" in:
     for
       repository <- gitRepository.map(real)
       stopped <- AtomicRef.init(Chunk.empty[Path])
@@ -876,7 +898,7 @@ class KometaServerTest extends Test[Any]:
       clients <- Path.runReadOnly(SbtClients.folder(repository).list)
       status <- Command("git", "status", "--porcelain").cwd(repository).stdin("").text
     yield assert(
-      stoppedIn.isEmpty && clients == Chunk(other) && status.isEmpty,
+      stoppedIn.isEmpty && clients == Chunk(other) && !status.contains(".local"),
       s"$stoppedIn\n$clients\n$status"
     )
 
@@ -963,12 +985,12 @@ class KometaServerTest extends Test[Any]:
   )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
     Path
       .run(Path.tempDir("kometa-logs"))
-      .map(KometaServer.serve(workspaces.map(WorkspaceFolder(_, BuildBackend.Bsp)), connector, shutdown, _))
+      .map(KometaServer.serve(workspaces.map(WorkspaceFolder(_, sbtVersion = Absent)), connector, noStart, shutdown, _))
 
   private def recording(stopped: AtomicRef[Chunk[Path]]): Workspaces.Shutdown =
     path => stopped.updateAndGet(_.append(path)).unit
 
-  /** Serves one `list-modules` on `repository`, then returns the workspaces `shutdown` ran in. */
+  /** Boots sbt and serves one `list-modules` on `repository`, then returns the workspaces `shutdown` ran in. */
   private def exitAfterListModules(repository: Path, stopped: AtomicRef[Chunk[Path]])(using
       Frame
   ): Chunk[Path] < (Async & Scope & Abort[FileSystemException]) =
@@ -976,9 +998,16 @@ class KometaServerTest extends Test[Any]:
       servers <- AtomicRef.init(Chunk.empty[FakeBspServer])
       core = scalaTarget("core", platform = 1, base = Present(repository / "core"))
       sbt = fakeSbt(servers, Map("workspace/buildTargets" -> buildTargets(core)))
+      // A booting sbt writes active.json.
+      booting: Workspaces.Connector = workspace =>
+        Abort
+          .recover[FileSystemException](error => Abort.fail(ConnectionFailed(error.getMessage)))(
+            write(workspace, "project/target/active.json", text = "{}")
+          )
+          .andThen(sbt(workspace))
       _ <- Console.withOut(
         Console.withIn(listModules(s"""{"workspace":"$repository"}"""))(
-          serve(Chunk(repository), sbt, recording(stopped))
+          serve(Chunk(repository), booting, recording(stopped))
         )
       )
       stoppedIn <- stopped.get

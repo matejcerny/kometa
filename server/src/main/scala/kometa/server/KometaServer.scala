@@ -15,6 +15,7 @@ object KometaServer:
   def serve(
       workspaces: Chunk[WorkspaceFolder],
       connector: Workspaces.Connector,
+      start: Workspaces.Start,
       shutdown: Workspaces.Shutdown,
       logFolder: Path
   )(using Frame): Unit < (Async & Abort[FileSystemException]) =
@@ -26,18 +27,19 @@ object KometaServer:
             for
               _ <- Log.info(s"Serving ${workspaces.map(_.path).mkString(", ")}")
               _ <- Fiber.init(FileLog.deleteOld(logFolder))
-              _ <- serveStdio(workspaces, connector, shutdown)
+              _ <- serveStdio(workspaces, connector, start, shutdown)
             yield ()
 
   private[server] def serveStdio(
       folders: Chunk[WorkspaceFolder],
       connector: Workspaces.Connector,
+      start: Workspaces.Start,
       shutdown: Workspaces.Shutdown
   )(using
       Frame
   ): Unit < (Async & Scope) =
     for
-      workspaces <- Workspaces.init(folders, connector, shutdown)
+      workspaces <- Workspaces.init(folders, connector, start, shutdown)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
       _ <- McpServer.init(transport, config)(
