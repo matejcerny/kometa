@@ -2,8 +2,7 @@ package kometa.server
 
 import kometa.GitFailed
 import kometa.GitFiles
-import kometa.bsp.SbtConnector
-import kometa.bsp.SbtLauncher
+import kometa.sbt.SbtLauncher
 import kyo.*
 
 final case class UsageError(message: String) derives CanEqual
@@ -17,7 +16,7 @@ object Main extends KyoApp:
       current <- Path.cwd
       valid <- workspaces(args, current)
       logFolder <- FileLog.folder
-      _ <- KometaServer.serve(valid, SbtConnector.connect, SbtLauncher.start, SbtLauncher.shutdown, logFolder)
+      _ <- KometaServer.serve(valid, SbtLauncher.start, SbtLauncher.shutdown, logFolder)
     yield ()
 
   /** Real paths of the `--workspace` folders in argument order, or `current` without arguments. Each must hold an sbt
@@ -25,12 +24,12 @@ object Main extends KyoApp:
     */
   private[server] def workspaces(arguments: Chunk[String], current: Path)(using
       Frame
-  ): Chunk[WorkspaceFolder] < (Async & Abort[UsageError | BadWorkspaces]) =
+  ): Chunk[Path] < (Async & Abort[UsageError | BadWorkspaces]) =
     for
       folders <- Abort.get(if arguments.isEmpty then Right(Chunk(current)) else parse(arguments.toList))
       resolved <- Kyo.foreach(folders)(resolve)
       found = resolved.collect { case Right(workspace) => workspace }
-      problems = resolved.collect { case Left(problem) => problem } ++ duplicates(found.map(_.path))
+      problems = resolved.collect { case Left(problem) => problem } ++ duplicates(found)
       valid <- Abort.get(Either.cond(problems.isEmpty, found, BadWorkspaces(problems)))
     yield valid
 
@@ -41,7 +40,7 @@ object Main extends KyoApp:
       case _                               => Left(UsageError("Usage: kometa [--workspace <dir>]..."))
 
   // Left is what is wrong with the folder.
-  private def resolve(folder: Path)(using Frame): Either[String, WorkspaceFolder] < Async =
+  private def resolve(folder: Path)(using Frame): Either[String, Path] < Async =
     Abort.recover[FileSystemException](error =>
       error match
         case _: FileNotFoundException => Left(s"$folder: no such folder")

@@ -5,6 +5,7 @@ import kometa.BuildFailure
 import kometa.CompileStatus
 import kometa.Compiled
 import kometa.FileDiagnostics
+import kometa.LogLevel
 import kometa.LogLine
 import kometa.Module
 import kometa.ModuleId
@@ -12,21 +13,10 @@ import kometa.ModuleTests
 import kometa.Platform
 import kometa.Reloading
 import kometa.ScalaSources
+import kometa.Severity
 import kometa.TestStatus
 import kometa.Tested
 import kometa.Testing
-import kometa.bsp.BspClient
-import kometa.bsp.BspConnection
-import kometa.bsp.BuildTargetId
-import kometa.bsp.BuildTargets
-import kometa.bsp.DiagnosticsStore
-import kometa.bsp.Module as Target
-import kometa.bsp.ModuleSources
-import kometa.bsp.NullResult
-import kometa.bsp.OutputPaths
-import kometa.bsp.Sources
-import kometa.bsp.TestClasses
-import kometa.bsp.UnsupportedBuildTarget
 import kyo.*
 import kyo.net.Connection
 import kyo.net.NetException
@@ -74,10 +64,13 @@ final class SbtServerBuild(
   def reload(using Frame): Unit < (Async & Abort[BuildFailure]) =
     Scope.run:
       DiagnosticsStore.init.map: store =>
+        def published(envelope: JsonRpcEnvelope): Unit < Sync =
+          if startsCommand(envelope) then store.clear else store.record(envelope)
         Abort.recover[NotRunning](_ =>
-          start.andThen(connectStarted(store.record)).map(session => targets(session.handler)).unit
+          start.andThen(connectStarted(published)).map(session => targets(session.handler)).unit
         )(
-          connectRunning(store.record).map(session => targets(session.handler).andThen(bspReload(session, store)))
+          connectRunning(published).map: session =>
+            targets(session.handler).andThen(session.untilNextReply).andThen(bspReload(session, store))
         )
 
   /** Runs the command BSP's `buildTarget/compile` runs, which compiles only the given targets. A fresh connection gets
@@ -92,6 +85,7 @@ final class SbtServerBuild(
         store <- DiagnosticsStore.init
         loggedErrors <- AtomicRef.init(Chunk.empty[String])
         session <- connect(received(store, loggedErrors, onProgress))
+        _ <- session.untilNextReply
         status <- runCompile(session.handler, command)
         logged <- loggedErrors.get
         diagnostics <- store.snapshot
@@ -113,6 +107,7 @@ final class SbtServerBuild(
       for
         log <- AtomicRef.init(Chunk.empty[LogLine])
         session <- connect(logged(log, onLog))
+        _ <- session.untilNextReply
         status <- runTests(session.handler, s"bspBuildTargetTest ${Json.encode(params)}")
         lines <- log.get
       yield Tested(status, lines)
@@ -162,9 +157,9 @@ final class SbtServerBuild(
         case _: Closed           => Abort.fail(closedConnection)
         case error: JsonRpcError =>
           val reply = error match
-            case internal: JsonRpcInternalError => BspClient.internalErrorMessage(internal)
+            case internal: JsonRpcInternalError => internalErrorMessage(internal)
             case other                          => other.message
-          store.snapshot.map(published => Abort.fail(BuildFailure(BspConnection.reloadFailure(reply, published))))
+          store.snapshot.map(published => Abort.fail(BuildFailure(reloadFailure(reply, published))))
     session.nextId.map: id =>
       Abort.recover[JsonRpcError | Closed](failed)(
         session.handler.call[ExecParams, Structure.Value]("sbt/exec", ExecParams(s"bspReload $id")).unit
@@ -193,12 +188,24 @@ final class SbtServerBuild(
       connection <- open(server.address)
       transport <- JsonRpcTransport.fromWire(SocketWire(connection), JsonRpcFramer.contentLength)
       sent <- AtomicLong.init
+      listening <- AtomicRef.init[Listening](Listening.Always)
       ids = JsonRpcIdStrategy.Custom(() => sent.incrementAndGet.map(count => JsonRpcId(s"kometa-$count")))
-      handler <- JsonRpcHandler.init(Tapped(transport, onReceived), JsonRpcHandler.Config.default.idStrategy(ids))()
+      tapped = Tapped(transport, untilReply(listening, onReceived))
+      handler <- JsonRpcHandler.init(tapped, JsonRpcHandler.Config.default.idStrategy(ids))()
       _ <- server.tokenFile match
         case Present(tokenFile) => authenticate(handler, tokenFile, attempt = 1)
         case Absent             => initialize(handler, token = Absent)
-    yield Session(handler, sent)
+    yield Session(handler, sent, listening)
+
+  private def untilReply(listening: AtomicRef[Listening], onReceived: JsonRpcEnvelope => Unit < Sync)(
+      envelope: JsonRpcEnvelope
+  )(using Frame): Unit < Sync =
+    listening.get.map: current =>
+      (current, envelope) match
+        case (Listening.Replied, _)                                                         => Kyo.unit
+        case (Listening.UntilReply(awaited), JsonRpcResponse(id, _, _, _)) if id == awaited =>
+          listening.set(Listening.Replied)
+        case _ => onReceived(envelope)
 
   private def initialize(handler: JsonRpcHandler, token: Maybe[String])(using
       Frame
@@ -265,14 +272,14 @@ final class SbtServerBuild(
   ): CompileStatus < (Async & Abort[BuildFailure]) =
     def failed(error: JsonRpcError | Closed): CompileStatus < Abort[BuildFailure] =
       error match
-        case error: JsonRpcInternalError => CompileStatus.Failed(BspClient.internalErrorMessage(error))
+        case error: JsonRpcInternalError => CompileStatus.Failed(internalErrorMessage(error))
         // sbt rejects an unknown command with an empty message.
         case _: JsonRpcError => Abort.fail(BuildFailure(s"sbt couldn't run $command."))
         case _: Closed       => Abort.fail(closedConnection)
     Abort.recover[JsonRpcError | Closed](failed)(
       handler
         .call[ExecParams, CompileResult]("sbt/exec", ExecParams(command))
-        .map(result => BspClient.compileStatus(result.statusCode))
+        .map(result => compileStatus(result.statusCode))
     )
 
   /** sbt answers failed tests with a status, and fails a request it can't run. */
@@ -281,13 +288,13 @@ final class SbtServerBuild(
   ): TestStatus < (Async & Abort[BuildFailure]) =
     def failed(error: JsonRpcError | Closed): TestStatus < Abort[BuildFailure] =
       error match
-        case error: JsonRpcInternalError => TestStatus.Rejected(BspClient.internalErrorMessage(error))
+        case error: JsonRpcInternalError => TestStatus.Rejected(internalErrorMessage(error))
         case _: JsonRpcError             => Abort.fail(BuildFailure("sbt couldn't run the tests."))
         case _: Closed                   => Abort.fail(closedConnection)
     Abort.recover[JsonRpcError | Closed](failed)(
       handler
         .call[ExecParams, TestResult]("sbt/exec", ExecParams(command))
-        .map(result => BspClient.testStatus(result.statusCode))
+        .map(result => testStatus(result.statusCode))
     )
 
   /** Keeps every line sbt logs, passing each to `onLog`. */
@@ -295,10 +302,11 @@ final class SbtServerBuild(
       Frame
   ): Unit < Sync =
     envelope match
+      case _ if startsCommand(envelope)                                => log.set(Chunk.empty)
       case JsonRpcNotification("build/logMessage", Present(params), _) =>
         Structure.decode[LogMessageParams](params) match
           case Result.Success(message) =>
-            val line = BspClient.logLine(message.`type`, message.message)
+            val line = logLine(message.`type`, message.message)
             log.updateAndGet(_.append(line)).andThen(onLog(line))
           case _ => ()
       case _ => ()
@@ -310,6 +318,7 @@ final class SbtServerBuild(
       onProgress: String => Unit < Sync
   )(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
     envelope match
+      case _ if startsCommand(envelope) => store.clear.andThen(loggedErrors.set(Chunk.empty))
       case JsonRpcNotification("build/taskStart" | "build/taskProgress" | "build/taskFinish", Present(params), _) =>
         Structure.decode[TaskParams](params) match
           case Result.Success(TaskParams(Present(message))) => onProgress(message)
@@ -329,7 +338,7 @@ final class SbtServerBuild(
         // kyo drops sbt's message from invalid-params replies.
         case _: JsonRpcInvalidParamsError => BuildFailure(s"sbt rejected $request.")
         case error: JsonRpcInternalError  =>
-          BuildFailure(s"sbt couldn't answer $request: ${BspClient.internalErrorMessage(error)}")
+          BuildFailure(s"sbt couldn't answer $request: ${internalErrorMessage(error)}")
         case error: JsonRpcError => BuildFailure(s"sbt couldn't answer $request: ${error.message}")
         case _: Closed           => closedConnection
     Abort.recover[JsonRpcError | Closed](error => Abort.fail(failed(error)))(handler.call[In, Out](method, params))
@@ -342,8 +351,18 @@ object SbtServerBuild:
   private final case class NotRunning(message: String)
 
   /** An open connection, whose requests have IDs `kometa-1`, `kometa-2` and so on, in order. */
-  private final class Session(val handler: JsonRpcHandler, sent: AtomicLong):
+  private final class Session(val handler: JsonRpcHandler, sent: AtomicLong, listening: AtomicRef[Listening]):
     def nextId(using Frame): String < Sync = sent.get.map(count => s"kometa-${count + 1}")
+
+    /** `onReceived` sees nothing after the next request's reply, as sbt 1 sends the next command's events too. */
+    def untilNextReply(using Frame): Unit < Sync =
+      nextId.map(id => listening.set(Listening.UntilReply(JsonRpcId(id))))
+
+  /** Whether a connection's `onReceived` still sees envelopes. */
+  private enum Listening:
+    case Always
+    case UntilReply(id: JsonRpcId)
+    case Replied
 
   /** The sbt that `project/target/active.json` names; `tokenFile` when it checks tokens, as over TCP. */
   private final case class Server(address: Address, tokenFile: Maybe[Path])
@@ -377,8 +396,52 @@ object SbtServerBuild:
   /** `type`: 1 error, 2 warning, 3 info, 4 log. */
   final case class LogMessageParams(`type`: Int, message: String) derives Schema
 
+  /** sbt logs this to a connection as its command starts. sbt 1 sends every command's events to every connection. */
+  private def startsCommand(envelope: JsonRpcEnvelope): Boolean =
+    envelope match
+      case JsonRpcNotification("build/logMessage", Present(params), _) =>
+        Structure.decode[LogMessageParams](params) match
+          case Result.Success(LogMessageParams(4, "Processing sbt/exec")) => true
+          case _                                                          => false
+      case _ => false
+
   // sbt also logs each diagnostic, over several lines, and zinc's tally.
   private val tally = "\\S+ errors? found".r
+
+  // kyo RC7 prefixes a received -32603 message once per decode; sbt sends task failures as -32603.
+  private val internalErrorPrefix = "^(Internal error during internal operation: )+".r
+
+  private[sbt] def internalErrorMessage(error: JsonRpcInternalError): String =
+    Colors.strip(internalErrorPrefix.replaceFirstIn(error.message, ""))
+
+  private[sbt] def compileStatus(statusCode: Int): CompileStatus = statusCode match
+    case 1 => CompileStatus.Ok
+    case 3 => CompileStatus.Cancelled
+    case _ => CompileStatus.Error
+
+  private[sbt] def testStatus(statusCode: Int): TestStatus = statusCode match
+    case 1 => TestStatus.Passed
+    case 3 => TestStatus.Cancelled
+    case _ => TestStatus.Failed
+
+  /** A `build/logMessage` of `messageType` 1 error, 2 warning, 3 info or 4 log. */
+  private def logLine(messageType: Int, message: String): LogLine =
+    val level = messageType match
+      case 1 => LogLevel.Error
+      case 2 => LogLevel.Warning
+      case 3 => LogLevel.Info
+      case _ => LogLevel.Log
+    LogLine(level, Colors.strip(message))
+
+  /** sbt's `reply` says only e.g. `Type error in expression`, so each error `published` follows it as a line. */
+  private[sbt] def reloadFailure(reply: String, published: Chunk[FileDiagnostics]): String =
+    val errors = published.flatMap: file =>
+      val location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
+      file.diagnostics
+        .filter(_.severity == Severity.Error)
+        .map: diagnostic =>
+          s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
+    (reply +: errors).mkString("\n")
 
   /** Where sbt listens, per its `serverConnectionType`. */
   enum Address derives CanEqual:

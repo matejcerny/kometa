@@ -7,10 +7,10 @@ import kometa.Compiled
 import kometa.FileDiagnostics
 import kometa.Module
 import kometa.Severity
-import kometa.bsp.FileUri
-import kometa.server.BspTool.Input
-import kometa.server.BspTool.Request
-import kometa.server.BspTool.Target
+import kometa.sbt.FileUri
+import kometa.server.BuildTool.Input
+import kometa.server.BuildTool.Request
+import kometa.server.BuildTool.Target
 import kyo.*
 import kyo.McpHandler.ToolAnnotations
 import kyo.McpHandler.ToolOutcome
@@ -34,27 +34,27 @@ private[server] object Compile:
         s"platform narrows each. $startsSbt\n${workspaces.listing}",
       annotations = annotations
     ): input =>
-      BspTool.request(input) match
+      BuildTool.request(input) match
         case Left(problem)                               => ToolOutcome.error(problem)
         case Right(Request(Target.File(path), platform)) =>
-          BspTool.withBuildOf(workspaces, path): (workspace, file, progress) =>
+          BuildTool.withBuildOf(workspaces, path): (workspace, file, progress) =>
             val compilation = workspace.compilation
             compilation
               .moduleOf(file, platform)
               .map: owner =>
-                val selected = owner.map(Chunk(_)).toOption.toRight(BspTool.noModule(workspace, file, platform))
+                val selected = owner.map(Chunk(_)).toOption.toRight(BuildTool.noModule(workspace, file, platform))
                 compileOrFail(compilation, progress, selected, input)
         case Right(Request(Target.Named(name, module), platform)) =>
-          BspTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val compilation = workspace.compilation
             compilation.modules.map(all =>
-              compileOrFail(compilation, progress, BspTool.named(all, module, platform), input)
+              compileOrFail(compilation, progress, BuildTool.named(all, module, platform), input)
             )
         case Right(Request(Target.All(name), platform)) =>
-          BspTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val compilation = workspace.compilation
             compilation.modules.map(all =>
-              compileOrFail(compilation, progress, BspTool.ofPlatform(all, platform), input)
+              compileOrFail(compilation, progress, BuildTool.ofPlatform(all, platform), input)
             )
 
   /** A summary line, sbt's message when it failed the request, then at most `limit` errors sbt logged and stored
@@ -68,12 +68,15 @@ private[server] object Compile:
   ): ToolOutcome =
     def line(place: String, severity: Severity, message: String): (Severity, String) =
       severity -> s"$place${label(severity)}: ${if fullMessages then message else cut(message)}"
+    // A source in several modules has each module's copy of a diagnostic.
     val located =
-      for
-        file <- diagnostics
-        location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
-        diagnostic <- file.diagnostics
-      yield (location, diagnostic)
+      val all =
+        for
+          file <- diagnostics
+          location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
+          diagnostic <- file.diagnostics
+        yield (location, diagnostic)
+      all.distinct
     val placed = located
       .filter((_, diagnostic) => diagnostic.severity != Severity.Hint)
       .sortBy((location, diagnostic) =>
@@ -117,7 +120,7 @@ private[server] object Compile:
       modules: Either[String, Chunk[Module]],
       input: Input
   )(using Frame): ToolOutcome < (Async & Abort[BuildFailure]) =
-    // Over BSP, sbt skips the build definition; sbt's own socket can't address it.
+    // sbt's BSP compile command skips the build definition.
     val compilable = modules.flatMap: selected =>
       selected
         .find(_.isSbtBuild)

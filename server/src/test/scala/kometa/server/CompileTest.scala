@@ -87,6 +87,13 @@ class CompileTest extends Test[Any]:
       s"$cut\n$full"
     )
 
+  "a diagnostic every module sharing a source reports is listed and counted once" in:
+    val shared = file("Shared.scala", error(line = 0, "boom"))
+    val diagnostics = Chunk(shared, shared.copy(target = "file:/work/#coreJS/Compile"))
+    val outcome = Compile.reply(compiled(CompileStatus.Error), diagnostics, limit = 10, fullMessages = false)
+    val expected = "Compilation failed: 1 error, 0 warnings\n/work/Shared.scala:1:1: error: boom"
+    assert(text(outcome) == expected, text(outcome))
+
   "sbt's message follows the summary when sbt failed the request" in:
     val status = CompileStatus.Failed("(Compile / compileIncremental) Compilation failed")
     val outcome =

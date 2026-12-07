@@ -1,0 +1,259 @@
+package kometa.sbt
+
+import kometa.BuildFailure
+import kometa.CompileStatus
+import kometa.Compiled
+import kometa.FileDiagnostics
+import kometa.LogLevel
+import kometa.ModuleTests
+import kometa.Platform
+import kometa.SourceEntry
+import kometa.TestStatus
+import kometa.Tested
+import kometa.server.FailedTest
+import kometa.server.JUnitReport
+import kyo.*
+import kyo.test.*
+
+class Sbt1ServerBuildEndToEndTest
+    extends SbtServerBuildEndToEndTest("1.12.9", loadError = ":6:1: not found: value notASetting")
+
+// sbt 2 reloads a changed build.sbt itself, so the build-targets query fails with sbt's own location.
+class Sbt2ServerBuildEndToEndTest
+    extends SbtServerBuildEndToEndTest("2.1.0", loadError = ":[1069..1080] L6: Not found: notASetting")
+
+/** Runs against a real sbt: slow, and needs `sbt` on the `PATH`. `loadError` follows build.sbt's path in a failed
+  * reload's message.
+  */
+abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String) extends Test[Any]:
+  // Each test boots its own sbt server.
+  override def config: RunConfig = super.config.sequential
+
+  private val buildSbt =
+    "ThisBuild / scalaVersion := \"3.9.0\"\n\nlazy val lib = project\n\n" +
+      "lazy val root = project.in(file(\".\")).aggregate(lib)\n"
+
+  // Line 6 of build.sbt.
+  private val brokenBuildSbt = buildSbt + "notASetting\n"
+
+  private val testBuildSbt =
+    "ThisBuild / scalaVersion := \"3.9.0\"\n\nlazy val lib = project.settings(\n" +
+      "  libraryDependencies ++= Seq(\"kyo-test-api\", \"kyo-test-runner\")" +
+      ".map(\"io.getkyo\" %% _ % \"1.0.0-RC7\" % Test),\n" +
+      "  testFrameworks += new TestFramework(\"kyo.test.runner.SbtFramework\"),\n" +
+      "  Test / fork := true\n)\n\nlazy val root = project.in(file(\".\")).aggregate(lib)\n"
+
+  private val passingTest =
+    "import kyo.test.*\n\nclass PassingTest extends Test[Any]:\n  \"passes\" in assert(1 == 1)\n"
+
+  private val failingTest =
+    "import kyo.test.*\n\nclass FailingTest extends Test[Any]:\n  \"fails\" in assert(1 == 2, \"one is not two\")\n"
+
+  private val brokenLib = "object Lib:\n  val number: Int = \"one\"\n"
+
+  // The string literal in `brokenLib`, zero-based.
+  private val typeMismatch = Chunk("lib/src/main/scala/Lib.scala:1:20 Error")
+
+  /** What `list-modules` shows of a module: name, base name, platform, and whether it is the build definition. */
+  private type Listed = (String, String, Platform, Boolean)
+
+  private val listing: Chunk[Listed] = Chunk(
+    ("lib", "lib", Platform.Jvm, false),
+    ("lib-test", "lib-test", Platform.Jvm, false),
+    ("root", "root", Platform.Jvm, false),
+    ("root-build", "root-build", Platform.Jvm, true),
+    ("root-test", "root-test", Platform.Jvm, false)
+  )
+
+  "a stopped sbt is started once, then lists the build's modules".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      starts <- AtomicInt.init
+      accepted <- AtomicRef.init(Chunk.empty[Path])
+      listed <- listDirect(workspace, starts, accepted)
+      startCount <- starts.get
+      folders <- accepted.get
+    yield
+      assert(startCount == 1, startCount.toString)
+      assert(listed == listing, listed.toString)
+      assert(folders.nonEmpty && folders.forall(_.parts.startsWith(workspace.parts)), folders.toString)
+
+  "a running sbt isn't started, and lists the build's modules".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      _ <- SbtLauncher.start(workspace)
+      starts <- AtomicInt.init
+      accepted <- AtomicRef.init(Chunk.empty[Path])
+      listed <- listDirect(workspace, starts, accepted)
+      startCount <- starts.get
+    yield
+      assert(startCount == 0, startCount.toString)
+      assert(listed == listing, listed.toString)
+
+  "over TCP, each connection authenticates and lists the modules".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      _ <- write(workspace / "build.sbt", buildSbt + "\nGlobal / serverConnectionType := ConnectionType.Tcp\n")
+      starts <- AtomicInt.init
+      accepted <- AtomicRef.init(Chunk.empty[Path])
+      // sbt replaces the token the first listing used.
+      first <- listDirect(workspace, starts, accepted)
+      second <- listDirect(workspace, starts, accepted)
+      active <- Path.runReadOnly((workspace / "project" / "target" / "active.json").read)
+      startCount <- starts.get
+    yield
+      assert(active.contains("\"tcp://") && active.contains("tokenfilePath"), active)
+      assert(startCount == 1, startCount.toString)
+      assert(first == listing && second == listing, s"$first\n$second")
+
+  "a file's module, its compile error, and a fix that clears it".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      file = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
+      _ <- write(file, brokenLib)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      owner <- build.moduleOf(file, platform = Absent)
+      buildOwner <- build.moduleOf(workspace / "build.sbt", platform = Absent)
+      broken <- Kyo.foreach(owner.toChunk)(module => build.compile(Chunk(module.id), _ => Kyo.unit))
+      _ <- write(file, "object Lib:\n  val number: Int = 1\n")
+      fixed <- Kyo.foreach(owner.toChunk)(module => build.compile(Chunk(module.id), _ => Kyo.unit))
+    yield
+      val owners = Chunk(owner, buildOwner).map(_.map(_.name))
+      assert(owners == Chunk(Present("lib"), Present("root-build")), owners.toString)
+      val brokenOutcome = broken.map(outcome(workspace))
+      assert(brokenOutcome == Chunk((false, typeMismatch)), brokenOutcome.toString)
+      val fixedOutcome = fixed.map(outcome(workspace))
+      assert(fixedOutcome == Chunk((true, Chunk.empty[String])), fixedOutcome.toString)
+
+  "compiling root skips the broken lib it aggregates".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      _ <- write(workspace / "lib" / "src" / "main" / "scala" / "Lib.scala", brokenLib)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      modules <- build.modules
+      root = modules.filter(_.name == "root")
+      rootCompiled <- Kyo.foreach(root)(module => build.compile(Chunk(module.id), _ => Kyo.unit))
+      // Proves lib is broken, so root's clean compile means lib was skipped.
+      lib = modules.filter(_.name == "lib")
+      libCompiled <- Kyo.foreach(lib)(module => build.compile(Chunk(module.id), _ => Kyo.unit))
+    yield
+      val rootOutcome = rootCompiled.map(outcome(workspace))
+      assert(rootOutcome == Chunk((true, Chunk.empty[String])), rootOutcome.toString)
+      val libOutcome = libCompiled.map(outcome(workspace))
+      assert(libOutcome == Chunk((false, typeMismatch)), libOutcome.toString)
+
+  "test runs, their logged errors, and their JUnit reports".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    val classes = Chunk(Chunk("PassingTest"), Chunk("FailingTest"), Chunk("*"))
+    for
+      workspace <- project
+      testFolder = workspace / "lib" / "src" / "test" / "scala"
+      _ <- write(workspace / "build.sbt", testBuildSbt)
+      _ <- write(testFolder / "PassingTest.scala", passingTest)
+      _ <- write(testFolder / "FailingTest.scala", failingTest)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      tests <- build.modules.map(_.filter(module => module.isTest && module.name == "lib-test"))
+      runs <- Kyo.foreach(classes): names =>
+        build.test(tests.map(module => ModuleTests(module.id, names)), onLog = _ => Kyo.unit)
+      folders <- build.outputPaths(tests.map(_.id))
+      failures <- Kyo.foreach(folders)(folder => JUnitReport.read(folder / "test-reports" / "TEST-FailingTest.xml"))
+    yield
+      assert(tests.size == 1, tests.toString)
+      val outcomes = runs.map(errors)
+      assert(
+        outcomes.map(_(0)) == Chunk(TestStatus.Passed, TestStatus.Failed, TestStatus.Failed),
+        outcomes.toString
+      )
+      assert(outcomes(0)(1).isEmpty && outcomes(1)(1).exists(_.trim == "FailingTest"), outcomes.toString)
+      val message =
+        "java.lang.AssertionError: \"fails\" in assert(1 == 2, \"one is not two\")\n// message: one is not two"
+      assert(failures == Chunk(Chunk(FailedTest("FailingTest", "fails", message))), failures.toString)
+    end for
+
+  "a reload, a broken build's error, the fix and the module sources".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      // The first only starts sbt, the second reloads it.
+      _ <- build.reload
+      _ <- build.reload
+      sources <- build.scalaSources
+      _ <- write(workspace / "build.sbt", brokenBuildSbt)
+      broken <- Abort.run[BuildFailure](build.reload)
+      lastGood <- Abort.run[BuildFailure](build.modules)
+      _ <- write(workspace / "build.sbt", buildSbt)
+      fixed <- Abort.run[BuildFailure](build.reload)
+      startCount <- starts.get
+    yield
+      assert(startCount == 1, startCount.toString)
+      val libSources = SourceEntry(workspace / "lib" / "src" / "main" / "scala", isDirectory = true, generated = false)
+      assert(
+        sources.map(_.scalaVersion).distinct == Chunk("3.9.0") && sources.exists(_.entries.contains(libSources)),
+        sources.toString
+      )
+      assert(broken.failure.exists(_.message.contains(s"${workspace / "build.sbt"}$loadError")), broken.toString)
+      assert(lastGood.isSuccess, lastGood.toString)
+      assert(fixed.isSuccess, fixed.toString)
+
+  "a broken build fails to start, and a reload after the fix loads it".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      _ <- write(workspace / "build.sbt", brokenBuildSbt)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      broken <- Abort.run[BuildFailure](build.modules)
+      _ <- write(workspace / "build.sbt", buildSbt)
+      fixed <- Abort.run[BuildFailure](build.reload)
+      listed <- Abort.run[BuildFailure](build.modules.map(_.map(_.name).sorted))
+    yield
+      assert(broken.failure.exists(_.message.contains("notASetting")), broken.toString)
+      assert(fixed.isSuccess, fixed.toString)
+      assert(listed == Result.succeed(listing.map(_(0))), listed.toString)
+
+  /** The run's status and its error lines. */
+  private def errors(tested: Tested): (TestStatus, Chunk[String]) =
+    (tested.status, tested.log.filter(_.level == LogLevel.Error).map(_.message))
+
+  /** Whether the compile succeeded, and each diagnostic's file under `workspace`, zero-based start and severity. */
+  private def outcome(
+      workspace: Path
+  )(compiled: Compiled, diagnostics: Chunk[FileDiagnostics]): (Boolean, Chunk[String]) =
+    val located =
+      for
+        file <- diagnostics
+        path = FileUri
+          .toPath(file.fileUri)
+          .fold(file.fileUri): path =>
+            if path.parts.startsWith(workspace.parts) then path.parts.drop(workspace.parts.size).mkString("/")
+            else path.toString
+        diagnostic <- file.diagnostics
+      yield s"$path:${diagnostic.start.line}:${diagnostic.start.character} ${diagnostic.severity}"
+    (compiled.status == CompileStatus.Ok, located)
+
+  private def listDirect(workspace: Path, starts: AtomicInt, accepted: AtomicRef[Chunk[Path]])(using
+      Frame
+  ): Chunk[Listed] < (Async & Abort[BuildFailure]) =
+    SbtServerBuild(workspace, start(workspace, starts), accept = folders => accepted.set(folders)).modules.map:
+      modules => modules.map(module => (module.name, module.baseName, module.platform, module.isSbtBuild)).sortBy(_(0))
+
+  private def start(workspace: Path, starts: AtomicInt)(using Frame): Unit < (Async & Abort[BuildFailure]) =
+    starts.incrementAndGet.andThen(
+      Abort.recover[ConnectionFailed](failed => Abort.fail(BuildFailure(failed.message)))(SbtLauncher.start(workspace))
+    )
+
+  /** A fresh sbt project; its sbt server shuts down when the scope closes. */
+  private def project(using Frame): Path < (Async & Scope & Abort[FileSystemException]) =
+    for
+      // sbt reports real paths; macOS temp dirs sit behind a symlink.
+      workspace <- Path.run(Path.tempDir("kometa-sbt").map(_.realPath))
+      _ <- write(workspace / "project" / "build.properties", s"sbt.version=$sbtVersion\n")
+      _ <- write(workspace / "build.sbt", buildSbt)
+      _ <- Scope.ensure(Abort.run(Command("sbt", "--client", "shutdown").cwd(workspace).stdin("").waitFor).unit)
+    yield workspace
+
+  private def write(file: Path, text: String)(using Frame): Unit < (Sync & Abort[FileSystemException]) =
+    Path.run(file.write(text, Path.WriteOptions(createFolders = true)))
+end SbtServerBuildEndToEndTest

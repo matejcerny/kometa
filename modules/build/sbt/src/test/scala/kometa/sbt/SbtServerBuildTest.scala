@@ -174,6 +174,18 @@ class SbtServerBuildTest extends Test[Any]:
         val expected = (Compiled(CompileStatus.Ok, loggedErrors = Chunk.empty), Chunk.empty[FileDiagnostics])
         assert(result == Result.succeed(expected), result.toString)
 
+  "a compile forgets the diagnostics and logged errors from before sbt starts it and after it replies, other commands' on sbt 1".ignoredOnNativeMac in:
+    val other = "(slow / Compile / compileIncremental) Compilation failed"
+    val run = Run(
+      Chunk(publish(reset = true, typeMismatch), log(other), commandStart, log("Own error")),
+      reply = statusReply(statusCode = 2),
+      after = Chunk(commandStart, log(other), publish(reset = true, typeMismatch))
+    )
+    withSbt(Map(compileCommand("lib/Compile") -> run)): workspace =>
+      compile(workspace, "lib/Compile").map: result =>
+        val expected = (Compiled(CompileStatus.Error, Chunk("Own error")), Chunk.empty[FileDiagnostics])
+        assert(result == Result.succeed(expected), result.toString)
+
   "several modules compile in one command naming their full target IDs, passing sbt's task messages on".ignoredOnNativeMac in:
     val tasks = Chunk(
       "build/taskStart" -> """{"taskId":{"id":"16"},"message":"Compiling lib","dataKind":"compile-task"}""",
@@ -228,6 +240,21 @@ class SbtServerBuildTest extends Test[Any]:
           LogLine(LogLevel.Info, "Passed: Total 1")
         )
         assert(result == Result.succeed(Tested(TestStatus.Passed, lines)) && passedOn == lines, s"$result $passedOn")
+
+  "a test run forgets the lines logged before sbt starts it and after it replies".ignoredOnNativeMac in:
+    val run = Run(
+      Chunk(log("other"), commandStart, log("own")),
+      statusReply(statusCode = 2),
+      after = Chunk(commandStart, log("next"))
+    )
+    withSbt(Map(testCommand("*") -> run)): workspace =>
+      Abort
+        .run[BuildFailure](
+          build(workspace).test(Chunk(ModuleTests(moduleId("lib/Test"), Chunk("*"))), onLog = _ => ())
+        )
+        .map: result =>
+          val expected = Tested(TestStatus.Failed, Chunk(LogLine(LogLevel.Error, "own")))
+          assert(result == Result.succeed(expected), result.toString)
 
   "a run with failed tests fails, and sbt failing the request rejects it with its message".ignoredOnNativeMac in:
     val rejection = "java.util.NoSuchElementException: key not found"
@@ -323,6 +350,17 @@ class SbtServerBuildTest extends Test[Any]:
           val expected = BuildFailure("Type error in expression\n/work/build.sbt:3:1: not found: value foo")
           assert(result == Result.fail(expected), result.toString)
 
+  "a failed reload forgets the diagnostics from before sbt starts it and after it replies".ignoredOnNativeMac in:
+    val run = Run(
+      Chunk(publish(reset = true, typeMismatch), commandStart),
+      reply = Left(-32603 -> "Type error"),
+      after = Chunk(commandStart, publish(reset = true, typeMismatch))
+    )
+    withSbt(Map("bspReload kometa-3" -> run)): workspace =>
+      Abort
+        .run[BuildFailure](build(workspace).reload)
+        .map(result => assert(result == Result.fail(BuildFailure("Type error")), result.toString))
+
   "a reload with no sbt running starts one and only lists, as the fresh sbt just loaded the build".ignoredOnNativeMac in:
     for
       workspace <- Path.run(Path.tempDir("kometa-sbt"))
@@ -380,6 +418,51 @@ class SbtServerBuildTest extends Test[Any]:
       s"$socket $tcp $pipe"
     )
 
+  "internalErrorMessage strips kyo's prefix however often it repeats, only at the start, and sbt's colors" in:
+    val prefix = "Internal error during internal operation: "
+    def stripped(operation: JsonRpcInternalError.Operation, message: String): String =
+      SbtServerBuild.internalErrorMessage(JsonRpcInternalError(operation, RuntimeException(message)))
+    val other = JsonRpcInternalError.Operation.Other
+    assert(
+      stripped(JsonRpcInternalError.Operation.DecodeResult, "boom") == "Internal error during result decode: boom"
+    )
+    assert(stripped(other, "boom") == "boom")
+    assert(stripped(other, prefix + prefix + "boom") == "boom")
+    assert(stripped(other, s"boom: ${prefix}bang") == s"boom: ${prefix}bang")
+    assert(
+      stripped(
+        other,
+        "(Compile / \u001b[31mcompileIncremental\u001b[0m) failed"
+      ) == "(Compile / compileIncremental) failed"
+    )
+
+  "compile statusCode 1 is Ok, 3 Cancelled, others Error; test statusCode 1 is Passed, 3 Cancelled, others Failed" in:
+    val codes = Chunk(1, 3, 0, 2, 99)
+    assert(
+      codes.map(SbtServerBuild.compileStatus) ==
+        Chunk(CompileStatus.Ok, CompileStatus.Cancelled, CompileStatus.Error, CompileStatus.Error, CompileStatus.Error)
+    )
+    assert(
+      codes.map(SbtServerBuild.testStatus) ==
+        Chunk(TestStatus.Passed, TestStatus.Cancelled, TestStatus.Failed, TestStatus.Failed, TestStatus.Failed)
+    )
+
+  "a failed reload's message lists the published errors of every file, skipping warnings, a non-file URI as it is" in:
+    def file(uri: String, diagnostics: (Severity, String)*): FileDiagnostics =
+      val placed = diagnostics.map((severity, message) => Diagnostic(Position(0, 0), Position(0, 1), severity, message))
+      FileDiagnostics("file:/work/project/#root-build", uri, Chunk.from(placed))
+    val published = Chunk(
+      file("file:/work/build.sbt", Severity.Warning -> "unused", Severity.Error -> "not found: foo"),
+      file("file:/work/project/Deps.scala", Severity.Error -> "not found: bar"),
+      file("untitled:build.sbt", Severity.Error -> "not found: baz")
+    )
+    val message = SbtServerBuild.reloadFailure("Type error in expression", published)
+    val expected = """Type error in expression
+                     |/work/build.sbt:1:1: not found: foo
+                     |/work/project/Deps.scala:1:1: not found: bar
+                     |untitled:build.sbt:1:1: not found: baz""".stripMargin
+    assert(message == expected, message)
+
   /** `fragment` is the target URI's, `<project>/<configuration>` or `root-build`. */
   private def moduleId(fragment: String): ModuleId = ModuleId(s"file:/work/#$fragment")
 
@@ -427,6 +510,9 @@ class SbtServerBuildTest extends Test[Any]:
   /** A `build/logMessage` of an error. */
   private def log(message: String): (String, String) =
     "build/logMessage" -> s"""{"type":1,"message":"$message"}"""
+
+  /** What sbt logs to a connection as its command starts. */
+  private val commandStart = "build/logMessage" -> """{"type":4,"message":"Processing sbt/exec"}"""
 
   /** Runs `use` in a workspace whose sbt lists `targets`, runs `commands`, and replies to each of `answers` with its
     * JSON, rejecting other command lines.

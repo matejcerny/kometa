@@ -7,12 +7,12 @@ import kyo.test.*
 class MainTest extends Test[Any]:
   private def workspaces(arguments: String*)(using
       Frame
-  ): Chunk[WorkspaceFolder] < (Async & Abort[UsageError | BadWorkspaces]) =
+  ): Chunk[Path] < (Async & Abort[UsageError | BadWorkspaces]) =
     Path.cwd.map(current => Main.workspaces(Chunk.from(arguments), current))
 
   private def problems(arguments: String*)(using
       Frame
-  ): Result[Any, Chunk[WorkspaceFolder]] < (Async & Abort[UsageError]) =
+  ): Result[Any, Chunk[Path]] < (Async & Abort[UsageError]) =
     Abort.run[BadWorkspaces](workspaces(arguments*))
 
   private def real(folder: Path)(using Frame): Path < (Sync & Abort[FileSystemException]) =
@@ -38,7 +38,7 @@ class MainTest extends Test[Any]:
     for
       current <- sbtRepository.map(real)
       workspaces <- Main.workspaces(Chunk.empty, current)
-    yield assert(workspaces == Chunk(WorkspaceFolder(current, sbtVersion = Absent)), workspaces.toString)
+    yield assert(workspaces == Chunk(current), workspaces.toString)
 
   "without arguments a current folder with no build is refused" in:
     for
@@ -54,18 +54,15 @@ class MainTest extends Test[Any]:
       second <- sbtRepository
       workspaces <- workspaces("--workspace", first.toString, "--workspace", second.toString)
       expected <- Kyo.foreach(Chunk(first, second))(real)
-    yield assert(workspaces == expected.map(WorkspaceFolder(_, sbtVersion = Absent)), workspaces.toString)
+    yield assert(workspaces == expected, workspaces.toString)
 
-  "an sbt build is found by build.sbt or by sbt.version in project/build.properties, which pins its version" in:
+  "an sbt build is found by build.sbt or by sbt.version in project/build.properties" in:
     for
       byBuild <- sbtRepository
       byProperties <- repository("project/build.properties" -> "sbt.log.noformat=true\nsbt.version = 2.1.0\n")
       workspaces <- workspaces(asWorkspaces(Chunk(byBuild, byProperties))*)
       expected <- Kyo.foreach(Chunk(byBuild, byProperties))(real)
-    yield
-      val folders =
-        Chunk(WorkspaceFolder(expected(0), sbtVersion = Absent), WorkspaceFolder(expected(1), Present("2.1.0")))
-      assert(workspaces == folders, workspaces.toString)
+    yield assert(workspaces == expected, workspaces.toString)
 
   "Mill, both tools, and no build at the root are all refused at once" in:
     for

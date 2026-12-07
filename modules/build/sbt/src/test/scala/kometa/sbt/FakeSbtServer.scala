@@ -12,10 +12,15 @@ object FakeSbtServer:
   /** Accepts or refuses an initialize's token. */
   private type Check = Maybe[String] => Unit < (Async & Abort[JsonRpcError | FileSystemException])
 
-  /** What it does for a command line: push `notifications` (method, JSON params), then reply with JSON, or with an
-    * error's code and message.
+  /** What it does for a command line: push `notifications` (method, JSON params), wait `hold`, then reply with JSON, or
+    * with an error's code and message. `after` follows the reply in the same write, as sbt 1 sends the next command's.
     */
-  final case class Run(notifications: Chunk[(String, String)], reply: Either[(Int, String), String])
+  final case class Run(
+      notifications: Chunk[(String, String)],
+      reply: Either[(Int, String), String],
+      hold: Duration = Duration.Zero,
+      after: Chunk[(String, String)] = Chunk.empty
+  )
 
   /** A reply without notifications. */
   def answer(json: String): Run = Run(Chunk.empty, Right(json))
@@ -91,23 +96,27 @@ object FakeSbtServer:
         Scope.run:
           for
             closed <- Latch.init(1)
+            trailing <- AtomicRef.init(Chunk.empty[JsonRpcEnvelope])
             transport <- JsonRpcTransport.fromWire(Wire(connection), JsonRpcFramer.contentLength)
             handler <- Promise.init[JsonRpcHandler, Any]
             server <- JsonRpcHandler.init(
-              Ended(transport, closed),
+              Ended(transport, closed, connection, trailing),
               JsonRpcRoute.request[Initialize, Structure.Value]("initialize")((params, _) =>
                 check(params.initializationOptions.token).andThen(json("""{"capabilities":{}}"""))
               ),
-              exec(handler, commands)
+              exec(handler, commands, trailing)
             )
             _ <- handler.complete(Result.succeed(server))
             _ <- closed.await
           yield ()
       .unit
 
-  private def exec(handler: Promise[JsonRpcHandler, Any], commands: Map[String, Run])(using
-      Frame
-  ): JsonRpcRoute[?, ?, ?] =
+  /** Leaves `trailing` the notifications to send with the reply. */
+  private def exec(
+      handler: Promise[JsonRpcHandler, Any],
+      commands: Map[String, Run],
+      trailing: AtomicRef[Chunk[JsonRpcEnvelope]]
+  )(using Frame): JsonRpcRoute[?, ?, ?] =
     JsonRpcRoute.request[SbtServerBuild.ExecParams, Structure.Value]("sbt/exec"): (params, _) =>
       commands.get(params.commandLine) match
         case Some(run) =>
@@ -115,6 +124,12 @@ object FakeSbtServer:
             .map: server =>
               Kyo.foreachDiscard(run.notifications): (method, params) =>
                 Abort.run[Closed](server.notify(method, json(params))).unit
+            .andThen(Async.sleep(run.hold))
+            .andThen(
+              trailing.set(
+                run.after.map((method, params) => JsonRpcNotification(method, Present(json(params)), Absent))
+              )
+            )
             .andThen:
               run.reply match
                 case Right(reply)          => json(reply)
@@ -122,13 +137,32 @@ object FakeSbtServer:
         // sbt rejects an unknown command with an empty message.
         case None => Abort.fail(JsonRpcCustomError(-33000, ""))
 
-  /** Releases `closed` when the client closes the connection. */
-  private final class Ended(transport: JsonRpcTransport, closed: Latch) extends JsonRpcTransport:
+  /** Releases `closed` when the client closes the connection, and writes a reply together with `trailing`. */
+  private final class Ended(
+      transport: JsonRpcTransport,
+      closed: Latch,
+      connection: Connection,
+      trailing: AtomicRef[Chunk[JsonRpcEnvelope]]
+  ) extends JsonRpcTransport:
     def send(envelope: JsonRpcEnvelope)(using Frame): Unit < (Async & Abort[Closed | JsonRpcError]) =
-      transport.send(envelope)
+      envelope match
+        case _: JsonRpcResponse =>
+          trailing
+            .getAndSet(Chunk.empty)
+            .map: after =>
+              if after.isEmpty then transport.send(envelope) else writeTogether(envelope +: after)
+        case _ => transport.send(envelope)
+
+    /** One write, so the client reads `envelopes` at once. */
+    private def writeTogether(envelopes: Chunk[JsonRpcEnvelope])(using Frame): Unit < (Async & Abort[Closed]) =
+      Kyo
+        .foreach(envelopes): envelope =>
+          JsonRpcFramer.contentLength.frame(Chunk.from(Json.encode(Structure.encode(envelope)).getBytes("UTF-8")))
+        .map(frames => connection.outbound.safe.put(Span.from(frames.flatten.toArray)))
     def incoming(using Frame): Stream[JsonRpcEnvelope, Async & Abort[Closed]] =
       transport.incoming.handle(Sync.ensure(closed.release)(_))
     def close(using Frame): Unit < Async = transport.close
+  end Ended
 
   private final class Wire(connection: Connection) extends JsonRpcWireTransport:
     def send(bytes: Chunk[Byte])(using Frame): Unit < (Async & Abort[Closed]) =

@@ -10,11 +10,10 @@ object KometaServer:
 
   /** Serves MCP over stdin and stdout until stdin closes, logging to a file of its own in `logFolder`.
     *
-    * Indexing and `connector` start in the background in every workspace, and deleting old logs in `logFolder`.
+    * Indexing starts in the background in every workspace, and deleting old logs in `logFolder`.
     */
   def serve(
-      workspaces: Chunk[WorkspaceFolder],
-      connector: Workspaces.Connector,
+      workspaces: Chunk[Path],
       start: Workspaces.Start,
       shutdown: Workspaces.Shutdown,
       logFolder: Path
@@ -25,21 +24,20 @@ object KometaServer:
         Log.let(log):
           Scope.run:
             for
-              _ <- Log.info(s"Serving ${workspaces.map(_.path).mkString(", ")}")
+              _ <- Log.info(s"Serving ${workspaces.mkString(", ")}")
               _ <- Fiber.init(FileLog.deleteOld(logFolder))
-              _ <- serveStdio(workspaces, connector, start, shutdown)
+              _ <- serveStdio(workspaces, start, shutdown)
             yield ()
 
   private[server] def serveStdio(
-      folders: Chunk[WorkspaceFolder],
-      connector: Workspaces.Connector,
+      folders: Chunk[Path],
       start: Workspaces.Start,
       shutdown: Workspaces.Shutdown
   )(using
       Frame
   ): Unit < (Async & Scope) =
     for
-      workspaces <- Workspaces.init(folders, connector, start, shutdown)
+      workspaces <- Workspaces.init(folders, start, shutdown)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
       _ <- McpServer.init(transport, config)(

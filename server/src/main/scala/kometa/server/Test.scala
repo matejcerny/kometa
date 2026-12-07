@@ -13,9 +13,9 @@ import kometa.Platform
 import kometa.TestStatus
 import kometa.Tested
 import kometa.Testing
-import kometa.server.BspTool.Input
-import kometa.server.BspTool.Request
-import kometa.server.BspTool.Target
+import kometa.server.BuildTool.Input
+import kometa.server.BuildTool.Request
+import kometa.server.BuildTool.Target
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 
@@ -34,10 +34,10 @@ private[server] object Test:
         s"passed before or not. ${Compile.startsSbt}\n${workspaces.listing}",
       annotations = Compile.annotations
     ): input =>
-      BspTool.request(input) match
+      BuildTool.request(input) match
         case Left(problem)                               => ToolOutcome.error(problem)
         case Right(Request(Target.File(path), platform)) =>
-          BspTool.withBuildOf(workspaces, path): (workspace, file, progress) =>
+          BuildTool.withBuildOf(workspaces, path): (workspace, file, progress) =>
             val testing = workspace.testing
             testing
               .moduleOf(file, platform)
@@ -46,12 +46,12 @@ private[server] object Test:
                   classesIn(workspace, file).map: classes =>
                     testOrFail(testing, progress, classes.map(names => Chunk(ModuleTests(owner.id, names))), input)
                 case Present(owner) => ToolOutcome.error(s"$file is in ${owner.name}, not a test module.")
-                case Absent         => ToolOutcome.error(BspTool.noModule(workspace, file, platform))
+                case Absent         => ToolOutcome.error(BuildTool.noModule(workspace, file, platform))
         case Right(Request(Target.Named(name, module), platform)) =>
-          BspTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val testing = workspace.testing
             testing.modules.map: modules =>
-              val selected = BspTool
+              val selected = BuildTool
                 .named(modules, module, platform)
                 .flatMap: named =>
                   val names = testModules(modules, platform).map(_.name).sorted
@@ -64,7 +64,7 @@ private[server] object Test:
                   )
               testOrFail(testing, progress, selected.map(everyTest), input)
         case Right(Request(Target.All(name), platform)) =>
-          BspTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val testing = workspace.testing
             testing.modules.map: modules =>
               val selected = testModules(modules, platform)
@@ -210,7 +210,7 @@ private[server] object Test:
     modules.filter(module => module.isTest && platform.forall(_ == module.platform))
 
   private def testModulesLabel(platform: Maybe[Platform]): String =
-    platform.fold("test modules")(wanted => s"${BspTool.platformName(wanted)} test modules")
+    platform.fold("test modules")(wanted => s"${BuildTool.platformName(wanted)} test modules")
 
   private def everyTest(modules: Chunk[Module]): Chunk[ModuleTests] =
     modules.map(module => ModuleTests(module.id, Chunk("*")))

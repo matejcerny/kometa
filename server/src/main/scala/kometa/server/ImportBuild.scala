@@ -16,7 +16,7 @@ private[server] object ImportBuild:
       annotations =
         ToolAnnotations(readOnlyHint = Present(false), destructiveHint = Present(false), idempotentHint = Present(true))
     ): input =>
-      BspTool.withBuild(workspaces, input.workspace): (workspace, _) =>
+      BuildTool.withBuild(workspaces, input.workspace): (workspace, _) =>
         workspace.reloading.reload.andThen(
           ToolOutcome.ok(McpContent.Text(s"Loaded the sbt build of ${workspace.name}."))
         )

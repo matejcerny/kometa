@@ -6,15 +6,10 @@ import kometa.ModuleListing
 import kometa.Reloading
 import kometa.SymbolIndex
 import kometa.Testing
-import kometa.bsp.BspClient
-import kometa.bsp.BspConnection
-import kometa.bsp.ConnectionFailed
+import kometa.sbt.ConnectionFailed
 import kometa.sbt.SbtServerBuild
 import kometa.scala3.Scala3Language
 import kyo.*
-
-/** A workspace folder as given at launch, with the sbt version its `project/build.properties` pins. */
-final case class WorkspaceFolder(path: Path, sbtVersion: Maybe[String]) derives CanEqual
 
 /** `name` is the folder name, unique among the workspaces. `listing` answers list-modules, `compilation` the compile
   * tool, `testing` the test tool, `reloading` import-build.
@@ -57,44 +52,33 @@ final class Workspaces private (val all: Chunk[Workspace]):
 end Workspaces
 
 object Workspaces:
-  type Connector = Path => BspClient < (Async & Scope & Abort[JsonRpcError | Closed | ConnectionFailed])
-
   /** Starts a workspace's sbt server unless one is running. */
   type Start = Path => Unit < (Async & Abort[ConnectionFailed])
 
   /** Stops a workspace's sbt server. */
   type Shutdown = Path => Unit < (Async & Abort[ConnectionFailed])
 
-  // sbt versions on which the direct listing, compile, test and reload match BSP's.
-  private val directSbt = Set("1.12.9", "2.1.0")
-
   /** Starts indexing every workspace in the background; sbt starts on a workspace's first build call.
     *
     * When the scope closes, `shutdown` runs in each workspace whose sbt this process used and a Kometa booted, unless
     * another running Kometa still uses it.
     */
-  def init(folders: Chunk[WorkspaceFolder], connector: Connector, start: Start, shutdown: Shutdown)(using
-      Frame
-  ): Workspaces < (Async & Scope) =
+  def init(folders: Chunk[Path], start: Start, shutdown: Shutdown)(using Frame): Workspaces < (Async & Scope) =
     for
-      // Registered before the BSP connections, so it runs after they close.
-      _ <- Scope.ensure(Async.foreachDiscard(folders)(folder => leave(folder.path, shutdown)))
-      all <- Kyo.foreach(folders): folder =>
-        val path = folder.path
+      _ <- Scope.ensure(Async.foreachDiscard(folders)(leave(_, shutdown)))
+      all <- Kyo.foreach(folders): path =>
         for
           // Calls start this workspace's sbt one at a time.
           starting <- Meter.initMutex
           build <- AtomicRef.init(Maybe.empty[BuildSources])
           listings <- AtomicRef.init(Map.empty[Path, Chunk[Path]])
           index <- SymbolIndex.init(path, Chunk(Scala3Language), BuildSources.files(path, build, listings))
-          (sbtBuild, reloading) <-
-            if folder.sbtVersion.exists(directSbt.contains) then direct(path, starting, start, build)
-            else throughBsp(path, starting, connector, build)
+          (sbtBuild, reloading) <- sbtServer(path, starting, start, build)
         yield Workspace(path.name.getOrElse(path.toString), path, index, sbtBuild, sbtBuild, sbtBuild, reloading)
     yield Workspaces(all)
 
   /** sbt on its own socket. The first listing loads the build's sources into the index, as does each reload. */
-  private def direct(path: Path, starting: Meter, start: Start, build: AtomicRef[Maybe[BuildSources]])(using
+  private def sbtServer(path: Path, starting: Meter, start: Start, build: AtomicRef[Maybe[BuildSources]])(using
       Frame
   ): (Testing, Reloading) < Sync =
     // Set while loading too, since listing the sources calls `accept` again.
@@ -103,6 +87,9 @@ object Workspaces:
         BuildSources
           .refresh(path, sbt.scalaSources, build)
           .map(stored => if stored then Kyo.unit else loaded.set(false))
+      // A failed or cancelled load clears `loaded`, so the next listing loads again.
+      def retriedOnFailure(program: Unit < (Async & Abort[BuildFailure])): Unit < (Async & Abort[BuildFailure]) =
+        Sync.ensure((error: Maybe[Result.Error[Any]]) => if error.isEmpty then Kyo.unit else loaded.set(false))(program)
       lazy val sbt: SbtServerBuild = SbtServerBuild(
         path,
         start = buildFailure(join(path).andThen(starting.run(clientFiles(SbtClients.start(path)(start(path)))))),
@@ -110,29 +97,12 @@ object Workspaces:
         accept = baseFolders =>
           buildFailure(ownSbt(path, baseFolders).andThen(join(path)))
             .andThen(loaded.compareAndSet(false, true))
-            .map(first => if first then load else Kyo.unit)
+            .map(first => if first then retriedOnFailure(load) else Kyo.unit)
       )
       val reloading = new Reloading:
         def reload(using Frame): Unit < (Async & Abort[BuildFailure]) =
-          loaded
-            .set(true)
-            .andThen(Abort.recover[BuildFailure](failure => loaded.set(false).andThen(Abort.fail(failure)))(sbt.reload))
-            .andThen(load)
+          retriedOnFailure(loaded.set(true).andThen(sbt.reload).andThen(load))
       (sbt, reloading)
-
-  private def throughBsp(path: Path, starting: Meter, connector: Connector, build: AtomicRef[Maybe[BuildSources]])(using
-      Frame
-  ): (Testing, Reloading) < (Sync & Scope) =
-    BspConnection
-      .init(
-        join(path)
-          .andThen(starting.run(clientFiles(SbtClients.start(path)(connector(path)))))
-          .map(client => client.baseFolders.map(ownSbt(path, _)).andThen(client)),
-        onLoad = client => BuildSources.refresh(path, BspBuild.failures(client.scalaSources), build).unit
-      )
-      .map: connection =>
-        val sbt = BspBuild(connection)
-        (sbt, sbt)
 
   private def join(path: Path)(using Frame): Unit < (Async & Abort[ConnectionFailed]) =
     clientFiles(SbtClients.join(path))
