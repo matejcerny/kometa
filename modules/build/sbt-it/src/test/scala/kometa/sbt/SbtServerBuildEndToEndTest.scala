@@ -198,6 +198,20 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(lastGood.isSuccess, lastGood.toString)
       assert(fixed.isSuccess, fixed.toString)
 
+  "the sources jars of the modules' dependencies, each once, without the sbt build's".slow
+    .timeout(10.minutes)
+    .ignoredOnNativeMac in:
+    for
+      workspace <- project
+      _ <- write(workspace / "build.sbt", testBuildSbt)
+      starts <- AtomicInt.init
+      jars <- SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit).sourcesJars
+    yield
+      val kyoTest = jars.filter(_.artifact == "kyo-test-api_3").map(_.version)
+      assert(kyoTest == Chunk(Present("1.0.0-RC7")), jars.toString)
+      assert(jars.map(_.path).distinct == jars.map(_.path), jars.toString)
+      assert(!jars.exists(_.artifact == "sbt"), jars.toString)
+
   "a broken build fails to start, and a reload after the fix loads it".slow.timeout(10.minutes).ignoredOnNativeMac in:
     for
       workspace <- project

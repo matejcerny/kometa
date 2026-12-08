@@ -14,30 +14,35 @@ object Main extends KyoApp:
   run:
     for
       current <- Path.cwd
-      valid <- workspaces(args, current)
+      (valid, sbtStart) <- workspaces(args, current)
       logFolder <- FileLog.folder
-      _ <- KometaServer.serve(valid, SbtLauncher.start, SbtLauncher.shutdown, logFolder)
+      cacheFolder <- DependencyIndex.folder
+      _ <- KometaServer.serve(valid, sbtStart, SbtLauncher.start, SbtLauncher.shutdown, logFolder, cacheFolder)
     yield ()
 
-  /** Real paths of the `--workspace` folders in argument order, or `current` without arguments. Each must hold an sbt
-    * build at its root.
+  /** Real paths of the `--workspace` folders in argument order, or `current` without any, and when sbt starts. Each
+    * must hold an sbt build at its root.
     */
   private[server] def workspaces(arguments: Chunk[String], current: Path)(using
       Frame
-  ): Chunk[Path] < (Async & Abort[UsageError | BadWorkspaces]) =
+  ): (Chunk[Path], Workspaces.SbtStart) < (Async & Abort[UsageError | BadWorkspaces]) =
     for
-      folders <- Abort.get(if arguments.isEmpty then Right(Chunk(current)) else parse(arguments.toList))
+      (named, sbtStart) <- Abort.get(parse(arguments.toList))
+      folders = if named.isEmpty then Chunk(current) else named
       resolved <- Kyo.foreach(folders)(resolve)
       found = resolved.collect { case Right(workspace) => workspace }
       problems = resolved.collect { case Left(problem) => problem } ++ duplicates(found)
       valid <- Abort.get(Either.cond(problems.isEmpty, found, BadWorkspaces(problems)))
-    yield valid
+    yield (valid, sbtStart)
 
-  private def parse(arguments: List[String]): Either[UsageError, Chunk[Path]] =
+  private def parse(arguments: List[String]): Either[UsageError, (Chunk[Path], Workspaces.SbtStart)] =
     arguments match
-      case Nil                             => Right(Chunk.empty)
-      case "--workspace" :: folder :: rest => parse(rest).map(Path(folder) +: _)
-      case _                               => Left(UsageError("Usage: kometa [--workspace <dir>]..."))
+      case Nil                             => Right((Chunk.empty, Workspaces.SbtStart.AtLaunch))
+      case "--workspace" :: folder :: rest =>
+        parse(rest).map((folders, sbtStart) => (Path(folder) +: folders, sbtStart))
+      case "--lazy-sbt-start" :: rest =>
+        parse(rest).map((folders, _) => (folders, Workspaces.SbtStart.OnFirstCall))
+      case _ => Left(UsageError("Usage: kometa [--workspace <dir>]... [--lazy-sbt-start]"))
 
   // Left is what is wrong with the folder.
   private def resolve(folder: Path)(using Frame): Either[String, Path] < Async =

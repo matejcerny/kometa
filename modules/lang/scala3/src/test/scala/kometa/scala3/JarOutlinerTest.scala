@@ -1,0 +1,90 @@
+package kometa.scala3
+
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kometa.*
+import kyo.*
+import kyo.test.*
+import scala.util.Using
+
+class JarOutlinerTest extends Test[Any]:
+  "a jar's Scala files are outlined with the jar's coordinates and their entry" in:
+    for
+      jar <- write(
+        "cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n",
+        "cats/effect/Java.java" -> "class Java {}\n",
+        "META-INF/MANIFEST.MF" -> "Manifest-Version: 1.0\n"
+      )
+      outlined <- JarOutliner.outline(jar, artifact = "cats-effect_3", version = Present("3.7.1"))
+    yield
+      val location = Location.Dependency(jar, "cats-effect_3", Present("3.7.1"), entry = "cats/effect/IO.scala")
+      val expected = Chunk(Definition("cats.effect.IO", Kind.Class, location, line = 3, "class IO"))
+      assert(outlined == OutlinedJar(expected, failures = Chunk.empty), outlined.toString)
+
+  "the artifact picks Scala 2 or Scala 3 syntax" in:
+    val cases = Chunk(
+      ("cats-core_2.13", Present("2.13.0"), "Scala2.scala"),
+      ("sjson-new-core_2.12", Present("0.9.1"), "Scala2.scala"),
+      ("scala-library", Present("2.13.18"), "Scala2.scala"),
+      ("scala-reflect", Present("2.12.21"), "Scala2.scala"),
+      ("scala-library", Present("3.9.0"), "Scala3.scala"),
+      ("scala-collection-compat_3", Present("2.12.0"), "Scala3.scala"),
+      ("smithy-models", Absent, "Scala3.scala")
+    )
+    for
+      jar <- write(
+        "Scala2.scala" -> "object Names {\n  val enum = 1\n}\n",
+        "Scala3.scala" -> "enum Color:\n  case Red\n"
+      )
+      parsed <- Kyo.foreach(cases): (artifact, version, _) =>
+        JarOutliner.outline(jar, artifact, version).map(_.definitions.map(_.location).distinct)
+    yield
+      val expected = cases.map((artifact, version, entry) => Chunk(Location.Dependency(jar, artifact, version, entry)))
+      assert(parsed == expected, parsed.mkString("\n"))
+
+  "Scala 2 signatures print as Scala 2" in:
+    for
+      jar <- write("Names.scala" -> "object Names {\n  def given(enum: Int): Int = enum\n}\n")
+      outlined <- JarOutliner.outline(jar, artifact = "scala-reflect", version = Present("2.13.18"))
+    yield
+      val signatures = outlined.definitions.map(_.signature)
+      assert(signatures == Chunk("object Names", "def given(enum: Int): Int"), signatures.toString)
+
+  "a file that doesn't parse is a failure; the others are still outlined" in:
+    for
+      jar <- write("Broken.scala" -> "object A:\n  def broken(: Int = 1\n", "Fine.scala" -> "object Fine\n")
+      outlined <- JarOutliner.outline(jar, artifact = "cats-effect_3", version = Present("3.7.1"))
+    yield
+      val failures = outlined.failures.map(failure => (failure.entry, failure.error.message.takeWhile(_ != ' ')))
+      assert(failures == Chunk(("Broken.scala", "2:14:")), outlined.failures.toString)
+      assert(outlined.definitions.map(_.name) == Chunk("Fine"), outlined.definitions.toString)
+
+  "Scala 3's capture checking parses in a Scala 3 jar" in:
+    for
+      jar <- write(
+        "Iter.scala" -> "import language.experimental.captureChecking\ntrait Iter[+A]:\n  def it: IterableOnce[A]^\n"
+      )
+      outlined <- JarOutliner.outline(jar, artifact = "scala-library", version = Present("3.9.0"))
+    yield
+      val signatures = outlined.definitions.map(_.signature)
+      assert(signatures == Chunk("trait Iter[+A]", "def it: IterableOnce[A]^"), outlined.toString)
+
+  "a missing jar or one that isn't a zip fails" in:
+    for
+      notZip <- Path.run(Path.temp("kometa", ".jar").map(jar => jar.write("not a zip").andThen(jar)))
+      missing <- Path.run(Path.tempDir("kometa").map(_ / "missing.jar"))
+      results <- Kyo.foreach(Chunk(notZip, missing)): jar =>
+        Abort.run[FileSystemException](JarOutliner.outline(jar, artifact = "cats-effect_3", version = Absent))
+    yield assert(results.forall(_.isFailure), results.toString)
+
+  /** A temporary jar holding `entries`, each a name and its text. */
+  private def write(entries: (String, String)*)(using Frame): Path < (Sync & Scope & Abort[FileSystemException]) =
+    val bytes = ByteArrayOutputStream()
+    Using.resource(ZipOutputStream(bytes)): zip =>
+      entries.foreach: (name, text) =>
+        zip.putNextEntry(ZipEntry(name))
+        zip.write(text.getBytes(UTF_8))
+    Path.run(Path.temp("kometa", ".jar").map(jar => jar.writeBytes(Span.from(bytes.toByteArray)).andThen(jar)))
+end JarOutlinerTest

@@ -1,7 +1,11 @@
 # Development
 
+- Develop and test against sbt 1.12–1.13 and 2.0–2.1. Other versions are allowed but unverified; sbt 2.0.0 has a diagnostic bug fixed in 2.0.1.
+- Connect to sbt directly over its socket, not through a BSP session. Sending sbt's `bsp*` commands over the socket is fine.
+- Don't require sbt plugins or build changes in workspaces.
+- Stop an sbt server only if Kometa started it; leave user-started servers running.
 - JVM is Kometa's main target. Scala Native is broken for now (the kyo fix is in an open PR), but the Native path must still be implemented: keep new code in shared sources, don't use JVM-only APIs, and don't remove Native settings or tests. Once kyo is fixed, Native becomes a target again.
-- For the development purposes (compilation, running tests etc.), only use the JVM platform. After you're done with the feature, ask user if you can also run tests for Scala Native.
+- For the development purposes (compilation, running tests etc.), only use the JVM platform. After you're done with the feature, run tests for Scala Native via the sbt subagent.
 - Run Native tests even before kyo is fixed. Tests that fail only because of the kyo bug (kyo-net has no I/O backend on Scala Native for macOS) are ignored with `.ignoredOnNativeMac`.
 - Use the local Kyo and Metals sources in `~/dev/oss` instead of Metals or cellar tools when inspecting their APIs or implementation.
 - Using sbt subagent is allowed in this project without user's explicit approval.

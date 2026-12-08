@@ -12,14 +12,16 @@ object FakeSbtServer:
   /** Accepts or refuses an initialize's token. */
   private type Check = Maybe[String] => Unit < (Async & Abort[JsonRpcError | FileSystemException])
 
-  /** What it does for a command line: push `notifications` (method, JSON params), wait `hold`, then reply with JSON, or
-    * with an error's code and message. `after` follows the reply in the same write, as sbt 1 sends the next command's.
+  /** What it does for a command line: push `notifications` (method, JSON params), wait `hold`, run `beforeReply`, then
+    * reply with JSON, or with an error's code and message. `after` follows the reply in the same write, as sbt 1 sends
+    * the next command's.
     */
   final case class Run(
       notifications: Chunk[(String, String)],
       reply: Either[(Int, String), String],
       hold: Duration = Duration.Zero,
-      after: Chunk[(String, String)] = Chunk.empty
+      after: Chunk[(String, String)] = Chunk.empty,
+      beforeReply: Unit < Async = Kyo.unit
   )
 
   /** A reply without notifications. */
@@ -125,6 +127,7 @@ object FakeSbtServer:
               Kyo.foreachDiscard(run.notifications): (method, params) =>
                 Abort.run[Closed](server.notify(method, json(params))).unit
             .andThen(Async.sleep(run.hold))
+            .andThen(run.beforeReply)
             .andThen(
               trailing.set(
                 run.after.map((method, params) => JsonRpcNotification(method, Present(json(params)), Absent))

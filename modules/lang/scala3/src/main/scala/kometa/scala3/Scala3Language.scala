@@ -13,34 +13,49 @@ object Scala3Language extends LanguageModule:
     path.name.exists(_.endsWith(".scala")) && !path.parts.headOption.contains("project")
 
   def outline(path: Path, text: String): Chunk[Definition] < Abort[ParseError] =
-    // Scalameta's parser and printer recurse once per nesting level.
-    val outlined = catching(classOf[StackOverflowError]).opt(parse(path, text))
-    Abort.get(outlined.getOrElse(Left(ParseError("nested too deeply"))))
+    Abort.get(outline(Location.Workspace(path), text, dialects.Scala3))
 
-  private def parse(path: Path, text: String): Either[ParseError, Chunk[Definition]] =
-    dialects.Scala3(Input.String(text)).parse[Source] match
-      case Parsed.Success(source) => Right(Chunk.from(source.stats.flatMap(definitions(path, owner = "", _))))
-      case error: Parsed.Error    =>
+  private[scala3] def outline(
+      location: Location,
+      text: String,
+      dialect: Dialect
+  ): Either[ParseError, Chunk[Definition]] =
+    // Scalameta's parser and printer recurse once per nesting level.
+    catching(classOf[StackOverflowError])
+      .opt(parse(location, text, dialect))
+      .getOrElse(Left(ParseError("nested too deeply")))
+
+  private def parse(location: Location, text: String, dialect: Dialect): Either[ParseError, Chunk[Definition]] =
+    val input = Input.String(text)
+    val parsed = dialect(input).parse[Source] match
+      // Capture checking's `^` types parse only with future syntax.
+      case _: Parsed.Error if dialect == dialects.Scala3 && text.contains("language.experimental.") =>
+        dialects.Scala3Future(input).parse[Source]
+      case other => other
+    parsed match
+      case Parsed.Success(source) =>
+        Right(Chunk.from(source.stats.flatMap(definitions(location, owner = "", _)(using dialect))))
+      case error: Parsed.Error =>
         Left(ParseError(s"${error.pos.startLine + 1}:${error.pos.startColumn + 1}: ${error.message}"))
 
   /** @param owner
     *   the enclosing package or definition, empty at the top level
     */
-  private def definitions(path: Path, owner: String, stat: Stat): List[Definition] =
+  private def definitions(location: Location, owner: String, stat: Stat)(using Dialect): List[Definition] =
     def define(name: Name, kind: Kind, header: Tree): Definition = defineAs(name.value, name, kind, header)
 
     def defineAs(simpleName: String, name: Name, kind: Kind, header: Tree): Definition =
-      Definition(qualify(owner, simpleName), kind, path, name.pos.startLine + 1, signature(header))
+      Definition(qualify(owner, simpleName), kind, location, name.pos.startLine + 1, signature(header))
 
     def members(simpleName: String, template: Template): List[Definition] =
-      template.body.stats.flatMap(definitions(path, qualify(owner, simpleName), _))
+      template.body.stats.flatMap(definitions(location, qualify(owner, simpleName), _))
 
     def withMembers(name: Name, kind: Kind, header: Tree, template: Template): List[Definition] =
       define(name, kind, header) :: members(name.value, template)
 
     stat match
       case packageClause: Pkg =>
-        packageClause.body.stats.flatMap(definitions(path, qualify(owner, packageName(packageClause.ref)), _))
+        packageClause.body.stats.flatMap(definitions(location, qualify(owner, packageName(packageClause.ref)), _))
       case packageObject: Pkg.Object =>
         val header = packageObject.copy(mods = plain(packageObject.mods), templ = this.header(packageObject.templ))
         withMembers(packageObject.name, Kind.Object, header, packageObject.templ)
@@ -86,7 +101,7 @@ object Scala3Language extends LanguageModule:
           case block: Term.Block => block.stats
           case method            => List(method)
         methods
-          .flatMap(definitions(path, owner, _))
+          .flatMap(definitions(location, owner, _))
           .map(method => method.copy(kind = Kind.Extension, signature = s"extension $clause ${method.signature}"))
       case method: Defn.Def =>
         List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods), body = unimplemented)))
@@ -157,9 +172,7 @@ object Scala3Language extends LanguageModule:
     case variable: Pat.Var => variable.name
 
   /** Copied trees are reprinted without comments; match types still span several lines. */
-  private def signature(header: Tree): String =
-    // Without it, copies print as Scala 2.13 and reject `inline`.
-    given Dialect = dialects.Scala3
+  private def signature(header: Tree)(using Dialect): String =
     header.syntax
       .replaceAll("\\s*\\n\\s*", " ")
       // Scalameta's printer doubles the space before a `?` that follows `?, `.

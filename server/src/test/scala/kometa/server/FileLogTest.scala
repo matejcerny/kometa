@@ -122,18 +122,5 @@ class FileLogTest extends Test[Any]:
   private def writeAt(file: Path, lastModified: Long)(using Frame): Unit < PathWrite =
     file.write("x").andThen(file.setLastModified(lastModified))
 
-  // The live system, except for $XDG_STATE_HOME.
-  private def withStateHome(stateHome: Maybe[String]): System =
-    val live = System.live.unsafe
-    System(
-      new System.Unsafe:
-        def env(name: String)(using AllowUnsafe): Maybe[String] =
-          if name == "XDG_STATE_HOME" then stateHome else live.env(name)
-        def property(name: String)(using AllowUnsafe): Maybe[String] = live.property(name)
-        def lineSeparator()(using AllowUnsafe): String = live.lineSeparator()
-        def userName()(using AllowUnsafe): String = live.userName()
-        def operatingSystem()(using AllowUnsafe): System.OS = live.operatingSystem()
-        def architecture()(using AllowUnsafe): System.Arch = live.architecture()
-        def availableProcessors()(using AllowUnsafe): Int = live.availableProcessors()
-    )
+  private def withStateHome(stateHome: Maybe[String]): System = TestSystem.withEnv("XDG_STATE_HOME", stateHome)
 end FileLogTest

@@ -144,7 +144,7 @@ class SymbolIndexTest extends Test[Any]:
       else Chunk.from(text.linesIterator.zipWithIndex.map((name, index) => definition(name, line = index + 1)))
 
   private def definition(name: String, line: Int): Definition =
-    Definition(name, Kind.Method, Path(source), line, s"def $name")
+    Definition(name, Kind.Method, Location.Workspace(Path(source)), line, s"def $name")
 
   private def names(snapshot: IndexSnapshot): Chunk[String] = snapshot.definitions.map(_.name)
 

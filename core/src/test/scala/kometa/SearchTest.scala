@@ -51,11 +51,27 @@ class SearchTest extends Test[Any]:
     val found = Search(Chunk(inTest, inMain), query = "Workspace", kinds = Set.empty)
     assert(found == Chunk(inMain, inTest), found.toString)
 
+  "workspace sources, test sources too, come before dependencies within a rank" in:
+    val inDependency = dependency("kometa.Workspace")
+    val inTest = definition("kometa.Workspace", Kind.Class, path = "core/src/test/scala/Workspace.scala")
+    val found = Search(Chunk(inDependency, inTest), query = "Workspace", kinds = Set.empty)
+    assert(found == Chunk(inTest, inDependency), found.toString)
+
+  "a dependency's definition contains the query only in its simple name" in:
+    val inPackage = dependency("fs2.io.Watcher")
+    val inName = dependency("cats.effect.SyncIO")
+    val found = Search(Chunk(inPackage, inName), query = "io", kinds = Set.empty)
+    assert(found == Chunk(inName), found.toString)
+
   "the default limit is 50" in:
     val many = Chunk.from((1 to 60).map(number => definition(s"kometa.Value$number", Kind.Val)))
     val found = Search(many, query = "value", kinds = Set.empty)
     assert(found == many.take(50), found.size.toString)
 
+  private def dependency(name: String): Definition =
+    val location = Location.Dependency(Path("/cats-effect.jar"), "cats-effect_3", Present("3.7.1"), "IO.scala")
+    Definition(name, Kind.Class, location, line = 1, signature = name)
+
   private def definition(name: String, kind: Kind, path: String = "src/A.scala"): Definition =
-    Definition(name, kind, Path(path), line = 1, signature = name)
+    Definition(name, kind, Location.Workspace(Path(path)), line = 1, signature = name)
 end SearchTest

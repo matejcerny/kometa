@@ -28,7 +28,7 @@ class KometaServerTest extends Test[Any]:
       val lines = output.stdOut.linesIterator.toList
       assert(lines.size == 1 && lines.head.contains(""""name":"kometa""""), output.toString)
 
-  "starts no sbt at launch and stops none at exit" in:
+  "with a lazy sbt start, starts no sbt at launch and stops none at exit" in:
     for
       first <- gitRepository
       second <- gitRepository
@@ -189,10 +189,11 @@ class KometaServerTest extends Test[Any]:
   "find-symbol answers a git failure in every workspace with a tool error" in:
     for
       folder <- Path.run(Path.tempDir("kometa-no-git"))
+      cacheFolder <- Path.run(Path.tempDir("kometa-cache"))
       (output, _) <- Console.withOut(
         Console.withIn(findSymbol("""{"query":"beta"}"""))(
           Scope.run(
-            KometaServer.serveStdio(Chunk(folder), noStart, noShutdown)
+            KometaServer.serveStdio(Chunk(folder), Workspaces.SbtStart.OnFirstCall, noStart, noShutdown, cacheFolder)
           )
         )
       )
@@ -754,9 +755,17 @@ class KometaServerTest extends Test[Any]:
       first <- gitRepository
       second <- gitRepository
       logFolder <- Path.run(Path.tempDir("kometa-logs"))
+      cacheFolder <- Path.run(Path.tempDir("kometa-cache"))
       _ <- Console.withOut(
         Console.withIn(Chunk.empty[String])(
-          KometaServer.serve(Chunk(first, second), noStart, noShutdown, logFolder)
+          KometaServer.serve(
+            Chunk(first, second),
+            Workspaces.SbtStart.OnFirstCall,
+            noStart,
+            noShutdown,
+            logFolder,
+            cacheFolder
+          )
         )
       )
       _ <- Log.flush
@@ -866,13 +875,17 @@ class KometaServerTest extends Test[Any]:
       _ <- Path.run((repository / file).setLastModified(modified.toDuration.toMillis))
     yield ()
 
-  // Logs to a fresh folder, not the user's.
+  // Logs and caches in fresh folders, not the user's; sbt starts on the first call.
   private def serve(
       workspaces: Chunk[Path],
       start: Workspaces.Start = noStart,
       shutdown: Workspaces.Shutdown = noShutdown
   )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
-    Path.run(Path.tempDir("kometa-logs")).map(KometaServer.serve(workspaces, start, shutdown, _))
+    for
+      logFolder <- Path.run(Path.tempDir("kometa-logs"))
+      cacheFolder <- Path.run(Path.tempDir("kometa-cache"))
+      _ <- KometaServer.serve(workspaces, Workspaces.SbtStart.OnFirstCall, start, shutdown, logFolder, cacheFolder)
+    yield ()
 
   private val failingStart: Workspaces.Start =
     _ => Abort.fail(ConnectionFailed("build.sbt:3: error: not found: value foo"))

@@ -15,6 +15,7 @@ import kometa.Position
 import kometa.ScalaSources
 import kometa.Severity
 import kometa.SourceEntry
+import kometa.SourcesJar
 import kometa.TestStatus
 import kometa.Tested
 import kometa.sbt.FakeSbtServer.Run
@@ -391,6 +392,23 @@ class SbtServerBuildTest extends Test[Any]:
           def folder(name: String): Chunk[SourceEntry] =
             Chunk(SourceEntry(Path(s"/work/lib/$name"), isDirectory = true, generated = false))
           val expected = Chunk(ScalaSources("3.9.0", folder("jvm/src")), ScalaSources("3.9.0", folder("js/src")))
+          assert(result == Result.succeed(expected), result.toString)
+
+  "sources jars are every module's but the sbt build's, each jar once".ignoredOnNativeMac in:
+    val command = "bspBuildTargetDependencySources file:/work/#lib/Compile file:/work/#lib/Test " +
+      "file:/work/#libJS/Compile file:/work/#web/Compile"
+    val catsCore = "/cache/org/typelevel/cats-core_3/2.13.0/cats-core_3-2.13.0-sources.jar"
+    val munit = "/cache/org/scalameta/munit_3/1.0.0/munit_3-1.0.0-sources.jar"
+    val answer = s"""{"items":[{"target":{"uri":"file:/work/#lib/Compile"},"sources":["file:$catsCore"]},""" +
+      s"""{"target":{"uri":"file:/work/#lib/Test"},"sources":["file:$catsCore","file:$munit"]}]}"""
+    withSbt(answers = Map(command -> answer)): workspace =>
+      Abort
+        .run[BuildFailure](build(workspace).sourcesJars)
+        .map: result =>
+          val expected = Chunk(
+            SourcesJar(Path(catsCore), "cats-core_3", Present("2.13.0")),
+            SourcesJar(Path(munit), "munit_3", Present("1.0.0"))
+          )
           assert(result == Result.succeed(expected), result.toString)
 
   "over TCP, each connection initializes with the token sbt wrote last".ignoredOnNativeMac in:

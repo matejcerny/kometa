@@ -8,15 +8,19 @@ object KometaServer:
     .withServerInfo(McpInfo(name = "kometa", version = "0.1.0"))
     .withJsonRpc(McpConfig.defaultJsonRpcConfig.unknownMethod(JsonRpcUnknownMethodPolicy.minimal))
 
-  /** Serves MCP over stdin and stdout until stdin closes, logging to a file of its own in `logFolder`.
+  /** Serves MCP over stdin and stdout until stdin closes, logging to a file of its own in `logFolder` and caching
+    * dependencies' definitions in `cacheFolder`.
     *
-    * Indexing starts in the background in every workspace, and deleting old logs in `logFolder`.
+    * Indexing starts in the background in every workspace, and deleting old logs in `logFolder`. `sbtStart` says when
+    * each workspace's sbt starts.
     */
   def serve(
       workspaces: Chunk[Path],
+      sbtStart: Workspaces.SbtStart,
       start: Workspaces.Start,
       shutdown: Workspaces.Shutdown,
-      logFolder: Path
+      logFolder: Path,
+      cacheFolder: Path
   )(using Frame): Unit < (Async & Abort[FileSystemException]) =
     FileLog
       .init(logFolder)
@@ -26,22 +30,25 @@ object KometaServer:
             for
               _ <- Log.info(s"Serving ${workspaces.mkString(", ")}")
               _ <- Fiber.init(FileLog.deleteOld(logFolder))
-              _ <- serveStdio(workspaces, start, shutdown)
+              _ <- serveStdio(workspaces, sbtStart, start, shutdown, cacheFolder)
             yield ()
 
   private[server] def serveStdio(
       folders: Chunk[Path],
+      sbtStart: Workspaces.SbtStart,
       start: Workspaces.Start,
-      shutdown: Workspaces.Shutdown
+      shutdown: Workspaces.Shutdown,
+      cacheFolder: Path
   )(using
       Frame
   ): Unit < (Async & Scope) =
     for
-      workspaces <- Workspaces.init(folders, start, shutdown)
+      dependencies <- DependencyIndex.init(cacheFolder)
+      workspaces <- Workspaces.init(folders, dependencies, cacheFolder, sbtStart, start, shutdown)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
       _ <- McpServer.init(transport, config)(
-        FindSymbol.handler(workspaces),
+        FindSymbol.handler(workspaces, dependencies),
         ListModules.handler(workspaces),
         Compile.handler(workspaces),
         Test.handler(workspaces),

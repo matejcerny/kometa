@@ -5,6 +5,7 @@ import kometa.CompileStatus
 import kometa.Definition
 import kometa.GitFailed
 import kometa.Kind
+import kometa.Location
 import kometa.LogLevel
 import kometa.LogLine
 import kometa.Module
@@ -202,7 +203,9 @@ private[server] object Test:
       workspace.index.refresh.map: snapshot =>
         val classes = snapshot.definitions
           .collect:
-            case Definition(name, Kind.Class | Kind.Object, path, _, _) if workspace.path / path == file => name
+            case Definition(name, Kind.Class | Kind.Object, Location.Workspace(path), _, _)
+                if workspace.path / path == file =>
+              name
           .distinct
         Either.cond(classes.nonEmpty, classes, s"$file defines no class or object.")
 

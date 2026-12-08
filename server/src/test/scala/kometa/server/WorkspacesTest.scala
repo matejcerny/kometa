@@ -1,6 +1,7 @@
 package kometa.server
 
 import kometa.BuildFailure
+import kometa.SourcesJar
 import kometa.TestRepository.*
 import kometa.sbt.FileUri
 import kometa.sbt.FakeSbtServer
@@ -26,7 +27,7 @@ class WorkspacesTest extends Test[Any]:
         "bspReload kometa-3" -> FakeSbtServer.answer("null")
       )
       _ <- FakeSbtServer.init(repository, commands)
-      workspaces <- Workspaces.init(Chunk(repository), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(repository))
       workspace = workspaces.all.head
       file = repository / "src" / "A.scala"
       listed <- Abort.run[BuildFailure](workspace.listing.modules.map(_.map(_.name)))
@@ -48,7 +49,7 @@ class WorkspacesTest extends Test[Any]:
       stopped <- AtomicRef.init(Chunk.empty[Path])
       listed <- Scope.run:
         for
-          workspaces <- Workspaces.init(
+          workspaces <- initWorkspaces(
             Chunk(repository),
             booting(clientsAtStart, socket),
             shutdown = path => stopped.updateAndGet(_.append(path)).unit
@@ -70,9 +71,8 @@ class WorkspacesTest extends Test[Any]:
       stopped <- AtomicRef.init(Chunk.empty[Path])
       listed <- Scope.run:
         for
-          workspaces <- Workspaces.init(
+          workspaces <- initWorkspaces(
             Chunk(repository),
-            noStart,
             shutdown = path => stopped.updateAndGet(_.append(path)).unit
           )
           listed <- Abort.run[BuildFailure](workspaces.all.head.listing.modules.map(_.map(_.name)))
@@ -88,7 +88,7 @@ class WorkspacesTest extends Test[Any]:
       inner = outer / "inner"
       _ <- Path.run(inner.mkDir)
       _ <- git(inner, "init", "-q")
-      workspaces <- Workspaces.init(Chunk(inner, outer), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(inner, outer))
     yield
       val owners = Chunk(inner / "A.scala", outer / "A.scala", outer / "innerSibling" / "A.scala", Path("/A.scala"))
         .map(file => workspaces.containing(file).map(_.path))
@@ -97,7 +97,7 @@ class WorkspacesTest extends Test[Any]:
   "a workspace is named after its folder" in:
     for
       repository <- gitRepository
-      workspaces <- Workspaces.init(Chunk(repository), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(repository))
     yield
       val names = workspaces.all.map(_.name)
       assert(names == Chunk(repository.name.getOrElse("")), names.toString)
@@ -108,7 +108,7 @@ class WorkspacesTest extends Test[Any]:
       links <- Path.run(Path.tempDir("kometa-links"))
       link = links / "linked"
       _ <- Command("ln", "-s", repository.toString, link.toString).stdin("").waitForSuccess
-      workspaces <- Workspaces.init(Chunk(repository), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(repository))
       lookups = Chunk(
         repository.name.getOrElse(""),
         repository.toString,
@@ -155,7 +155,7 @@ class WorkspacesTest extends Test[Any]:
             FakeSbtServer.answer(sources.mkString("""{"items":[""", ",", "]}"))
         )
       )
-      workspaces <- Workspaces.init(Chunk(repository), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(repository))
       workspace = workspaces.all.head
       before <- workspace.index.refresh
       _ <- workspace.listing.modules
@@ -188,7 +188,7 @@ class WorkspacesTest extends Test[Any]:
           )
           _ <- FakeSbtServer.init(repository, commands.map((line, json) => line -> FakeSbtServer.answer(json)))
         yield ()
-      workspaces <- Workspaces.init(repositories, noStart, noShutdown)
+      workspaces <- initWorkspaces(repositories)
       before <- Kyo.foreach(workspaces.all)(_.index.refresh)
       _ <- workspaces.all(0).listing.modules
       _ <- workspaces.all(1).reloading.reload
@@ -216,7 +216,7 @@ class WorkspacesTest extends Test[Any]:
           _ <- FakeSbtServer.init(repository, oneTarget)
           _ <- FakeSbtServer.serve(repository / "answered", answered)
         yield ()
-      workspaces <- Workspaces.init(repositories, noStart, noShutdown)
+      workspaces <- initWorkspaces(repositories)
       _ <- workspaces.all(0).listing.modules
       reloaded <- Abort.run[BuildFailure](workspaces.all(1).reloading.reload)
       _ <- Kyo.foreachDiscard(repositories)(repository => FakeSbtServer.activeJson(repository, repository / "answered"))
@@ -247,7 +247,7 @@ class WorkspacesTest extends Test[Any]:
             oneTarget + (sourcesCommand -> FakeSbtServer.answer(s"""{"items":[$sources]}"""))
           )
         yield ()
-      workspaces <- Workspaces.init(repositories, noStart, noShutdown)
+      workspaces <- initWorkspaces(repositories)
       listed <- Abort.run[Timeout](Async.timeout(1.second)(workspaces.all(0).listing.modules))
       reloaded <- Abort.run[Timeout](Async.timeout(1.second)(workspaces.all(1).reloading.reload))
       _ <- Kyo.foreachDiscard(repositories)(repository => FakeSbtServer.activeJson(repository, repository / "answered"))
@@ -258,13 +258,144 @@ class WorkspacesTest extends Test[Any]:
       assert(listed.isFailure && reloaded.isFailure, s"$listed $reloaded")
       assert(names == Chunk.fill(2)(Chunk("Alpha", "Gamma")), names.toString)
 
+  "the workspace fetches the sources jars once sbt loads the build, and again on each import-build".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      _ <- FakeSbtServer.init(repository, withCatsEffect(repository, version = "3.7.1"))
+      _ <- FakeSbtServer.serve(repository / "updated", withCatsEffect(repository, version = "3.7.2"))
+      workspaces <- initWorkspaces(Chunk(repository))
+      workspace = workspaces.all.head
+      versions = workspace.sourcesJars.get.map(_.map(_.version))
+      before <- versions
+      _ <- workspace.listing.modules
+      loaded <- polled(versions)(_.nonEmpty)
+      _ <- FakeSbtServer.activeJson(repository, repository / "updated")
+      _ <- workspace.reloading.reload
+      reloaded <- polled(versions)(_ != loaded)
+    yield
+      assert(before.isEmpty, before.toString)
+      assert(loaded == Chunk(Present("3.7.1")) && reloaded == Chunk(Present("3.7.2")), s"$loaded $reloaded")
+    end for
+
+  "after a failed fetch, the next listing fetches the sources jars again".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      asked <- Latch.init(1)
+      failing = FakeSbtServer.Run(Chunk.empty, Left((-33000, "")), beforeReply = asked.release)
+      _ <- FakeSbtServer.init(
+        repository,
+        withCatsEffect(repository, version = "3.7.1") +
+          ("bspBuildTargetDependencySources file:/work/#core/Compile" -> failing)
+      )
+      _ <- FakeSbtServer.serve(repository / "answered", withCatsEffect(repository, version = "3.7.1"))
+      workspaces <- initWorkspaces(Chunk(repository))
+      workspace = workspaces.all.head
+      _ <- workspace.listing.modules
+      _ <- asked.await
+      _ <- FakeSbtServer.activeJson(repository, repository / "answered")
+      // Lists until one runs after the failure is recorded.
+      fetched <- polled(Abort.run[BuildFailure](workspace.listing.modules).andThen(workspace.sourcesJars.get))(
+        _.nonEmpty
+      )
+    yield assert(fetched.map(_.version) == Chunk(Present("3.7.1")), fetched.toString)
+
+  "fetches run one at a time, so the last import-build's jars win".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      events <- AtomicRef.init(Chunk.empty[String])
+      asked <- Latch.init(1)
+      released <- Latch.init(1)
+      logged = (event: String) => events.updateAndGet(_.append(event)).unit
+      heldFetch = logged("asked 3.7.1").andThen(asked.release).andThen(released.await).andThen(logged("answered 3.7.1"))
+      _ <- FakeSbtServer.init(repository, withCatsEffect(repository, version = "3.7.1", beforeJars = heldFetch))
+      _ <- FakeSbtServer.serve(
+        repository / "updated",
+        withCatsEffect(repository, version = "3.7.2", beforeJars = logged("asked 3.7.2"))
+      )
+      workspaces <- initWorkspaces(Chunk(repository))
+      workspace = workspaces.all.head
+      _ <- workspace.listing.modules
+      _ <- asked.await
+      _ <- FakeSbtServer.activeJson(repository, repository / "updated")
+      _ <- workspace.reloading.reload
+      // Gives a second fetch, if one runs alongside, time to ask.
+      _ <- Async.sleep(200.millis)
+      _ <- released.release
+      versions <- polled(workspace.sourcesJars.get.map(_.map(_.version)))(_ == Chunk(Present("3.7.2")))
+      order <- events.get
+    yield assert(order == Chunk("asked 3.7.1", "answered 3.7.1", "asked 3.7.2"), s"$order $versions")
+
+  "exit stops a fetch in flight, so it can't rejoin sbt after leaving".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      asked <- Latch.init(1)
+      released <- Latch.init(1)
+      fetching = repository / "fetching"
+      sources = s"""{"items":[${sourcesItem("core", (repository / "src", false))}]}"""
+      // The fetch after the listing connects to `fetching`, which holds its build targets.
+      toFetching = Abort.run[BuildFailure](FakeSbtServer.activeJson(repository, fetching)).unit
+      listed = FakeSbtServer.answer(sources).copy(beforeReply = toFetching)
+      held = oneTarget("bspWorkspaceBuildTargets").copy(beforeReply = asked.release.andThen(released.await))
+      _ <- FakeSbtServer.init(repository, oneTarget + ("bspBuildTargetSources file:/work/#core/Compile" -> listed))
+      _ <- FakeSbtServer.serve(fetching, Map("bspWorkspaceBuildTargets" -> held))
+      _ <- Scope.run(initWorkspaces(Chunk(repository)).map(_.all.head.listing.modules).andThen(asked.await))
+      _ <- released.release
+      // Gives a fetch still running time to rejoin.
+      _ <- Async.sleep(200.millis)
+      joined <- Path.runReadOnly((SbtClients.folder(repository) / Pid.current.toString).exists)
+    yield assert(!joined)
+
+  "a workspace starts with the jars its last fetch saved, and indexes them without a search" in:
+    for
+      repository <- gitRepository
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      jarPath <- Path.run(Path.temp("kometa", "-sources.jar"))
+      _ <- TestJar.write(jarPath, "cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
+      jar = SourcesJar(jarPath, artifact = "cats-effect_3", version = Present("3.7.1"))
+      _ <- SavedJars.write(cache, repository, Chunk(jar))
+      workspaces <- initWorkspacesIn(cache, Chunk(repository))
+      started <- workspaces.all.head.sourcesJars.get
+      outlines <- polled(jarOutlines(cache))(_.nonEmpty)
+    yield assert(started == Chunk(jar) && outlines.size == 1, s"$started $outlines")
+
+  "a new launch starts with the jars the last fetch listed".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      _ <- FakeSbtServer.init(repository, withCatsEffect(repository, version = "3.7.1"))
+      workspaces <- initWorkspacesIn(cache, Chunk(repository))
+      _ <- workspaces.all.head.listing.modules
+      relaunched = Scope.run(initWorkspacesIn(cache, Chunk(repository)).map(_.all.head.sourcesJars.get))
+      started <- polled(relaunched)(_.nonEmpty)
+    yield assert(started.map(_.version) == Chunk(Present("3.7.1")), started.toString)
+
+  "at launch, sbt starts and the workspace fetches the sources jars without a build call".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      socket = repository / "sock"
+      _ <- FakeSbtServer.serve(socket, withCatsEffect(repository, version = "3.7.1"))
+      started <- AtomicRef.init(Chunk.empty[Path])
+      workspaces <- initWorkspaces(
+        Chunk(repository),
+        sbtStart = Workspaces.SbtStart.AtLaunch,
+        start = path =>
+          started
+            .updateAndGet(_.append(path))
+            .andThen(Abort.run[BuildFailure](FakeSbtServer.activeJson(path, socket)).unit)
+      )
+      fetched <- polled(workspaces.all.head.sourcesJars.get)(_.nonEmpty)
+      startedIn <- started.get
+    yield
+      assert(startedIn == Chunk(repository), startedIn.toString)
+      assert(fetched.map(_.version) == Chunk(Present("3.7.1")), fetched.toString)
+
   "a generated folder that cannot be listed keeps its files' last good definitions and names them".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       _ <- write(repository, ".gitignore", text = "target/\n")
       _ <- write(repository, "target/managed/Gamma.scala", text = "object Gamma\n")
       _ <- FakeSbtServer.init(repository, oneTarget ++ managedSources(repository))
-      workspaces <- Workspaces.init(Chunk(repository), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(repository))
       workspace = workspaces.all.head
       _ <- workspace.listing.modules
       _ <- workspace.index.refresh
@@ -283,7 +414,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- write(repository, "target/managed/Alpha.scala", text = "object Alpha\n")
       _ <- write(repository, "target/managed/nested/Gamma.scala", text = "object Gamma\n")
       _ <- FakeSbtServer.init(repository, oneTarget ++ managedSources(repository))
-      workspaces <- Workspaces.init(Chunk(repository), noStart, noShutdown)
+      workspaces <- initWorkspaces(Chunk(repository))
       workspace = workspaces.all.head
       _ <- workspace.listing.modules
       _ <- workspace.index.refresh
@@ -293,6 +424,55 @@ class WorkspacesTest extends Test[Any]:
     yield
       assert(denied.definitions.map(_.name).sorted == Chunk("Alpha", "Gamma"), denied.toString)
       assert(denied.failedFiles.map(_.path) == Chunk(Path("target/managed/nested/Gamma.scala")), denied.toString)
+
+  /** Workspaces caching in a fresh folder. */
+  private def initWorkspaces(
+      folders: Chunk[Path],
+      start: Workspaces.Start = noStart,
+      shutdown: Workspaces.Shutdown = noShutdown,
+      sbtStart: Workspaces.SbtStart = Workspaces.SbtStart.OnFirstCall
+  )(using Frame): Workspaces < (Async & Scope & Abort[FileSystemException]) =
+    Path.run(Path.tempDir("kometa-cache")).map(cache => initWorkspacesIn(cache, folders, start, shutdown, sbtStart))
+
+  private def initWorkspacesIn(
+      cache: Path,
+      folders: Chunk[Path],
+      start: Workspaces.Start = noStart,
+      shutdown: Workspaces.Shutdown = noShutdown,
+      sbtStart: Workspaces.SbtStart = Workspaces.SbtStart.OnFirstCall
+  )(using Frame): Workspaces < (Async & Scope) =
+    DependencyIndex.init(cache).map(Workspaces.init(folders, _, cache, sbtStart, start, shutdown))
+
+  /** The jar outlines `cache` holds, none while it can't be listed. */
+  private def jarOutlines(cache: Path)(using Frame): Chunk[Path] < Sync =
+    Abort.recover[FileSystemException](_ => Chunk.empty)(
+      Path.runReadOnly(cache.list).map(_.filter(_.name.exists(_.endsWith(".json"))))
+    )
+
+  /** Reads until `done`, for at most 5 seconds. */
+  private def polled[A](read: A < Async)(done: A => Boolean)(using Frame): A < (Async & Abort[Timeout]) =
+    def poll: A < Async = read.map(value => if done(value) then value else Async.sleep(10.millis).andThen(poll))
+    Async.timeout(5.seconds)(poll)
+
+  /** One module, `core`, depending on cats-effect_3 `version`. Answers one reload; runs `beforeJars` before listing the
+    * jars.
+    */
+  private def withCatsEffect(
+      repository: Path,
+      version: String,
+      beforeJars: Unit < Async = Kyo.unit
+  ): Map[String, FakeSbtServer.Run] =
+    val jar = s"/cache/cats-effect_3/$version/cats-effect_3-$version-sources.jar"
+    val sources = s"""{"items":[${sourcesItem("core", (repository / "src", false))}]}"""
+    val dependencySources = s"""{"items":[{"target":{"uri":"file:/work/#core/Compile"},"sources":["file:$jar"]}]}"""
+    oneTarget ++ Map(
+      "bspBuildTargetSources file:/work/#core/Compile" -> FakeSbtServer.answer(sources),
+      "bspBuildTargetDependencySources file:/work/#core/Compile" ->
+        FakeSbtServer.answer(dependencySources).copy(beforeReply = beforeJars),
+      // initialize is kometa-1 and the listing kometa-2.
+      "bspReload kometa-3" -> FakeSbtServer.answer("null")
+    )
+  end withCatsEffect
 
   /** Records the sbt client files, then points active.json at `socket`, as a booting sbt does. */
   private def booting(clientsAtStart: AtomicRef[Maybe[Chunk[Path]]], socket: Path): Workspaces.Start = path =>

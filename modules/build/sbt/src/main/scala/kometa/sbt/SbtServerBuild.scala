@@ -4,6 +4,7 @@ import java.net.URI
 import kometa.BuildFailure
 import kometa.CompileStatus
 import kometa.Compiled
+import kometa.DependencySources
 import kometa.FileDiagnostics
 import kometa.LogLevel
 import kometa.LogLine
@@ -14,6 +15,7 @@ import kometa.Platform
 import kometa.Reloading
 import kometa.ScalaSources
 import kometa.Severity
+import kometa.SourcesJar
 import kometa.TestStatus
 import kometa.Tested
 import kometa.Testing
@@ -34,7 +36,8 @@ final class SbtServerBuild(
     start: Unit < (Async & Abort[BuildFailure]),
     accept: Chunk[Path] => Unit < (Async & Abort[BuildFailure])
 ) extends Testing
-    with Reloading:
+    with Reloading
+    with DependencySources:
   import SbtServerBuild.*
 
   def modules(using Frame): Chunk[Module] < (Async & Abort[BuildFailure]) =
@@ -57,6 +60,20 @@ final class SbtServerBuild(
         code <- targets(session.handler).map(_.filterNot(_.isSbtBuild))
         held <- sources(session.handler, code)
       yield ModuleSources.scalaSources(code, held)
+
+  /** Every module's sources jars but the sbt build's. sbt downloads missing ones first. */
+  def sourcesJars(using Frame): Chunk[SourcesJar] < (Async & Abort[BuildFailure]) =
+    Scope.run:
+      for
+        session <- connect(onReceived = _ => ())
+        code <- targets(session.handler).map(_.filterNot(_.isSbtBuild))
+        answer <- ask[ExecParams, DependencySourcesAnswer](
+          session.handler,
+          "sbt/exec",
+          ExecParams(code.map(_.id.uri).mkString("bspBuildTargetDependencySources ", " ", "")),
+          request = "the dependency sources"
+        )
+      yield answer.jars
 
   /** Runs the command BSP's `workspace/reload` runs, which fails without prompting. With no sbt running, starts one and
     * only lists: a fresh sbt has just loaded the build.

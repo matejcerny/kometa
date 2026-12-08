@@ -82,7 +82,7 @@ class Scala3LanguageTest extends Test[Any]:
       .map: definitions =>
         val signature =
           "private[kometa] def parse[A](text: String, strict: Boolean)(using Ordering[A]): Either[String, A]"
-        val expected = Chunk(Definition("parse", Kind.Method, path, line = 3, signature))
+        val expected = Chunk(Definition("parse", Kind.Method, Location.Workspace(path), line = 3, signature))
         assert(definitions == expected, definitions.toString)
 
   "a match type is joined onto one line" in:
@@ -230,8 +230,20 @@ class Scala3LanguageTest extends Test[Any]:
       .outline(path, text)
       .map: definitions =>
         val expected = Chunk(
-          Definition("Instances.given_Ordering_Version", Kind.Given, path, line = 2, "given Ordering[Version]"),
-          Definition("Instances.given_Ordering_Int", Kind.Given, path, line = 3, "given Ordering[Int]")
+          Definition(
+            "Instances.given_Ordering_Version",
+            Kind.Given,
+            Location.Workspace(path),
+            line = 2,
+            "given Ordering[Version]"
+          ),
+          Definition(
+            "Instances.given_Ordering_Int",
+            Kind.Given,
+            Location.Workspace(path),
+            line = 3,
+            "given Ordering[Int]"
+          )
         )
         assert(definitions.drop(1) == expected, definitions.toString)
 
@@ -310,6 +322,24 @@ class Scala3LanguageTest extends Test[Any]:
       .run(Scala3Language.outline(path, text = "object A:\n  def broken(: Int = 1\n"))
       .map: result =>
         assert(result.failure.exists(_.message.startsWith("2:14: ")), result.toString)
+
+  "a file importing an experimental feature parses with future syntax" in:
+    val text =
+      """import language.experimental.captureChecking
+        |trait Iter[+A]:
+        |  def it: IterableOnce[A]^
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val signatures = definitions.map(_.signature)
+        assert(signatures == Chunk("trait Iter[+A]", "def it: IterableOnce[A]^"), signatures.toString)
+
+  "future syntax without an experimental import fails" in:
+    Abort
+      .run(Scala3Language.outline(path, text = "trait Iter[+A]:\n  def it: IterableOnce[A]^\n"))
+      .map: result =>
+        assert(result.failure.isDefined, result.toString)
 
   "a file nested too deeply to parse fails" in:
     val depth = 10000

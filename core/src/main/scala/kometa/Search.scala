@@ -9,8 +9,9 @@ object Search:
   private enum Rank:
     case Exact, Prefix, Contains
 
-  /** Case-insensitive. Exact and prefix matches count on the simple or the full name, contains on the full name. Within
-    * each, matching case comes first, then main sources before test sources.
+  /** Case-insensitive. Exact and prefix matches count on the simple or the full name, contains on the full name, or on
+    * the simple name for a dependency's definition. Within each, matching case comes first, then main sources, test
+    * sources and dependencies.
     *
     * @param kinds
     *   empty for every kind
@@ -26,19 +27,26 @@ object Search:
       for
         definition <- definitions
         if kinds.isEmpty || kinds.contains(definition.kind)
-        matched <- rank(definition.name.toLowerCase(Locale.ROOT), needle)
+        matched <- rank(definition.name.toLowerCase(Locale.ROOT), needle, definition.location)
       yield
-        val matchesCase = rank(definition.name, query).contains(matched)
-        ((matched.ordinal, !matchesCase, isTest(definition.path)), definition)
+        val matchesCase = rank(definition.name, query, definition.location).contains(matched)
+        ((matched.ordinal, !matchesCase, origin(definition.location)), definition)
     ranked.sortBy((order, _) => order).take(limit).map((_, definition) => definition)
   end apply
 
-  private def rank(name: String, needle: String): Option[Rank] =
+  private def rank(name: String, needle: String, location: Location): Option[Rank] =
     val simpleName = name.substring(name.lastIndexOf('.') + 1)
+    // Otherwise `IO` matches every definition under `fs2.io`.
+    val containsIn = location match
+      case _: Location.Workspace  => name
+      case _: Location.Dependency => simpleName
     if simpleName == needle || name == needle then Some(Rank.Exact)
     else if simpleName.startsWith(needle) || name.startsWith(needle) then Some(Rank.Prefix)
-    else if name.contains(needle) then Some(Rank.Contains)
+    else if containsIn.contains(needle) then Some(Rank.Contains)
     else None
 
-  private def isTest(path: Path): Boolean = path.parts.containsSlice(Seq("src", "test"))
+  /** Main sources 0, test sources 1, dependencies 2. */
+  private def origin(location: Location): Int = location match
+    case Location.Workspace(path) => if path.parts.containsSlice(Seq("src", "test")) then 1 else 0
+    case _: Location.Dependency   => 2
 end Search

@@ -27,6 +27,8 @@ lazy val nativeSettings = Seq(
   nativeConfig ~= (config => config.withLinkingOptions(config.linkingOptions ++ Seq("-lssl", "-lcrypto")))
 )
 
+Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
+
 addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll")
 addCommandAlias("testAll", "test; buildSbtIt/test; buildSbtItNative/test")
 

@@ -3,7 +3,6 @@ package kometa.server
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Path as JavaPath
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kyo.*
@@ -48,10 +47,7 @@ private[server] object FileLog:
   private val fileTime = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH-mm-ss").withZone(ZoneOffset.UTC)
 
   /** `$XDG_STATE_HOME/kometa`, by default `~/.local/state/kometa`; relative values are ignored per XDG. */
-  def folder(using Frame): Path < Sync =
-    System
-      .env[String]("XDG_STATE_HOME")
-      .map(_.filter(JavaPath.of(_).isAbsolute).fold(Path.userPaths.home / ".local" / "state")(Path(_)) / "kometa")
+  def folder(using Frame): Path < Sync = Xdg.folder("XDG_STATE_HOME", Path.userPaths.home / ".local" / "state")
 
   /** Logs at info and above to `<start time>-<pid>.log` in `folder`, start time in UTC. */
   def init(folder: Path, maxBytes: Long = 1_000_000)(using Frame): Log < (Sync & Abort[FileSystemException]) =

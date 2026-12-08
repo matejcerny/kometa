@@ -32,6 +32,10 @@ private[sbt] object Protocol:
 
   final case class SourcesResult(items: Chunk[SourcesItem]) derives Schema
 
+  final case class DependencySourcesItem(target: BuildTargetId, sources: Chunk[String]) derives Schema
+
+  final case class DependencySourcesResult(items: Chunk[DependencySourcesItem]) derives Schema
+
   final case class OutputPathItem(uri: String) derives Schema
 
   final case class OutputPathsItem(target: BuildTargetId, outputPaths: Chunk[OutputPathItem]) derives Schema

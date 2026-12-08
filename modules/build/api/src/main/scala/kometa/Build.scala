@@ -53,6 +53,9 @@ final case class SourceEntry(path: Path, isDirectory: Boolean, generated: Boolea
 /** A module's source entries, with its Scala version. */
 final case class ScalaSources(scalaVersion: String, entries: Chunk[SourceEntry]) derives CanEqual
 
+/** A dependency's sources jar; `version` is Absent when the jar's path doesn't name one. */
+final case class SourcesJar(path: Path, artifact: String, version: Maybe[String]) derives CanEqual
+
 /** The test classes to run in `module`, `*` for all. */
 final case class ModuleTests(module: ModuleId, classes: Chunk[String]) derives CanEqual
 
@@ -62,6 +65,10 @@ final case class BuildFailure(message: String) derives CanEqual
 /** What list-modules asks a workspace's build. */
 trait ModuleListing:
   def modules(using Frame): Chunk[Module] < (Async & Abort[BuildFailure])
+
+/** What find-symbol asks a workspace's build. */
+trait DependencySources:
+  def sourcesJars(using Frame): Chunk[SourcesJar] < (Async & Abort[BuildFailure])
 
 /** What the compile tool asks a workspace's build; names and files resolve to modules it lists itself. */
 trait Compilation extends ModuleListing:

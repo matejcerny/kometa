@@ -23,7 +23,7 @@ object FileUri:
     val char = (byte & 0xff).toChar
     if unescaped.contains(char) then char.toString else f"%%${byte & 0xff}%02X"
 
-  private def percentDecode(text: String): String =
+  def percentDecode(text: String): String =
     escapedRun.replaceAllIn(
       text,
       run =>
