@@ -1,12 +1,11 @@
 package kometa.server
 
-import kometa.BuildFailure
 import kometa.TestRepository.*
-import kometa.sbt.ConnectionFailed
-import kometa.sbt.FileUri
-import kometa.sbt.FakeSbtServer
+import kometa.domain.BuildFailure
 import kometa.sbt.FakeSbtServer.Run
-import kometa.sbt.ignoredOnNativeMac
+import kometa.sbt.domain.ConnectionFailed
+import kometa.sbt.{ FakeSbtServer, FileUri, ignoredOnNativeMac }
+import kometa.server.domain.SbtStart
 import kyo.*
 import kyo.test.*
 
@@ -193,7 +192,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(
         Console.withIn(findSymbol("""{"query":"beta"}"""))(
           Scope.run(
-            KometaServer.serveStdio(Chunk(folder), Workspaces.SbtStart.OnFirstCall, noStart, noShutdown, cacheFolder)
+            KometaServer.serveStdio(Chunk(folder), SbtStart.OnFirstCall, noStart, noShutdown, cacheFolder)
           )
         )
       )
@@ -760,7 +759,7 @@ class KometaServerTest extends Test[Any]:
         Console.withIn(Chunk.empty[String])(
           KometaServer.serve(
             Chunk(first, second),
-            Workspaces.SbtStart.OnFirstCall,
+            SbtStart.OnFirstCall,
             noStart,
             noShutdown,
             logFolder,
@@ -884,7 +883,7 @@ class KometaServerTest extends Test[Any]:
     for
       logFolder <- Path.run(Path.tempDir("kometa-logs"))
       cacheFolder <- Path.run(Path.tempDir("kometa-cache"))
-      _ <- KometaServer.serve(workspaces, Workspaces.SbtStart.OnFirstCall, start, shutdown, logFolder, cacheFolder)
+      _ <- KometaServer.serve(workspaces, SbtStart.OnFirstCall, start, shutdown, logFolder, cacheFolder)
     yield ()
 
   private val failingStart: Workspaces.Start =

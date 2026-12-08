@@ -1,6 +1,7 @@
 package kometa.scala3
 
 import kometa.*
+import kometa.domain.*
 import kyo.*
 import kyo.test.*
 

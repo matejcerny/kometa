@@ -1,6 +1,7 @@
 package kometa.server
 
 import kometa.TestRepository.*
+import kometa.server.domain.{ BadWorkspaces, SbtStart, UsageError }
 import kyo.*
 import kyo.test.*
 
@@ -12,7 +13,7 @@ class MainTest extends Test[Any]:
 
   private def launch(arguments: String*)(using
       Frame
-  ): (Chunk[Path], Workspaces.SbtStart) < (Async & Abort[UsageError | BadWorkspaces]) =
+  ): (Chunk[Path], SbtStart) < (Async & Abort[UsageError | BadWorkspaces]) =
     Path.cwd.map(current => Main.workspaces(Chunk.from(arguments), current))
 
   private def problems(arguments: String*)(using
@@ -43,13 +44,13 @@ class MainTest extends Test[Any]:
     for
       current <- sbtRepository.map(real)
       launch <- Main.workspaces(Chunk.empty, current)
-    yield assert(launch == (Chunk(current), Workspaces.SbtStart.AtLaunch), launch.toString)
+    yield assert(launch == (Chunk(current), SbtStart.AtLaunch), launch.toString)
 
   "--lazy-sbt-start alone keeps the current folder as the workspace" in:
     for
       current <- sbtRepository.map(real)
       launch <- Main.workspaces(Chunk("--lazy-sbt-start"), current)
-    yield assert(launch == (Chunk(current), Workspaces.SbtStart.OnFirstCall), launch.toString)
+    yield assert(launch == (Chunk(current), SbtStart.OnFirstCall), launch.toString)
 
   "--lazy-sbt-start starts sbt on the first call, before or after --workspace" in:
     for
@@ -60,14 +61,14 @@ class MainTest extends Test[Any]:
       after <- launch(asWorkspaces(Chunk(first, second)) :+ "--lazy-sbt-start"*)
       workspaces <- Kyo.foreach(Chunk(first, second))(real)
     yield
-      val expected = (workspaces, Workspaces.SbtStart.OnFirstCall)
+      val expected = (workspaces, SbtStart.OnFirstCall)
       assert(Chunk(before, between, after).forall(_ == expected), s"$before\n$between\n$after")
 
   "each --workspace without --lazy-sbt-start starts sbt at launch" in:
     for
       repository <- sbtRepository
       (_, sbtStart) <- launch("--workspace", repository.toString)
-    yield assert(sbtStart == Workspaces.SbtStart.AtLaunch, sbtStart.toString)
+    yield assert(sbtStart == SbtStart.AtLaunch, sbtStart.toString)
 
   "without arguments a current folder with no build is refused" in:
     for

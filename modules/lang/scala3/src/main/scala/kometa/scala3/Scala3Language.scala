@@ -1,9 +1,9 @@
 package kometa.scala3
 
 import kometa.*
+import kometa.domain.*
 import kyo.*
-import scala.meta.*
-import scala.meta.Stat
+import scala.meta.{ Stat, * }
 import scala.util.control.Exception.catching
 
 /** Scala 3 sources, outlined by scalameta. */

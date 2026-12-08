@@ -2,6 +2,7 @@ package kometa
 
 import java.util.concurrent.atomic.AtomicInteger
 import kometa.TestRepository.*
+import kometa.domain.{ Definition, FailedFile, IndexSnapshot, Kind, Location, ParseError }
 import kyo.*
 import kyo.test.*
 

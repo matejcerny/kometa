@@ -4,19 +4,12 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.zip.ZipFile
 import kometa.*
+import kometa.domain.*
+import kometa.scala3.domain.{ FailedEntry, OutlinedJar }
 import kyo.*
 import scala.jdk.CollectionConverters.*
-import scala.meta.Dialect
-import scala.meta.dialects
+import scala.meta.{ Dialect, dialects }
 import scala.util.Using
-
-/** @param entry
-  *   the file inside the jar, e.g. `cats/effect/IO.scala`
-  */
-final case class FailedEntry(entry: String, error: ParseError) derives CanEqual
-
-/** A sources jar's definitions; `failures` are the Scala files that didn't parse. */
-final case class OutlinedJar(definitions: Chunk[Definition], failures: Chunk[FailedEntry]) derives CanEqual
 
 /** Outlines the Scala files in a dependency's sources jar. */
 object JarOutliner:

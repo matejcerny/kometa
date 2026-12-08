@@ -1,7 +1,7 @@
 package kometa.sbt
 
-import kometa.SourcesJar
-import kometa.sbt.Protocol.*
+import kometa.domain.SourcesJar
+import kometa.sbt.domain.DependencySourcesResult
 import kyo.*
 
 /** sbt's answer to the `bspBuildTargetDependencySources` command. */

@@ -1,11 +1,9 @@
 package kometa.server
 
-import kometa.Definition
-import kometa.Kind
-import kometa.Location
 import kometa.Search
-import kometa.SourcesJar
+import kometa.domain.{ Definition, Kind, Location, SourcesJar }
 import kometa.scala3.JarOutliner
+import kometa.server.domain.{ CacheKey, CachedDefinition, CachedJar, DependencyMatches }
 import kyo.*
 import kyo.Path.PathStat
 
@@ -23,9 +21,6 @@ trait DependencyIndex:
     */
   def use(workspace: Path, jars: Chunk[SourcesJar])(using Frame): Unit < Async
 
-/** `pending` counts jars still indexing. */
-final case class DependencyMatches(definitions: Chunk[Definition], pending: Int) derives CanEqual
-
 object DependencyIndex:
   /** Name, kind and signature. */
   type CopyKey = (String, Kind, String)
@@ -41,16 +36,6 @@ object DependencyIndex:
 
   /** Bump when an unchanged jar's outline changes. */
   private val outlineVersion = 1
-
-  /** A cache file is valid only for the jar it was written for, at this size and modified time. */
-  final private case class CacheKey(outlineVersion: Int, jar: String, sizeBytes: Long, lastModifiedMs: Long)
-      derives CanEqual,
-        Schema
-
-  final private case class CachedJar(key: CacheKey, definitions: Chunk[CachedDefinition]) derives Schema
-
-  final private case class CachedDefinition(name: String, kind: Kind, entry: String, line: Int, signature: String)
-      derives Schema
 
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")

@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.sbt.Protocol.*
+import kometa.sbt.domain.OutputPathsResult
 import kyo.*
 
 /** sbt's answer to the `bspBuildTargetOutputPaths` command. */

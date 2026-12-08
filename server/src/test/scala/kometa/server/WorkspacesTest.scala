@@ -1,11 +1,9 @@
 package kometa.server
 
-import kometa.BuildFailure
-import kometa.SourcesJar
 import kometa.TestRepository.*
-import kometa.sbt.FileUri
-import kometa.sbt.FakeSbtServer
-import kometa.sbt.ignoredOnNativeMac
+import kometa.domain.{ BuildFailure, SourcesJar }
+import kometa.sbt.{ FakeSbtServer, FileUri, ignoredOnNativeMac }
+import kometa.server.domain.SbtStart
 import kyo.*
 import kyo.test.*
 
@@ -377,7 +375,7 @@ class WorkspacesTest extends Test[Any]:
       started <- AtomicRef.init(Chunk.empty[Path])
       workspaces <- initWorkspaces(
         Chunk(repository),
-        sbtStart = Workspaces.SbtStart.AtLaunch,
+        sbtStart = SbtStart.AtLaunch,
         start = path =>
           started
             .updateAndGet(_.append(path))
@@ -430,7 +428,7 @@ class WorkspacesTest extends Test[Any]:
       folders: Chunk[Path],
       start: Workspaces.Start = noStart,
       shutdown: Workspaces.Shutdown = noShutdown,
-      sbtStart: Workspaces.SbtStart = Workspaces.SbtStart.OnFirstCall
+      sbtStart: SbtStart = SbtStart.OnFirstCall
   )(using Frame): Workspaces < (Async & Scope & Abort[FileSystemException]) =
     Path.run(Path.tempDir("kometa-cache")).map(cache => initWorkspacesIn(cache, folders, start, shutdown, sbtStart))
 
@@ -439,7 +437,7 @@ class WorkspacesTest extends Test[Any]:
       folders: Chunk[Path],
       start: Workspaces.Start = noStart,
       shutdown: Workspaces.Shutdown = noShutdown,
-      sbtStart: Workspaces.SbtStart = Workspaces.SbtStart.OnFirstCall
+      sbtStart: SbtStart = SbtStart.OnFirstCall
   )(using Frame): Workspaces < (Async & Scope) =
     DependencyIndex.init(cache).map(Workspaces.init(folders, _, cache, sbtStart, start, shutdown))
 

@@ -1,66 +1,18 @@
 package kometa
 
+import kometa.domain.{
+  BuildFailure,
+  Compiled,
+  FileDiagnostics,
+  LogLine,
+  Module,
+  ModuleId,
+  ModuleTests,
+  Platform,
+  SourcesJar,
+  Tested
+}
 import kyo.*
-
-enum Platform derives CanEqual:
-  case Jvm, Js, Native
-
-object Platform:
-  /** An sbt project id ending in a platform suffix, then an optional Scala version, as in `coreJS2_13`. */
-  private val suffixed = """(.*?)(JVM|JS|Native)((?:\d+(?:_\d+)*)?)""".r
-
-  /** The platform `name`'s suffix names: JS for `coreJS2_13`, Absent for `core` and `jsonJSONs`. */
-  def fromSuffix(name: String): Maybe[Platform] =
-    name match
-      case suffixed(_, "JVM", _)    => Present(Platform.Jvm)
-      case suffixed(_, "JS", _)     => Present(Platform.Js)
-      case suffixed(_, "Native", _) => Present(Platform.Native)
-      case _                        => Absent
-
-  /** `project` without its platform suffix: `core2_13` for `coreJS2_13`, Absent for `core`. */
-  def unsuffixed(project: String): Maybe[String] =
-    project match
-      case suffixed(base, _, scalaVersion) => Present(base + scalaVersion)
-      case _                               => Absent
-end Platform
-
-/** Opaque to tools; each build maps it to its own targets. */
-final case class ModuleId(value: String) derives CanEqual
-
-/** What picking a module by name reads. `baseName` is the name without its project's platform suffix. */
-trait Named:
-  def name: String
-  def baseName: String
-  def platform: Platform
-
-/** A module as list-modules shows it. `isSbtBuild` marks the build definition (`project/`), `isTest` a test
-  * configuration.
-  */
-final case class Module(
-    id: ModuleId,
-    name: String,
-    baseName: String,
-    platform: Platform,
-    isSbtBuild: Boolean,
-    isTest: Boolean
-) extends Named derives CanEqual
-
-/** A source file, or a folder of them; `generated` marks those sbt generates. */
-final case class SourceEntry(path: Path, isDirectory: Boolean, generated: Boolean) derives CanEqual:
-  def contains(file: Path): Boolean =
-    if isDirectory then file.parts.startsWith(path.parts) && file.parts.size > path.parts.size else file == path
-
-/** A module's source entries, with its Scala version. */
-final case class ScalaSources(scalaVersion: String, entries: Chunk[SourceEntry]) derives CanEqual
-
-/** A dependency's sources jar; `version` is Absent when the jar's path doesn't name one. */
-final case class SourcesJar(path: Path, artifact: String, version: Maybe[String]) derives CanEqual
-
-/** The test classes to run in `module`, `*` for all. */
-final case class ModuleTests(module: ModuleId, classes: Chunk[String]) derives CanEqual
-
-/** The build couldn't answer; `message` is the tool error. */
-final case class BuildFailure(message: String) derives CanEqual
 
 /** What list-modules asks a workspace's build. */
 trait ModuleListing:

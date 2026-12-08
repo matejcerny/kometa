@@ -1,15 +1,9 @@
 package kometa.server
 
-import kometa.Definition
-import kometa.FailedFile
-import kometa.GitFailed
-import kometa.IndexSnapshot
-import kometa.Kind
-import kometa.Location
-import kometa.ParseError
 import kometa.TestRepository.*
-import kometa.sbt.FakeSbtServer
-import kometa.sbt.ignoredOnNativeMac
+import kometa.domain.{ Definition, FailedFile, GitFailed, IndexSnapshot, Kind, Location, ParseError }
+import kometa.sbt.{ FakeSbtServer, ignoredOnNativeMac }
+import kometa.server.domain.{ DependencyMatches, FindSymbolInput, Indexed, SbtStart }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -33,7 +27,7 @@ class FindSymbolTest extends Test[Any]:
   private val noDependencies = DependencyMatches(Chunk.empty, pending = 0)
 
   "each hit is a line with kind, name and absolute location, then the signature" in:
-    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbol.Input("flatMap"))
+    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbolInput("flatMap"))
     val expected =
       """method  cats.effect.IO.flatMap  /repos/cats-effect/core/src/main/scala/cats/effect/IO.scala:120
         |        def flatMap[B](f: A => IO[B]): IO[B]""".stripMargin
@@ -41,7 +35,7 @@ class FindSymbolTest extends Test[Any]:
 
   "a dependency hit shows artifact, version and the file inside the jar" in:
     val dependencies = DependencyMatches(Chunk(inJar(flatMap)), pending = 0)
-    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbol.Input("flatMap"))
+    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap"))
     val expected =
       """method  cats.effect.IO.flatMap  cats-effect_3:3.7.1 cats/effect/IO.scala:120
         |        def flatMap[B](f: A => IO[B]): IO[B]""".stripMargin
@@ -51,7 +45,7 @@ class FindSymbolTest extends Test[Any]:
     val ioApp = flatMap.copy(name = "cats.effect.IOApp", kind = Kind.Trait)
     val dependencies = DependencyMatches(Chunk(inJar(io), inJar(ioApp)), pending = 0)
     val workspace = indexed("kyo", IndexSnapshot(Chunk(io.copy(name = "kyo.IO")), failedFiles = Chunk.empty))
-    val outcome = FindSymbol.reply(Chunk(workspace), dependencies, FindSymbol.Input("io", limit = 2))
+    val outcome = FindSymbol.reply(Chunk(workspace), dependencies, FindSymbolInput("io", limit = 2))
     val hits = text(outcome).linesIterator.filterNot(_.startsWith(" ")).map(_.split("  ")(1)).toList
     assert(hits == List("kyo.IO", "cats.effect.IO"), text(outcome))
 
@@ -59,7 +53,7 @@ class FindSymbolTest extends Test[Any]:
     val ioApp = flatMap.copy(name = "cats.effect.IOApp", kind = Kind.Trait)
     val copies = Chunk(inJar(io), inJar(io, version = "3.6.0"), inJar(io, artifact = "cats-effect_2.13"))
     val dependencies = DependencyMatches(copies :+ inJar(ioApp), pending = 0)
-    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbol.Input("io", limit = 2))
+    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("io", limit = 2))
     val hits = text(outcome).linesIterator.filterNot(_.startsWith(" ")).toList
     val expected = List(
       "class  cats.effect.IO  cats-effect_3:3.7.1 cats/effect/IO.scala:10 (also 3.6.0, cats-effect_2.13:3.7.1)",
@@ -70,7 +64,7 @@ class FindSymbolTest extends Test[Any]:
   "a dependency's overloads stay apart" in:
     val overload = flatMap.copy(signature = "def flatMap[B](f: A => B): IO[B]")
     val dependencies = DependencyMatches(Chunk(inJar(flatMap), inJar(overload)), pending = 0)
-    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbol.Input("flatMap"))
+    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap"))
     val signatures = text(outcome).linesIterator.filter(_.startsWith(" ")).map(_.trim).toList
     assert(signatures == List(flatMap.signature, overload.signature), text(outcome))
 
@@ -78,7 +72,7 @@ class FindSymbolTest extends Test[Any]:
     val companions = Chunk(flatMap, flatMap.copy(line = 300))
     val copies = companions.map(inJar(_)) ++ companions.map(inJar(_, version = "3.6.0"))
     val dependencies = DependencyMatches(copies, pending = 0)
-    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbol.Input("flatMap", limit = 2))
+    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap", limit = 2))
     val hits = text(outcome).linesIterator.filterNot(_.startsWith(" ")).toList
     val expected = List(
       "method  cats.effect.IO.flatMap  cats-effect_3:3.7.1 cats/effect/IO.scala:120 (also 3.6.0)",
@@ -88,26 +82,26 @@ class FindSymbolTest extends Test[Any]:
 
   "jars still indexing are counted last" in:
     val dependencies = DependencyMatches(Chunk(inJar(flatMap)), pending = 12)
-    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbol.Input("flatMap"))
+    val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap"))
     val lines = text(outcome).linesIterator.toList
     assert(lines.head.startsWith("method  ") && lines.last == "12 jars still indexing.", text(outcome))
 
   "kinds filter the hits, ignoring case" in:
-    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbol.Input("io", kinds = Chunk("CLASS")))
+    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbolInput("io", kinds = Chunk("CLASS")))
     assert(text(outcome).startsWith("class  cats.effect.IO  ") && !text(outcome).contains("flatMap"), text(outcome))
 
   "an unknown kind is an error listing the known ones" in:
-    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbol.Input("io", kinds = Chunk("function")))
+    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbolInput("io", kinds = Chunk("function")))
     assert(outcome.isError && text(outcome).contains("function") && text(outcome).contains("method"), text(outcome))
 
   "no hits says so" in:
-    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbol.Input("missing"))
+    val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbolInput("missing"))
     assert(!outcome.isError && text(outcome) == """No symbols match "missing".""", text(outcome))
 
   "files that failed to parse are named by absolute path" in:
     val failed = FailedFile(Path("src/Broken.scala"), ParseError("3:5: expected ="))
     val snapshot = IndexSnapshot(Chunk(flatMap), failedFiles = Chunk(failed))
-    val outcome = FindSymbol.reply(Chunk(indexed("cats-effect", snapshot)), noDependencies, FindSymbol.Input("flatMap"))
+    val outcome = FindSymbol.reply(Chunk(indexed("cats-effect", snapshot)), noDependencies, FindSymbolInput("flatMap"))
     val lastLine = text(outcome).linesIterator.toList.last
     assert(lastLine == "  /repos/cats-effect/src/Broken.scala: 3:5: expected =", text(outcome))
 
@@ -117,7 +111,7 @@ class FindSymbolTest extends Test[Any]:
     val outcome = FindSymbol.reply(
       Chunk(indexed("cats-effect", IndexSnapshot(Chunk(ioApp), failedFiles = Chunk.empty)), kyo),
       noDependencies,
-      FindSymbol.Input("io", limit = 2)
+      FindSymbolInput("io", limit = 2)
     )
     val hits = text(outcome).linesIterator.filterNot(_.startsWith(" ")).map(_.split("  ").drop(1).mkString("  "))
     val expected = List(
@@ -129,7 +123,7 @@ class FindSymbolTest extends Test[Any]:
   "a file seen from a workspace and its subfolder's workspace counts once" in:
     val failed = FailedFile(Path("core/src/Broken.scala"), ParseError("3:5: expected ="))
     val repository = indexed("cats-effect", IndexSnapshot(Chunk(flatMap, io), failedFiles = Chunk(failed)))
-    val core = FindSymbol.Indexed(
+    val core = Indexed(
       "core",
       Path("/repos/cats-effect/core"),
       Right(
@@ -139,7 +133,7 @@ class FindSymbolTest extends Test[Any]:
         )
       )
     )
-    val outcome = FindSymbol.reply(Chunk(repository, core), noDependencies, FindSymbol.Input("io"))
+    val outcome = FindSymbol.reply(Chunk(repository, core), noDependencies, FindSymbolInput("io"))
     val lines = text(outcome).linesIterator.toList
     val expected = List(
       "class  cats.effect.IO  /repos/cats-effect/core/src/main/scala/cats/effect/IO.scala:10",
@@ -152,8 +146,8 @@ class FindSymbolTest extends Test[Any]:
     assert(lines == expected, text(outcome))
 
   "a workspace whose files could not be listed is skipped and named" in:
-    val metals = FindSymbol.Indexed("metals", Path("/repos/metals"), Left(GitFailed("git ls-files failed: boom")))
-    val outcome = FindSymbol.reply(Chunk(catsEffect, metals), noDependencies, FindSymbol.Input("flatMap"))
+    val metals = Indexed("metals", Path("/repos/metals"), Left(GitFailed("git ls-files failed: boom")))
+    val outcome = FindSymbol.reply(Chunk(catsEffect, metals), noDependencies, FindSymbolInput("flatMap"))
     val lines = text(outcome).linesIterator.toList
     assert(
       !outcome.isError && lines.head.startsWith(
@@ -163,8 +157,8 @@ class FindSymbolTest extends Test[Any]:
     )
 
   "every workspace skipped is an error" in:
-    val metals = FindSymbol.Indexed("metals", Path("/repos/metals"), Left(GitFailed("git ls-files failed: boom")))
-    val outcome = FindSymbol.reply(Chunk(metals), noDependencies, FindSymbol.Input("flatMap"))
+    val metals = Indexed("metals", Path("/repos/metals"), Left(GitFailed("git ls-files failed: boom")))
+    val outcome = FindSymbol.reply(Chunk(metals), noDependencies, FindSymbolInput("flatMap"))
     assert(outcome.isError && text(outcome) == "Skipped metals: git ls-files failed: boom", text(outcome))
 
   /** `definition` in a sources jar, by default cats-effect_3 3.7.1's. */
@@ -172,7 +166,7 @@ class FindSymbolTest extends Test[Any]:
     val jar = Path(s"/cache/$artifact/$version/$artifact-$version-sources.jar")
     definition.copy(location = Location.Dependency(jar, artifact, Present(version), "cats/effect/IO.scala"))
 
-  private def empty(name: String): FindSymbol.Indexed =
+  private def empty(name: String): Indexed =
     indexed(name, IndexSnapshot(Chunk.empty, failedFiles = Chunk.empty))
 
   "once the build loads, its sources jars are searched".ignoredOnNativeMac in:
@@ -198,18 +192,18 @@ class FindSymbolTest extends Test[Any]:
         Chunk(repository),
         dependencies,
         cache,
-        Workspaces.SbtStart.OnFirstCall,
+        SbtStart.OnFirstCall,
         start = _ => Kyo.unit,
         shutdown = _ => Kyo.unit
       )
       _ <- workspaces.all.head.listing.modules
-      found <- searchedUntil(workspaces, dependencies, FindSymbol.Input("IO"))(_.contains("cats-effect_3"))
+      found <- searchedUntil(workspaces, dependencies, FindSymbolInput("IO"))(_.contains("cats-effect_3"))
     yield
       val expected = "class  cats.effect.IO  cats-effect_3:3.7.1 cats/effect/IO.scala:3\n        class IO"
       assert(found == expected, found)
 
   /** Searches until `done` holds for the reply's text, for at most 5 seconds. */
-  private def searchedUntil(workspaces: Workspaces, dependencies: DependencyIndex, input: FindSymbol.Input)(
+  private def searchedUntil(workspaces: Workspaces, dependencies: DependencyIndex, input: FindSymbolInput)(
       done: String => Boolean
   )(using Frame): String < (Async & Abort[Timeout]) =
     def poll: String < Async =
@@ -219,8 +213,8 @@ class FindSymbolTest extends Test[Any]:
         .map(found => if done(found) then found else Async.sleep(10.millis).andThen(poll))
     Async.timeout(5.seconds)(poll)
 
-  private def indexed(name: String, snapshot: IndexSnapshot): FindSymbol.Indexed =
-    FindSymbol.Indexed(name, Path("/repos", name), Right(snapshot))
+  private def indexed(name: String, snapshot: IndexSnapshot): Indexed =
+    Indexed(name, Path("/repos", name), Right(snapshot))
 
   private def text(outcome: ToolOutcome): String =
     outcome.content.collect { case McpContent.Text(text, _) => text }.mkString

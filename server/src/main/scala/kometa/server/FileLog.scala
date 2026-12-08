@@ -1,7 +1,6 @@
 package kometa.server
 
-import java.io.PrintWriter
-import java.io.StringWriter
+import java.io.{ PrintWriter, StringWriter }
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter

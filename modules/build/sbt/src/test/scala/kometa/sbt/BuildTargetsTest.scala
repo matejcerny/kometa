@@ -1,6 +1,7 @@
 package kometa.sbt
 
-import kometa.Platform
+import kometa.domain.Platform
+import kometa.sbt.domain.{ BuildTargetId, Target, UnsupportedBuildTarget }
 import kyo.*
 import kyo.test.*
 

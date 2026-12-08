@@ -1,6 +1,7 @@
 package kometa
 
 import java.util.Locale
+import kometa.domain.{ Definition, Kind, Location }
 import kyo.*
 
 object Search:

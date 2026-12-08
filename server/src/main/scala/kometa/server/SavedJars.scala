@@ -1,12 +1,11 @@
 package kometa.server
 
-import kometa.SourcesJar
+import kometa.domain.SourcesJar
+import kometa.server.domain.{ SavedJar, SavedList }
 import kyo.*
 
 /** Each workspace's sources jars from its last fetch, kept across launches. */
 object SavedJars:
-  final private case class SavedJar(path: String, artifact: String, version: Maybe[String]) derives Schema
-  final private case class SavedList(workspace: String, jars: Chunk[SavedJar]) derives Schema
 
   /** Empty when the list is missing, unreadable or written by another workspace. */
   def read(cacheFolder: Path, workspace: Path)(using Frame): Chunk[SourcesJar] < Sync =

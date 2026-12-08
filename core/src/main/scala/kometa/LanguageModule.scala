@@ -1,8 +1,7 @@
 package kometa
 
+import kometa.domain.{ Definition, ParseError }
 import kyo.*
-
-final case class ParseError(message: String) derives CanEqual
 
 /** One language's sources. Paths are relative to the workspace. */
 trait LanguageModule:

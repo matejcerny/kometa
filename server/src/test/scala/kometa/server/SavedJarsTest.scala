@@ -1,6 +1,6 @@
 package kometa.server
 
-import kometa.SourcesJar
+import kometa.domain.SourcesJar
 import kyo.*
 import kyo.test.*
 

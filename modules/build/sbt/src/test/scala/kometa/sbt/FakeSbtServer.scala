@@ -1,11 +1,9 @@
 package kometa.sbt
 
-import kometa.BuildFailure
-import kometa.sbt.SbtServerBuild.Address
-import kometa.sbt.SbtServerBuild.Initialize
+import kometa.domain.BuildFailure
+import kometa.sbt.domain.{ Address, ExecParams, Initialize }
 import kyo.*
-import kyo.net.Connection
-import kyo.net.NetPlatform
+import kyo.net.{ Connection, NetPlatform }
 
 /** An sbt server on a Unix socket or TCP, serving every connection until the scope closes. */
 object FakeSbtServer:
@@ -119,7 +117,7 @@ object FakeSbtServer:
       commands: Map[String, Run],
       trailing: AtomicRef[Chunk[JsonRpcEnvelope]]
   )(using Frame): JsonRpcRoute[?, ?, ?] =
-    JsonRpcRoute.request[SbtServerBuild.ExecParams, Structure.Value]("sbt/exec"): (params, _) =>
+    JsonRpcRoute.request[ExecParams, Structure.Value]("sbt/exec"): (params, _) =>
       commands.get(params.commandLine) match
         case Some(run) =>
           handler.get

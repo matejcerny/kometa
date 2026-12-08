@@ -1,10 +1,8 @@
 package kometa.server
 
-import kometa.Module as Listed
-import kometa.ModuleId
-import kometa.Platform
-import kometa.sbt.BuildTargetId
-import kometa.sbt.Target
+import kometa.domain.{ Module as Listed, ModuleId, Platform }
+import kometa.sbt.domain.{ BuildTargetId, Target }
+import kometa.server.domain.{ BuildToolInput, Request, Target as ToolTarget }
 import kyo.*
 import kyo.test.*
 
@@ -30,23 +28,23 @@ class BuildToolTest extends Test[Any]:
   private val listedBuild = listed("work-build", isSbtBuild = true)
 
   "a request takes each scope's fields and the platform, in any case" in:
-    val file = BuildTool.request(BuildTool.Input(scope = "file", path = Present("A.scala")))
+    val file = BuildTool.request(BuildToolInput(scope = "file", path = Present("A.scala")))
     val named = BuildTool.request(
-      BuildTool.Input(scope = "module", workspace = Present("work"), module = Present("core"), platform = Present("js"))
+      BuildToolInput(scope = "module", workspace = Present("work"), module = Present("core"), platform = Present("js"))
     )
     val all =
-      BuildTool.request(BuildTool.Input(scope = "all", workspace = Present("work"), platform = Present("NATIVE")))
+      BuildTool.request(BuildToolInput(scope = "all", workspace = Present("work"), platform = Present("NATIVE")))
     assert(
-      file == Right(BuildTool.Request(BuildTool.Target.File("A.scala"), platform = Absent)) &&
-        named == Right(BuildTool.Request(BuildTool.Target.Named("work", "core"), Present(Platform.Js))) &&
-        all == Right(BuildTool.Request(BuildTool.Target.All("work"), Present(Platform.Native))),
+      file == Right(Request(ToolTarget.File("A.scala"), platform = Absent)) &&
+        named == Right(Request(ToolTarget.Named("work", "core"), Present(Platform.Js))) &&
+        all == Right(Request(ToolTarget.All("work"), Present(Platform.Native))),
       s"$file\n$named\n$all"
     )
 
   "a field the scope needs but is missing is an error naming it" in:
-    val file = BuildTool.request(BuildTool.Input(scope = "file"))
-    val named = BuildTool.request(BuildTool.Input(scope = "module", workspace = Present("work")))
-    val all = BuildTool.request(BuildTool.Input(scope = "all"))
+    val file = BuildTool.request(BuildToolInput(scope = "file"))
+    val named = BuildTool.request(BuildToolInput(scope = "module", workspace = Present("work")))
+    val all = BuildTool.request(BuildToolInput(scope = "all"))
     assert(
       file == Left("Scope file needs path.") && named == Left("Scope module needs module.") &&
         all == Left("Scope all needs workspace."),
@@ -54,9 +52,9 @@ class BuildToolTest extends Test[Any]:
     )
 
   "a field the scope doesn't take is an error naming it" in:
-    val file = BuildTool.request(BuildTool.Input(scope = "file", path = Present("A.scala"), module = Present("core")))
+    val file = BuildTool.request(BuildToolInput(scope = "file", path = Present("A.scala"), module = Present("core")))
     val named = BuildTool.request(
-      BuildTool.Input(
+      BuildToolInput(
         scope = "module",
         path = Present("A.scala"),
         workspace = Present("work"),
@@ -64,7 +62,7 @@ class BuildToolTest extends Test[Any]:
       )
     )
     val all = BuildTool.request(
-      BuildTool.Input(scope = "all", path = Present("A.scala"), workspace = Present("work"), module = Present("core"))
+      BuildToolInput(scope = "all", path = Present("A.scala"), workspace = Present("work"), module = Present("core"))
     )
     assert(
       file == Left("Scope file takes no module.") && named == Left("Scope module takes no path.") &&
@@ -73,12 +71,12 @@ class BuildToolTest extends Test[Any]:
     )
 
   "an unknown scope is an error listing the known ones" in:
-    val result = BuildTool.request(BuildTool.Input(scope = "everything"))
+    val result = BuildTool.request(BuildToolInput(scope = "everything"))
     assert(result == Left("Unknown scope: everything. Known: file, module, all."), result.toString)
 
   "an unknown platform is an error listing the known ones" in:
     val result =
-      BuildTool.request(BuildTool.Input(scope = "all", workspace = Present("work"), platform = Present("wasm")))
+      BuildTool.request(BuildToolInput(scope = "all", workspace = Present("work"), platform = Present("wasm")))
     assert(result == Left("Unknown platform: wasm. Known: JVM, JS, Native."), result.toString)
 
   "named finds the module by name" in:

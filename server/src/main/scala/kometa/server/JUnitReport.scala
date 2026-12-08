@@ -1,13 +1,11 @@
 package kometa.server
 
+import kometa.server.domain.FailedTest
 import kyo.*
 import scala.io.Source
 import scala.util.Try
 import scala.xml.Node
 import scala.xml.parsing.ConstructingParser
-
-/** A test that failed or errored, from sbt's JUnit XML report. */
-final case class FailedTest(className: String, name: String, message: String) derives CanEqual
 
 /** sbt's JUnit XML reports, one per test class. */
 private[kometa] object JUnitReport:

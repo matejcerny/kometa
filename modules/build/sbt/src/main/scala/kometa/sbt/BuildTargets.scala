@@ -1,7 +1,14 @@
 package kometa.sbt
 
-import kometa.Platform
-import kometa.sbt.Protocol.*
+import kometa.domain.Platform
+import kometa.sbt.domain.{
+  BuildTarget,
+  SbtBuildTarget,
+  ScalaBuildTarget,
+  Target,
+  UnsupportedBuildTarget,
+  WorkspaceBuildTargetsResult
+}
 import kyo.*
 
 /** sbt's answer to the `bspWorkspaceBuildTargets` command. */

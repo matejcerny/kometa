@@ -1,6 +1,7 @@
 package kometa
 
 import kometa.TestRepository.*
+import kometa.domain.GitFailed
 import kyo.*
 import kyo.test.*
 

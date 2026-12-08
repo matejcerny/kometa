@@ -1,22 +1,22 @@
 package kometa.server
 
-import kometa.BuildFailure
-import kometa.CompileStatus
-import kometa.Definition
-import kometa.GitFailed
-import kometa.Kind
-import kometa.Location
-import kometa.LogLevel
-import kometa.LogLine
-import kometa.Module
-import kometa.ModuleTests
-import kometa.Platform
-import kometa.TestStatus
-import kometa.Tested
 import kometa.Testing
-import kometa.server.BuildTool.Input
-import kometa.server.BuildTool.Request
-import kometa.server.BuildTool.Target
+import kometa.domain.{
+  BuildFailure,
+  CompileStatus,
+  Definition,
+  GitFailed,
+  Kind,
+  Location,
+  LogLevel,
+  LogLine,
+  Module,
+  ModuleTests,
+  Platform,
+  TestStatus,
+  Tested
+}
+import kometa.server.domain.{ BuildToolInput as Input, FailedTest, Request, Target, Workspace }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 

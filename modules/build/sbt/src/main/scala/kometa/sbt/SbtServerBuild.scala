@@ -1,29 +1,43 @@
 package kometa.sbt
 
-import java.net.URI
-import kometa.BuildFailure
-import kometa.CompileStatus
-import kometa.Compiled
-import kometa.DependencySources
-import kometa.FileDiagnostics
-import kometa.LogLevel
-import kometa.LogLine
-import kometa.Module
-import kometa.ModuleId
-import kometa.ModuleTests
-import kometa.Platform
-import kometa.Reloading
-import kometa.ScalaSources
-import kometa.Severity
-import kometa.SourcesJar
-import kometa.TestStatus
-import kometa.Tested
-import kometa.Testing
+import kometa.domain.{
+  BuildFailure,
+  CompileStatus,
+  Compiled,
+  FileDiagnostics,
+  LogLevel,
+  LogLine,
+  Module,
+  ModuleId,
+  ModuleTests,
+  Platform,
+  ScalaSources,
+  Severity,
+  SourcesJar,
+  TestStatus,
+  Tested
+}
+import kometa.sbt.domain.{
+  ActiveServer,
+  Address,
+  BuildTargetId,
+  CompileResult,
+  ExecParams,
+  InitializationOptions,
+  Initialize,
+  LogMessageParams,
+  ScalaTestParams,
+  Target,
+  TaskParams,
+  TestClasses,
+  TestParams,
+  TestResult,
+  TokenFile,
+  UnsupportedBuildTarget
+}
+import kometa.{ DependencySources, Reloading, Testing }
 import kyo.*
-import kyo.net.Connection
-import kyo.net.NetException
-import kyo.net.NetPlatform
-import scala.util.Try
+import kyo.net.{ Connection, NetException, NetPlatform }
 
 /** The build as the workspace's sbt answers on its own socket, without BSP. Lists BSP's build targets and their
   * sources; a module's ID is its target URI.
@@ -160,8 +174,8 @@ final class SbtServerBuild(
   /** No sources are asked for no modules. */
   private def sources(handler: JsonRpcHandler, modules: Chunk[Target])(using
       Frame
-  ): Chunk[ModuleSources] < (Async & Abort[BuildFailure]) =
-    if modules.isEmpty then Kyo.lift(Chunk.empty[ModuleSources])
+  ): Chunk[domain.ModuleSources] < (Async & Abort[BuildFailure]) =
+    if modules.isEmpty then Kyo.lift(Chunk.empty[domain.ModuleSources])
     else
       val command = modules.map(_.id.uri).mkString("bspBuildTargetSources ", " ", "")
       ask[ExecParams, Sources](handler, "sbt/exec", ExecParams(command), request = "the sources").map(_.items)
@@ -384,34 +398,8 @@ object SbtServerBuild:
   /** The sbt that `project/target/active.json` names; `tokenFile` when it checks tokens, as over TCP. */
   private final case class Server(address: Address, tokenFile: Maybe[Path])
 
-  final case class ActiveServer(uri: String, tokenfilePath: Maybe[String] = Absent) derives Schema
-  final case class TokenFile(token: String) derives Schema
-
   /** sbtn's limit. */
   private val handshakeAttempts = 3
-
-  final case class InitializationOptions(token: Maybe[String], skipAnalysis: Boolean)
-  object InitializationOptions:
-    given Schema[InitializationOptions] = Schema[InitializationOptions].omitNone
-
-  final case class Initialize(initializationOptions: InitializationOptions) derives Schema
-  final case class ExecParams(commandLine: String) derives Schema
-
-  /** `statusCode`: 1 compiled, 2 failed, 3 cancelled. */
-  final case class CompileResult(statusCode: Int) derives Schema
-
-  /** BSP's `buildTarget/test` params, the `bspBuildTargetTest` command's argument. */
-  final case class TestParams(targets: Chunk[BuildTargetId], dataKind: String, data: ScalaTestParams) derives Schema
-  final case class ScalaTestParams(testClasses: Chunk[TestClasses]) derives Schema
-
-  /** `statusCode`: 1 passed, 2 failed, 3 cancelled. */
-  final case class TestResult(statusCode: Int) derives Schema
-
-  /** Params of `build/taskStart`, `build/taskProgress` and `build/taskFinish`. */
-  final case class TaskParams(message: Maybe[String] = Absent) derives Schema
-
-  /** `type`: 1 error, 2 warning, 3 info, 4 log. */
-  final case class LogMessageParams(`type`: Int, message: String) derives Schema
 
   /** sbt logs this to a connection as its command starts. sbt 1 sends every command's events to every connection. */
   private def startsCommand(envelope: JsonRpcEnvelope): Boolean =
@@ -459,20 +447,6 @@ object SbtServerBuild:
         .map: diagnostic =>
           s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
     (reply +: errors).mkString("\n")
-
-  /** Where sbt listens, per its `serverConnectionType`. */
-  enum Address derives CanEqual:
-    case Unix(socket: Path)
-    case Tcp(host: String, port: Int)
-
-  object Address:
-    /** sbt writes `local:///<escaped path>` or `tcp://<host>:<port>`. */
-    def of(uri: String): Option[Address] =
-      Try(URI(uri)).toOption.flatMap: parsed =>
-        parsed.getScheme match
-          case "local" => Option(parsed.getPath).filter(_.startsWith("/")).map(path => Unix(Path(path)))
-          case "tcp"   => Option(parsed.getHost).filter(_ => parsed.getPort >= 0).map(Tcp(_, parsed.getPort))
-          case _       => None
 
   /** Handles envelopes in wire order, so a reply can't overtake the notifications before it. Repairs `null` results. */
   private final class Tapped(transport: JsonRpcTransport, onReceived: JsonRpcEnvelope => Unit < Sync)

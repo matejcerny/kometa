@@ -1,8 +1,6 @@
 package kometa.server
 
-import kometa.Module
-import kometa.ModuleId
-import kometa.Platform
+import kometa.domain.{ Module, ModuleId, Platform }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*

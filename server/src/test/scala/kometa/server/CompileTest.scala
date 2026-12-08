@@ -1,11 +1,6 @@
 package kometa.server
 
-import kometa.CompileStatus
-import kometa.Compiled
-import kometa.Diagnostic
-import kometa.FileDiagnostics
-import kometa.Position
-import kometa.Severity
+import kometa.domain.{ CompileStatus, Compiled, Diagnostic, FileDiagnostics, Position, Severity }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*

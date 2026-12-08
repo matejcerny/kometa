@@ -1,14 +1,10 @@
 package kometa.server
 
-import kometa.GitFailed
 import kometa.GitFiles
+import kometa.domain.GitFailed
 import kometa.sbt.SbtLauncher
+import kometa.server.domain.{ BadWorkspaces, SbtStart, UsageError }
 import kyo.*
-
-final case class UsageError(message: String) derives CanEqual
-
-/** One line per problem, across every workspace given. */
-final case class BadWorkspaces(problems: Chunk[String]) derives CanEqual
 
 object Main extends KyoApp:
   run:
@@ -25,7 +21,7 @@ object Main extends KyoApp:
     */
   private[server] def workspaces(arguments: Chunk[String], current: Path)(using
       Frame
-  ): (Chunk[Path], Workspaces.SbtStart) < (Async & Abort[UsageError | BadWorkspaces]) =
+  ): (Chunk[Path], SbtStart) < (Async & Abort[UsageError | BadWorkspaces]) =
     for
       (named, sbtStart) <- Abort.get(parse(arguments.toList))
       folders = if named.isEmpty then Chunk(current) else named
@@ -35,13 +31,13 @@ object Main extends KyoApp:
       valid <- Abort.get(Either.cond(problems.isEmpty, found, BadWorkspaces(problems)))
     yield (valid, sbtStart)
 
-  private def parse(arguments: List[String]): Either[UsageError, (Chunk[Path], Workspaces.SbtStart)] =
+  private def parse(arguments: List[String]): Either[UsageError, (Chunk[Path], SbtStart)] =
     arguments match
-      case Nil                             => Right((Chunk.empty, Workspaces.SbtStart.AtLaunch))
+      case Nil                             => Right((Chunk.empty, SbtStart.AtLaunch))
       case "--workspace" :: folder :: rest =>
         parse(rest).map((folders, sbtStart) => (Path(folder) +: folders, sbtStart))
       case "--lazy-sbt-start" :: rest =>
-        parse(rest).map((folders, _) => (folders, Workspaces.SbtStart.OnFirstCall))
+        parse(rest).map((folders, _) => (folders, SbtStart.OnFirstCall))
       case _ => Left(UsageError("Usage: kometa [--workspace <dir>]... [--lazy-sbt-start]"))
 
   // Left is what is wrong with the folder.

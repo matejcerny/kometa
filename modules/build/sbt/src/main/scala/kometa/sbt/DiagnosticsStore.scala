@@ -1,10 +1,8 @@
 package kometa.sbt
 
-import kometa.Diagnostic
-import kometa.FileDiagnostics
-import kometa.Severity
+import kometa.domain.{ Diagnostic, FileDiagnostics, Severity }
 import kometa.sbt.DiagnosticsStore.*
-import kometa.sbt.Protocol.PublishDiagnosticsParams
+import kometa.sbt.domain.{ BuildTargetId, Diagnostic as WireDiagnostic, PublishDiagnosticsParams }
 import kyo.*
 
 /** The last diagnostics sbt published, per build target and file. */
@@ -44,7 +42,7 @@ object DiagnosticsStore:
     if params.reset then entries.updated(key, published)
     else entries.updated(key, entries.getOrElse(key, Chunk.empty) ++ published)
 
-  private def toDiagnostic(wire: Protocol.Diagnostic): Diagnostic =
+  private def toDiagnostic(wire: WireDiagnostic): Diagnostic =
     // LSP leaves a missing severity to the client.
     val severity = wire.severity match
       case Present(2) => Severity.Warning

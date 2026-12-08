@@ -1,7 +1,6 @@
 package kometa.sbt
 
-import kometa.FileDiagnostics
-import kometa.Severity
+import kometa.domain.{ FileDiagnostics, Severity }
 import kyo.*
 import kyo.test.*
 

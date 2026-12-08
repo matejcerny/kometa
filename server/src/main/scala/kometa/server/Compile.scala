@@ -1,21 +1,12 @@
 package kometa.server
 
-import kometa.BuildFailure
-import kometa.Compilation
-import kometa.CompileStatus
-import kometa.Compiled
-import kometa.FileDiagnostics
-import kometa.Module
-import kometa.Severity
-import kometa.sbt.FileUri
-import kometa.server.BuildTool.Input
-import kometa.server.BuildTool.Request
-import kometa.server.BuildTool.Target
-import kyo.*
-import kyo.McpHandler.ToolAnnotations
-import kyo.McpHandler.ToolOutcome
-
 import java.util.Locale
+import kometa.Compilation
+import kometa.domain.{ BuildFailure, CompileStatus, Compiled, FileDiagnostics, Module, Severity }
+import kometa.sbt.FileUri
+import kometa.server.domain.{ BuildToolInput as Input, Request, Target }
+import kyo.*
+import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
 
 /** `compile`. */
 private[server] object Compile:

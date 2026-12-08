@@ -1,32 +1,13 @@
 package kometa.server
 
 import java.util.Locale
-import kometa.Definition
-import kometa.FailedFile
-import kometa.GitFailed
-import kometa.IndexSnapshot
-import kometa.Kind
-import kometa.Location
 import kometa.Search
+import kometa.domain.{ Definition, FailedFile, GitFailed, Kind, Location }
+import kometa.server.domain.{ DependencyMatches, FindSymbolInput as Input, Indexed, Workspace }
 import kyo.*
-import kyo.McpHandler.ToolAnnotations
-import kyo.McpHandler.ToolOutcome
-import kyo.schema.doc
+import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
 
 private[server] object FindSymbol:
-  final case class Input(
-      @doc(
-        "Case-insensitive name; exact matches first, then prefix, then contains, each with matching case first, then main sources, test sources and dependencies. In dependencies, contains matches the simple name only."
-      ) query: String,
-      @doc(
-        "Kinds to keep, empty for all: class, trait, object, enum, enumcase, method, extension, val, var, type, given."
-      ) kinds: Chunk[String] = Chunk.empty,
-      @doc("Most hits to return.") limit: Int = Search.DefaultLimit,
-      @doc("Names or paths of the workspaces to search, empty for all.") workspaces: Chunk[String] = Chunk.empty
-  ) derives Schema
-
-  /** A searched workspace's snapshot, or why its files could not be listed. */
-  final case class Indexed(name: String, root: Path, snapshot: Either[GitFailed, IndexSnapshot])
 
   /** A hit, with its copies in other jars. */
   final private case class Hit(definition: Definition, copies: Chunk[Location.Dependency])

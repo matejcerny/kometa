@@ -1,5 +1,6 @@
 package kometa
 
+import kometa.domain.{ Definition, Kind, Location }
 import kyo.*
 import kyo.test.*
 

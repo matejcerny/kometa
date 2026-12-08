@@ -1,10 +1,8 @@
 package kometa
 
 import java.nio.charset.StandardCharsets.UTF_8
+import kometa.domain.GitFailed
 import kyo.*
-
-/** Also covers a workspace outside git. */
-final case class GitFailed(message: String) derives CanEqual
 
 object GitFiles:
   /** Tracked and untracked files, minus ignored ones, relative to `workspace`. */

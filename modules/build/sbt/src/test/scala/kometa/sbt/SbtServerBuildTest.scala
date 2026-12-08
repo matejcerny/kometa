@@ -1,24 +1,27 @@
 package kometa.sbt
 
-import kometa.BuildFailure
-import kometa.CompileStatus
-import kometa.Compiled
-import kometa.Diagnostic
-import kometa.FileDiagnostics
-import kometa.LogLevel
-import kometa.LogLine
-import kometa.Module
-import kometa.ModuleId
-import kometa.ModuleTests
-import kometa.Platform
-import kometa.Position
-import kometa.ScalaSources
-import kometa.Severity
-import kometa.SourceEntry
-import kometa.SourcesJar
-import kometa.TestStatus
-import kometa.Tested
+import kometa.domain.{
+  BuildFailure,
+  CompileStatus,
+  Compiled,
+  Diagnostic,
+  FileDiagnostics,
+  LogLevel,
+  LogLine,
+  Module,
+  ModuleId,
+  ModuleTests,
+  Platform,
+  Position,
+  ScalaSources,
+  Severity,
+  SourceEntry,
+  SourcesJar,
+  TestStatus,
+  Tested
+}
 import kometa.sbt.FakeSbtServer.Run
+import kometa.sbt.domain.Address
 import kyo.*
 import kyo.test.*
 
@@ -427,12 +430,12 @@ class SbtServerBuildTest extends Test[Any]:
     yield assert(result.isSuccess, result.toString)
 
   "sbt's address is a local URI's unescaped path or a TCP host and port" in:
-    val socket = SbtServerBuild.Address.of("local:///Users/me/my%20sbt/sock")
-    val tcp = SbtServerBuild.Address.of("tcp://127.0.0.1:5000")
-    val pipe = SbtServerBuild.Address.of("local:sbt-server-1234")
+    val socket = Address.of("local:///Users/me/my%20sbt/sock")
+    val tcp = Address.of("tcp://127.0.0.1:5000")
+    val pipe = Address.of("local:sbt-server-1234")
     assert(
-      socket == Some(SbtServerBuild.Address.Unix(Path("/Users/me/my sbt/sock"))) &&
-        tcp == Some(SbtServerBuild.Address.Tcp("127.0.0.1", 5000)) && pipe.isEmpty,
+      socket == Some(Address.Unix(Path("/Users/me/my sbt/sock"))) &&
+        tcp == Some(Address.Tcp("127.0.0.1", 5000)) && pipe.isEmpty,
       s"$socket $tcp $pipe"
     )
 

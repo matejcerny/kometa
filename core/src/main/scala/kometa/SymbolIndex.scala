@@ -1,13 +1,9 @@
 package kometa
 
 import kometa.SymbolIndex.*
+import kometa.domain.{ Definition, FailedFile, GitFailed, IndexSnapshot, ParseError }
 import kyo.*
 import kyo.Path.PathStat
-
-/** A file whose last read or parse failed. Its previous definitions stay in the index. */
-final case class FailedFile(path: Path, error: ParseError) derives CanEqual
-
-final case class IndexSnapshot(definitions: Chunk[Definition], failedFiles: Chunk[FailedFile]) derives CanEqual
 
 /** The workspace's definitions, kept in memory. A file is re-parsed when its modified time or size changes. */
 final class SymbolIndex private (

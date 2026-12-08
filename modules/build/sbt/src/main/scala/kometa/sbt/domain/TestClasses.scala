@@ -1,4 +1,4 @@
-package kometa.sbt
+package kometa.sbt.domain
 
 import kyo.*
 

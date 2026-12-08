@@ -1,5 +1,6 @@
 package kometa.server
 
+import kometa.server.domain.Cancelled
 import kyo.*
 
 /** Tells when the transport closes, or input ends and every request read is answered or cancelled. */
@@ -28,7 +29,7 @@ final private[server] class DrainingTransport private (
       case request: JsonRpcRequest => unanswered.updateAndGet(_ + request.id).unit
       // A cancelled request gets no reply.
       case JsonRpcNotification("notifications/cancelled", Present(params), _) =>
-        Structure.decode[DrainingTransport.Cancelled](params) match
+        Structure.decode[Cancelled](params) match
           case Result.Success(cancelled) => answered(cancelled.requestId)
           case _                         => Kyo.unit
       case _ => Kyo.unit
@@ -41,8 +42,6 @@ final private[server] class DrainingTransport private (
 end DrainingTransport
 
 private[server] object DrainingTransport:
-  final private case class Cancelled(requestId: JsonRpcId) derives Schema
-
   def init(underlying: JsonRpcTransport)(using Frame): DrainingTransport < Sync =
     for
       unanswered <- AtomicRef.init(Set.empty[JsonRpcId])

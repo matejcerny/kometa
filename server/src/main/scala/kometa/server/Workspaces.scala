@@ -1,31 +1,12 @@
 package kometa.server
 
-import kometa.BuildFailure
-import kometa.Compilation
-import kometa.ModuleListing
-import kometa.Reloading
-import kometa.SourcesJar
-import kometa.SymbolIndex
-import kometa.Testing
-import kometa.sbt.ConnectionFailed
+import kometa.domain.{ BuildFailure, SourcesJar }
 import kometa.sbt.SbtServerBuild
+import kometa.sbt.domain.ConnectionFailed
 import kometa.scala3.Scala3Language
+import kometa.server.domain.{ SbtStart, Workspace }
+import kometa.{ Reloading, SymbolIndex, Testing }
 import kyo.*
-
-/** `name` is the folder name, unique among the workspaces. `listing` answers list-modules, `compilation` the compile
-  * tool, `testing` the test tool, `reloading` import-build. `sourcesJars` are the build's, as last saved until sbt
-  * lists them.
-  */
-final case class Workspace(
-    name: String,
-    path: Path,
-    index: SymbolIndex,
-    listing: ModuleListing,
-    compilation: Compilation,
-    testing: Testing,
-    reloading: Reloading,
-    sourcesJars: AtomicRef[Chunk[SourcesJar]]
-)
 
 /** The workspaces given at launch, in argument order. */
 final class Workspaces private (val all: Chunk[Workspace]):
@@ -61,14 +42,6 @@ object Workspaces:
   /** Stops a workspace's sbt server. */
   type Shutdown = Path => Unit < (Async & Abort[ConnectionFailed])
 
-  /** When each workspace's sbt starts. */
-  enum SbtStart:
-    /** At launch, to fetch the sources jars. */
-    case AtLaunch
-
-    /** On the workspace's first build call. */
-    case OnFirstCall
-
   /** Starts indexing every workspace in the background; `sbtStart` says when each workspace's sbt starts.
     *
     * Each workspace starts with the sources jars its last fetch saved in `cacheFolder`. Every fetch saves them again,
@@ -91,7 +64,7 @@ object Workspaces:
         for
           // Calls start this workspace's sbt one at a time.
           starting <- Meter.initMutex
-          build <- AtomicRef.init(Maybe.empty[BuildSources])
+          build <- AtomicRef.init(Maybe.empty[domain.BuildSources])
           listings <- AtomicRef.init(Map.empty[Path, Chunk[Path]])
           index <- SymbolIndex.init(path, Chunk(Scala3Language), BuildSources.files(path, build, listings))
           saved <- SavedJars.read(cacheFolder, path)
@@ -120,7 +93,7 @@ object Workspaces:
       path: Path,
       starting: Meter,
       start: Start,
-      build: AtomicRef[Maybe[BuildSources]],
+      build: AtomicRef[Maybe[domain.BuildSources]],
       fetched: Chunk[SourcesJar] => Unit < Async
   )(using Frame): (Testing, Reloading) < (Sync & Scope) =
     // `loaded` is set while loading too, since listing the sources calls `accept` again.

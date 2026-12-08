@@ -1,7 +1,7 @@
 package kometa.sbt
 
-import kometa.Platform
-import kometa.SourceEntry
+import kometa.domain.{ Platform, SourceEntry }
+import kometa.sbt.domain.{ BuildTargetId, Target }
 import kyo.*
 import kyo.test.*
 
@@ -19,7 +19,7 @@ class ModuleSourcesTest extends Test[Any]:
         |    {"uri":"file:/work/my%20dir/A.scala","kind":1,"generated":false}]}]}""".stripMargin
     val items = Json.decode[Sources](sources).map(_.items)
     val expected = Chunk(
-      ModuleSources(
+      domain.ModuleSources(
         core,
         Chunk(
           SourceEntry(Path("/work/core/src/main/scala"), isDirectory = true, generated = false),
@@ -38,7 +38,9 @@ class ModuleSourcesTest extends Test[Any]:
         |  {"uri":"file:/work/A.scala","kind":1,"generated":false}]}]}""".stripMargin
     val items = Json.decode[Sources](sources).map(_.items)
     val expected =
-      Chunk(ModuleSources(core, Chunk(SourceEntry(Path("/work/A.scala"), isDirectory = false, generated = false))))
+      Chunk(
+        domain.ModuleSources(core, Chunk(SourceEntry(Path("/work/A.scala"), isDirectory = false, generated = false)))
+      )
     assert(items == Result.succeed(expected), items.toString)
 
   "a file belongs to the module whose sources contain it, JVM first when shared" in:
@@ -47,8 +49,8 @@ class ModuleSourcesTest extends Test[Any]:
       Target(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false)
     )
     val sources = Chunk(
-      ModuleSources(coreJs, Chunk(directory("/work/core/shared/src"), directory("/work/core/js/src"))),
-      ModuleSources(core, Chunk(directory("/work/core/shared/src"), directory("/work/core/jvm/src")))
+      domain.ModuleSources(coreJs, Chunk(directory("/work/core/shared/src"), directory("/work/core/js/src"))),
+      domain.ModuleSources(core, Chunk(directory("/work/core/shared/src"), directory("/work/core/jvm/src")))
     )
     def owner(file: String): Maybe[String] = ModuleSources.moduleOf(Path(file), modules, sources).map(_.name)
     assert(owner("/work/core/shared/src/a/A.scala") == Present("core"))
@@ -68,8 +70,8 @@ class ModuleSourcesTest extends Test[Any]:
     val js = Target(coreJs, "coreJS", Platform.Js, "3.9.0", isSbtBuild = false, isTest = false)
     val native = Target(coreNative, "coreNative", Platform.Native, "3.9.0", isSbtBuild = false, isTest = false)
     val sources = Chunk(
-      ModuleSources(coreJs, Chunk(directory("/work/core/shared/src"))),
-      ModuleSources(coreNative, Chunk(directory("/work/core/shared/src")))
+      domain.ModuleSources(coreJs, Chunk(directory("/work/core/shared/src"))),
+      domain.ModuleSources(coreNative, Chunk(directory("/work/core/shared/src")))
     )
     def owner(modules: Chunk[Target]): Maybe[String] =
       ModuleSources.moduleOf(Path("/work/core/shared/src/A.scala"), modules, sources).map(_.name)
@@ -78,13 +80,13 @@ class ModuleSourcesTest extends Test[Any]:
 
   "an owner missing from modules gives Absent" in:
     val modules = Chunk(Target(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false))
-    val sources = Chunk(ModuleSources(coreJs, Chunk(directory("/work/core/js/src"))))
+    val sources = Chunk(domain.ModuleSources(coreJs, Chunk(directory("/work/core/js/src"))))
     assert(ModuleSources.moduleOf(Path("/work/core/js/src/A.scala"), modules, sources) == Absent)
 
   "generated directories own their files" in:
     val modules = Chunk(Target(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false))
     val generated = SourceEntry(Path("/work/core/target/src_managed/main"), isDirectory = true, generated = true)
-    val sources = Chunk(ModuleSources(core, Chunk(generated)))
+    val sources = Chunk(domain.ModuleSources(core, Chunk(generated)))
     val owner = ModuleSources.moduleOf(Path("/work/core/target/src_managed/main/A.scala"), modules, sources)
     assert(owner.map(_.name) == Present("core"))
 

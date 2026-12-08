@@ -2,9 +2,9 @@ package kometa.scala3
 
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
-import kometa.*
+import java.util.zip.{ ZipEntry, ZipOutputStream }
+import kometa.domain.*
+import kometa.scala3.domain.OutlinedJar
 import kyo.*
 import kyo.test.*
 import scala.util.Using

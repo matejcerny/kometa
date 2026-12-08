@@ -1,10 +1,7 @@
-package kometa.sbt
+package kometa.sbt.domain
 
-import kometa.Named
-import kometa.Platform
+import kometa.domain.{ Named, Platform }
 import kyo.*
-
-final case class BuildTargetId(uri: String) derives Schema, CanEqual
 
 /** A build target as Kometa shows it. `isSbtBuild` marks the build definition (`project/`), `isTest` a `Test`
   * configuration.
@@ -37,6 +34,3 @@ object Target:
     id.uri match
       case targetId(project) => Present(project)
       case _                 => Absent
-
-final case class UnsupportedBuildTarget(id: BuildTargetId, reason: String):
-  def message: String = s"Unsupported build target ${id.uri}: $reason"

@@ -1,5 +1,6 @@
 package kometa.server
 
+import kometa.server.domain.SbtStart
 import kyo.*
 
 object KometaServer:
@@ -16,7 +17,7 @@ object KometaServer:
     */
   def serve(
       workspaces: Chunk[Path],
-      sbtStart: Workspaces.SbtStart,
+      sbtStart: SbtStart,
       start: Workspaces.Start,
       shutdown: Workspaces.Shutdown,
       logFolder: Path,
@@ -35,7 +36,7 @@ object KometaServer:
 
   private[server] def serveStdio(
       folders: Chunk[Path],
-      sbtStart: Workspaces.SbtStart,
+      sbtStart: SbtStart,
       start: Workspaces.Start,
       shutdown: Workspaces.Shutdown,
       cacheFolder: Path

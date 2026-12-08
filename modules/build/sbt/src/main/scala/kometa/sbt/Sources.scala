@@ -1,7 +1,7 @@
 package kometa.sbt
 
-import kometa.SourceEntry
-import kometa.sbt.Protocol.*
+import kometa.domain.SourceEntry
+import kometa.sbt.domain.{ ModuleSources, SourcesResult }
 import kyo.*
 
 /** sbt's answer to the `bspBuildTargetSources` command. */

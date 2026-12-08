@@ -1,13 +1,11 @@
 package kometa.server
 
-import kometa.Module
+import kometa.domain.Module
+import kometa.server.domain.ListModulesInput as Input
 import kyo.*
-import kyo.McpHandler.ToolAnnotations
-import kyo.McpHandler.ToolOutcome
-import kyo.schema.doc
+import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
 
 private[server] object ListModules:
-  final case class Input(@doc("Name or path of the workspace.") workspace: String) derives Schema
 
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](

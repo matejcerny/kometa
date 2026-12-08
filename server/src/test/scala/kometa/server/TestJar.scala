@@ -2,8 +2,7 @@ package kometa.server
 
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
+import java.util.zip.{ ZipEntry, ZipOutputStream }
 import kyo.*
 import scala.util.Using
 

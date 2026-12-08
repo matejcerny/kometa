@@ -1,9 +1,7 @@
 package kometa.sbt
 
+import kometa.sbt.domain.ConnectionFailed
 import kyo.*
-
-/** sbt could not be reached, or its build failed to load. */
-final case class ConnectionFailed(message: String) derives CanEqual
 
 /** Starts and stops the workspace's sbt server with the `sbt` runner. */
 object SbtLauncher:
@@ -30,6 +28,4 @@ object SbtLauncher:
         if exitCode.isSuccess then Kyo.unit
         else Abort.fail(ConnectionFailed(s"`$command` failed with exit code ${exitCode.toInt}:\n$output"))
     yield ()
-    end for
-  end runSbt
 end SbtLauncher

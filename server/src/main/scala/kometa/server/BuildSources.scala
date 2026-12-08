@@ -1,17 +1,8 @@
 package kometa.server
 
-import kometa.BuildFailure
-import kometa.GitFailed
 import kometa.GitFiles
-import kometa.ScalaSources
-import kometa.SourceEntry
+import kometa.domain.{ BuildFailure, GitFailed, ScalaSources }
 import kyo.*
-
-/** The source entries of a loaded build's modules, except the sbt build's. Paths are real paths. */
-final private[server] case class BuildSources(scala3: Chunk[SourceEntry], scala2: Chunk[SourceEntry]):
-
-  /** Held by a Scala 2 module and by no other. */
-  def scala2Only(file: Path): Boolean = scala2.exists(_.contains(file)) && !scala3.exists(_.contains(file))
 
 private[server] object BuildSources:
 
@@ -20,7 +11,7 @@ private[server] object BuildSources:
     */
   def files(
       workspace: Path,
-      build: AtomicRef[Maybe[BuildSources]],
+      build: AtomicRef[Maybe[domain.BuildSources]],
       listings: AtomicRef[Map[Path, Chunk[Path]]]
   )(using Frame): Chunk[Path] < (Async & Abort[GitFailed]) =
     GitFiles
@@ -36,17 +27,17 @@ private[server] object BuildSources:
   def refresh(
       workspace: Path,
       sources: Chunk[ScalaSources] < (Async & Abort[BuildFailure]),
-      build: AtomicRef[Maybe[BuildSources]]
+      build: AtomicRef[Maybe[domain.BuildSources]]
   )(using Frame): Boolean < Async =
     Abort.recover[BuildFailure](failure =>
       Log.warn(s"Could not read the module sources of $workspace: ${failure.message}").andThen(false)
     ):
       sources.map: items =>
         val (scala2, scala3) = items.partition(_.scalaVersion.startsWith("2."))
-        build.set(Present(BuildSources(scala3.flatMap(_.entries), scala2.flatMap(_.entries)))).andThen(true)
+        build.set(Present(domain.BuildSources(scala3.flatMap(_.entries), scala2.flatMap(_.entries)))).andThen(true)
 
-  private def generated(workspace: Path, sources: BuildSources, listings: AtomicRef[Map[Path, Chunk[Path]]])(using
-      Frame
+  private def generated(workspace: Path, sources: domain.BuildSources, listings: AtomicRef[Map[Path, Chunk[Path]]])(
+      using Frame
   ): Chunk[Path] < Async =
     Kyo
       .foreach(sources.scala3.filter(_.generated)): entry =>

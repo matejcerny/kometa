@@ -1,17 +1,18 @@
 package kometa.sbt
 
-import kometa.BuildFailure
-import kometa.CompileStatus
-import kometa.Compiled
-import kometa.FileDiagnostics
-import kometa.LogLevel
-import kometa.ModuleTests
-import kometa.Platform
-import kometa.SourceEntry
-import kometa.TestStatus
-import kometa.Tested
-import kometa.server.FailedTest
+import kometa.domain.BuildFailure
+import kometa.domain.CompileStatus
+import kometa.domain.Compiled
+import kometa.domain.FileDiagnostics
+import kometa.domain.LogLevel
+import kometa.domain.ModuleTests
+import kometa.domain.Platform
+import kometa.domain.SourceEntry
+import kometa.domain.TestStatus
+import kometa.domain.Tested
+import kometa.sbt.domain.ConnectionFailed
 import kometa.server.JUnitReport
+import kometa.server.domain.FailedTest
 import kyo.*
 import kyo.test.*
 

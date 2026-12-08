@@ -1,10 +1,8 @@
 package kometa.server
 
-import kometa.LogLevel
-import kometa.LogLine
-import kometa.TestStatus
-import kometa.Tested
+import kometa.domain.{ LogLevel, LogLine, TestStatus, Tested }
 import kometa.server.Test as TestTool
+import kometa.server.domain.FailedTest
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
