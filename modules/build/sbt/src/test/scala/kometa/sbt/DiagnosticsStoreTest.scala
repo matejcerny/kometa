@@ -109,5 +109,5 @@ class DiagnosticsStoreTest extends Test[Any]:
       .toMap
 
   private def messagesByFile(stored: Chunk[FileDiagnostics]): Map[String, Chunk[String]] =
-    stored.map(file => file.fileUri.split('/').last -> file.diagnostics.map(_.message)).toMap
+    stored.map(file => file.fileUri.value.split('/').last -> file.diagnostics.map(_.message)).toMap
 end DiagnosticsStoreTest

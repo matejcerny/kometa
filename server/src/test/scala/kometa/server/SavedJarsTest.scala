@@ -1,6 +1,6 @@
 package kometa.server
 
-import kometa.domain.SourcesJar
+import kometa.domain.{ Artifact, SourcesJar, Version }
 import kyo.*
 import kyo.test.*
 
@@ -10,10 +10,10 @@ class SavedJarsTest extends Test[Any]:
   private val jars = Chunk(
     SourcesJar(
       Path("/coursier/cats-effect_3-3.7.1-sources.jar"),
-      artifact = "cats-effect_3",
-      version = Present("3.7.1")
+      artifact = Artifact("cats-effect_3"),
+      version = Present(Version("3.7.1"))
     ),
-    SourcesJar(Path("/lib/local-sources.jar"), artifact = "local", version = Absent)
+    SourcesJar(Path("/lib/local-sources.jar"), artifact = Artifact("local"), version = Absent)
   )
 
   "a written list reads back" in:

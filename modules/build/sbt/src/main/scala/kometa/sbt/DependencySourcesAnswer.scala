@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.SourcesJar
+import kometa.domain.{ FileUri, SourcesJar }
 import kometa.sbt.domain.DependencySourcesResult
 import kyo.*
 

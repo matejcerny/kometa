@@ -3,6 +3,7 @@ package kometa.server
 import kometa.Testing
 import kometa.domain.{
   BuildFailure,
+  ClassName,
   CompileStatus,
   Definition,
   GitFailed,
@@ -49,7 +50,7 @@ private[server] object Test:
                 case Present(owner) => ToolOutcome.error(s"$file is in ${owner.name}, not a test module.")
                 case Absent         => ToolOutcome.error(BuildTool.noModule(workspace, file, platform))
         case Right(Request(Target.Named(name, module), platform)) =>
-          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
             val testing = workspace.testing
             testing.modules.map: modules =>
               val selected = BuildTool
@@ -65,7 +66,7 @@ private[server] object Test:
                   )
               testOrFail(testing, progress, selected.map(everyTest), input)
         case Right(Request(Target.All(name), platform)) =>
-          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
             val testing = workspace.testing
             testing.modules.map: modules =>
               val selected = testModules(modules, platform)
@@ -80,7 +81,7 @@ private[server] object Test:
     val errors = errorLines(others)
     val (failed, logged) = failures match
       case Present(tests) =>
-        (tests.map(test => s"${test.className} > ${test.name}: ${test.message}"), classLists(errors)._2)
+        (tests.map(test => s"${test.className.value} > ${test.name}: ${test.message}"), classLists(errors)._2)
       case Absent => (Chunk.empty, errors)
     val messages = failed ++ logged
     val shown = messages.take(limit)
@@ -139,7 +140,7 @@ private[server] object Test:
       Frame
   ): Boolean < Async =
     // Only file scope names classes; the other scopes ask for `*`.
-    val classes = items.flatMap(_.classes).filter(_ != "*")
+    val classes = items.flatMap(_.classes).filter(_ != ClassName.All)
     if tested.status != TestStatus.Passed || classes.isEmpty then false
     else
       reportFolders(testing, items).map: folders =>
@@ -184,13 +185,13 @@ private[server] object Test:
       .map(_.map(_ / "test-reports"))
 
   /** The class names in sbt's `Failed tests:` and `Error during tests:` lists, and the lines outside the lists. */
-  private def classLists(errors: Chunk[String]): (Chunk[String], Chunk[String]) =
-    val (classes, others, _) = errors.foldLeft((Chunk.empty[String], Chunk.empty[String], false)):
+  private def classLists(errors: Chunk[String]): (Chunk[ClassName], Chunk[String]) =
+    val (classes, others, _) = errors.foldLeft((Chunk.empty[ClassName], Chunk.empty[String], false)):
       case ((classes, others, afterHeader), line) =>
         val lines = Chunk.from(line.linesIterator)
         if classListHeader.matches(line) then (classes, others, true)
         else if afterHeader && lines.forall(_.headOption.exists(_.isWhitespace)) then
-          (classes ++ lines.map(_.trim), others, false)
+          (classes ++ lines.map(line => ClassName(line.trim)), others, false)
         else (classes, others.append(line), false)
     (classes, others)
 
@@ -198,14 +199,14 @@ private[server] object Test:
     log.filter(_.level == LogLevel.Error).map(_.message)
 
   /** The classes and objects `file` defines; `testOnly` skips those that aren't tests. */
-  private def classesIn(workspace: Workspace, file: Path)(using Frame): Either[String, Chunk[String]] < Async =
+  private def classesIn(workspace: Workspace, file: Path)(using Frame): Either[String, Chunk[ClassName]] < Async =
     Abort.recover[GitFailed](failed => Left(failed.message)):
       workspace.index.refresh.map: snapshot =>
         val classes = snapshot.definitions
           .collect:
             case Definition(name, Kind.Class | Kind.Object, Location.Workspace(path), _, _)
                 if workspace.path / path == file =>
-              name
+              ClassName(name.value)
           .distinct
         Either.cond(classes.nonEmpty, classes, s"$file defines no class or object.")
 
@@ -216,5 +217,5 @@ private[server] object Test:
     platform.fold("test modules")(wanted => s"${BuildTool.platformName(wanted)} test modules")
 
   private def everyTest(modules: Chunk[Module]): Chunk[ModuleTests] =
-    modules.map(module => ModuleTests(module.id, Chunk("*")))
+    modules.map(module => ModuleTests(module.id, Chunk(ClassName.All)))
 end Test

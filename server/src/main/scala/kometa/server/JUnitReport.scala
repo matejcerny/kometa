@@ -1,5 +1,6 @@
 package kometa.server
 
+import kometa.domain.ClassName
 import kometa.server.domain.FailedTest
 import kyo.*
 import scala.io.Source
@@ -16,8 +17,8 @@ private[kometa] object JUnitReport:
     "^(sbt\\.(ForkMain\\$ForkError|internal\\.worker1\\.(ForkTestMain\\$ForkError|PersistedException)): )+".r
 
   /** Both names sbt gives a class's report, the second with `legacyTestReport`. */
-  def files(folder: Path, className: String): Chunk[Path] =
-    val name = className.replaceAll("\\s+", "-")
+  def files(folder: Path, className: ClassName): Chunk[Path] =
+    val name = className.value.replaceAll("\\s+", "-")
     Chunk(folder / s"TEST-$name.xml", folder / s"$name.xml")
 
   /** Whether the report at `file` was written at or after `start`; false when it's missing. */
@@ -36,7 +37,7 @@ private[kometa] object JUnitReport:
           testcase <- suite \ "testcase"
           problem <- testcase.child
           if problem.label == "failure" || problem.label == "error"
-        yield FailedTest(testcase \@ "classname", testcase \@ "name", message(problem))
+        yield FailedTest(ClassName(testcase \@ "classname"), testcase \@ "name", message(problem))
       )
 
   /** The throwable sbt printed, without its stack trace; the `message` attribute when sbt printed none. */

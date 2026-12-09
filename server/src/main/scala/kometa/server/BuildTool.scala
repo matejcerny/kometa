@@ -1,7 +1,7 @@
 package kometa.server
 
-import kometa.domain.{ BuildFailure, Module, Named, Platform }
-import kometa.server.domain.{ BuildToolInput as Input, Request, Target, Workspace }
+import kometa.domain.{ BuildFailure, Module, ModuleName, Named, Platform }
+import kometa.server.domain.{ BuildToolInput as Input, Request, Target, Workspace, WorkspaceName }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 
@@ -55,12 +55,12 @@ private[server] object BuildTool:
           workspace <- needs("workspace", input.workspace)
           module <- needs("module", input.module)
           _ <- takesNo("path" -> input.path)
-        yield Target.Named(workspace, module)
+        yield Target.Named(WorkspaceName(workspace), ModuleName(module))
       case "all" =>
         for
           workspace <- needs("workspace", input.workspace)
           _ <- takesNo("path" -> input.path, "module" -> input.module)
-        yield Target.All(workspace)
+        yield Target.All(WorkspaceName(workspace))
       case other => Left(s"Unknown scope: $other. Known: file, module, all.")
     for
       selected <- target
@@ -69,7 +69,7 @@ private[server] object BuildTool:
   end request
 
   /** The module named `name`. With `platform`, a name without a platform suffix may be that platform's base name. */
-  def named[M <: Named](modules: Chunk[M], name: String, platform: Maybe[Platform]): Either[String, Chunk[M]] =
+  def named[M <: Named](modules: Chunk[M], name: ModuleName, platform: Maybe[Platform]): Either[String, Chunk[M]] =
     platform match
       case Absent =>
         modules
@@ -84,12 +84,12 @@ private[server] object BuildTool:
         candidates.find(_.name == name) match
           case Some(module) => Right(Chunk(module))
           case None         =>
-            Platform.fromSuffix(name) match
+            Platform.fromSuffix(name.value) match
               case Present(suffix) if suffix != wanted =>
                 Left(s"$name names a ${platformName(suffix)} module, not $wantedName. $listing")
               case suffix =>
                 // A suffixed name is never a base name.
-                val matches = if suffix.isEmpty then candidates.filter(_.baseName == name) else Chunk.empty
+                val matches = if suffix.isEmpty then candidates.filter(_.baseName == name.value) else Chunk.empty
                 val count = if matches.isEmpty then "No" else "Several"
                 Either.cond(matches.size == 1, matches, s"$count $wantedName modules for $name. $listing")
   end named

@@ -1,5 +1,6 @@
 package kometa.sbt.domain
 
+import kometa.domain.FileUri
 import kyo.*
 
-private[sbt] final case class DependencySourcesItem(target: BuildTargetId, sources: Chunk[String]) derives Schema
+private[sbt] final case class DependencySourcesItem(target: BuildTargetId, sources: Chunk[FileUri]) derives Schema

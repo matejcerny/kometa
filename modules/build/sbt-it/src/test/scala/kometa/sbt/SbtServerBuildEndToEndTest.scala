@@ -1,15 +1,21 @@
 package kometa.sbt
 
+import kometa.domain.Artifact
 import kometa.domain.BuildFailure
+import kometa.domain.ClassName
 import kometa.domain.CompileStatus
 import kometa.domain.Compiled
 import kometa.domain.FileDiagnostics
+import kometa.domain.FileUri
 import kometa.domain.LogLevel
+import kometa.domain.ModuleName
 import kometa.domain.ModuleTests
 import kometa.domain.Platform
+import kometa.domain.ScalaVersion
 import kometa.domain.SourceEntry
 import kometa.domain.TestStatus
 import kometa.domain.Tested
+import kometa.domain.Version
 import kometa.sbt.domain.ConnectionFailed
 import kometa.server.JUnitReport
 import kometa.server.domain.FailedTest
@@ -134,10 +140,10 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       starts <- AtomicInt.init
       build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
       modules <- build.modules
-      root = modules.filter(_.name == "root")
+      root = modules.filter(_.name == ModuleName("root"))
       rootCompiled <- Kyo.foreach(root)(module => build.compile(Chunk(module.id), _ => Kyo.unit))
       // Proves lib is broken, so root's clean compile means lib was skipped.
-      lib = modules.filter(_.name == "lib")
+      lib = modules.filter(_.name == ModuleName("lib"))
       libCompiled <- Kyo.foreach(lib)(module => build.compile(Chunk(module.id), _ => Kyo.unit))
     yield
       val rootOutcome = rootCompiled.map(outcome(workspace))
@@ -146,7 +152,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(libOutcome == Chunk((false, typeMismatch)), libOutcome.toString)
 
   "test runs, their logged errors, and their JUnit reports".slow.timeout(10.minutes).ignoredOnNativeMac in:
-    val classes = Chunk(Chunk("PassingTest"), Chunk("FailingTest"), Chunk("*"))
+    val classes = Chunk(Chunk(ClassName("PassingTest")), Chunk(ClassName("FailingTest")), Chunk(ClassName.All))
     for
       workspace <- project
       testFolder = workspace / "lib" / "src" / "test" / "scala"
@@ -155,7 +161,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       _ <- write(testFolder / "FailingTest.scala", failingTest)
       starts <- AtomicInt.init
       build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
-      tests <- build.modules.map(_.filter(module => module.isTest && module.name == "lib-test"))
+      tests <- build.modules.map(_.filter(module => module.isTest && module.name == ModuleName("lib-test")))
       runs <- Kyo.foreach(classes): names =>
         build.test(tests.map(module => ModuleTests(module.id, names)), onLog = _ => Kyo.unit)
       folders <- build.outputPaths(tests.map(_.id))
@@ -170,7 +176,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(outcomes(0)(1).isEmpty && outcomes(1)(1).exists(_.trim == "FailingTest"), outcomes.toString)
       val message =
         "java.lang.AssertionError: \"fails\" in assert(1 == 2, \"one is not two\")\n// message: one is not two"
-      assert(failures == Chunk(Chunk(FailedTest("FailingTest", "fails", message))), failures.toString)
+      assert(failures == Chunk(Chunk(FailedTest(ClassName("FailingTest"), "fails", message))), failures.toString)
     end for
 
   "a reload, a broken build's error, the fix and the module sources".slow.timeout(10.minutes).ignoredOnNativeMac in:
@@ -192,7 +198,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(startCount == 1, startCount.toString)
       val libSources = SourceEntry(workspace / "lib" / "src" / "main" / "scala", isDirectory = true, generated = false)
       assert(
-        sources.map(_.scalaVersion).distinct == Chunk("3.9.0") && sources.exists(_.entries.contains(libSources)),
+        sources.map(_.scalaVersion).distinct == Chunk(ScalaVersion("3.9.0")) && sources.exists(_.entries.contains(libSources)),
         sources.toString
       )
       assert(broken.failure.exists(_.message.contains(s"${workspace / "build.sbt"}$loadError")), broken.toString)
@@ -208,10 +214,10 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       starts <- AtomicInt.init
       jars <- SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit).sourcesJars
     yield
-      val kyoTest = jars.filter(_.artifact == "kyo-test-api_3").map(_.version)
-      assert(kyoTest == Chunk(Present("1.0.0-RC7")), jars.toString)
+      val kyoTest = jars.filter(_.artifact == Artifact("kyo-test-api_3")).map(_.version)
+      assert(kyoTest == Chunk(Present(Version("1.0.0-RC7"))), jars.toString)
       assert(jars.map(_.path).distinct == jars.map(_.path), jars.toString)
-      assert(!jars.exists(_.artifact == "sbt"), jars.toString)
+      assert(!jars.exists(_.artifact == Artifact("sbt")), jars.toString)
 
   "a broken build fails to start, and a reload after the fix loads it".slow.timeout(10.minutes).ignoredOnNativeMac in:
     for
@@ -241,7 +247,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
         file <- diagnostics
         path = FileUri
           .toPath(file.fileUri)
-          .fold(file.fileUri): path =>
+          .fold(file.fileUri.value): path =>
             if path.parts.startsWith(workspace.parts) then path.parts.drop(workspace.parts.size).mkString("/")
             else path.toString
         diagnostic <- file.diagnostics
@@ -252,7 +258,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       Frame
   ): Chunk[Listed] < (Async & Abort[BuildFailure]) =
     SbtServerBuild(workspace, start(workspace, starts), accept = folders => accepted.set(folders)).modules.map:
-      modules => modules.map(module => (module.name, module.baseName, module.platform, module.isSbtBuild)).sortBy(_(0))
+      modules => modules.map(module => (module.name.value, module.baseName, module.platform, module.isSbtBuild)).sortBy(_(0))
 
   private def start(workspace: Path, starts: AtomicInt)(using Frame): Unit < (Async & Abort[BuildFailure]) =
     starts.incrementAndGet.andThen(

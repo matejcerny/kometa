@@ -65,6 +65,7 @@ lazy val langScala3 = (projectMatrix in file("modules/lang/scala3"))
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
 
 lazy val buildApi = (projectMatrix in file("modules/build/api"))
+  .dependsOn(core)
   .settings(name := "kometa-build-api", libraryDependencies ++= Seq(kyoCore, kyoSystem))
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)

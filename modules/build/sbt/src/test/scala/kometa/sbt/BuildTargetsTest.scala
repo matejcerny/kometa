@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.Platform
+import kometa.domain.{ ModuleName, Platform, ScalaVersion }
 import kometa.sbt.domain.{ BuildTargetId, Target, UnsupportedBuildTarget }
 import kyo.*
 import kyo.test.*
@@ -29,20 +29,20 @@ class BuildTargetsTest extends Test[Any]:
         |]}""".stripMargin
     modules(targets).map: result =>
       val expected = Chunk(
-        Target(core, "core", Platform.Jvm, "3.9.0", isSbtBuild = false, isTest = false),
+        Target(core, ModuleName("core"), Platform.Jvm, ScalaVersion("3.9.0"), isSbtBuild = false, isTest = false),
         Target(
           BuildTargetId("file:/work/#coreJS/Compile"),
-          "coreJS",
+          ModuleName("coreJS"),
           Platform.Js,
-          "3.9.0",
+          ScalaVersion("3.9.0"),
           isSbtBuild = false,
           isTest = false
         ),
         Target(
           BuildTargetId("file:/work/project/#work-build"),
-          "work-build",
+          ModuleName("work-build"),
           Platform.Jvm,
-          "3.7.4",
+          ScalaVersion("3.7.4"),
           isSbtBuild = true,
           isTest = false
         )

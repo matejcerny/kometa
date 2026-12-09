@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.SourcesJar
+import kometa.domain.{ Artifact, FileUri, SourcesJar, Version }
 import kyo.*
 
 object SourcesJarPath:
@@ -12,7 +12,7 @@ object SourcesJarPath:
   def parse(path: Path): SourcesJar =
     path.parts.reverse.toList match
       case file :: version :: artifact :: _ if file == s"$artifact-$version$suffix" =>
-        SourcesJar(path, artifact, Present(FileUri.percentDecode(version)))
+        SourcesJar(path, Artifact(artifact), Present(Version(FileUri.percentDecode(version))))
       case file :: "srcs" :: version :: artifact :: _ if file == s"$artifact$suffix" =>
-        SourcesJar(path, artifact, Present(FileUri.percentDecode(version)))
-      case _ => SourcesJar(path, path.name.getOrElse("").stripSuffix(suffix), Absent)
+        SourcesJar(path, Artifact(artifact), Present(Version(FileUri.percentDecode(version))))
+      case _ => SourcesJar(path, Artifact(path.name.getOrElse("").stripSuffix(suffix)), Absent)

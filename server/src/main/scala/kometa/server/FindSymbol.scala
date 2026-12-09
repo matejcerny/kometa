@@ -2,7 +2,7 @@ package kometa.server
 
 import java.util.Locale
 import kometa.Search
-import kometa.domain.{ Definition, FailedFile, GitFailed, Kind, Location }
+import kometa.domain.{ Definition, FailedFile, GitFailed, Kind, Location, SourceLine }
 import kometa.server.domain.{ DependencyMatches, FindSymbolInput as Input, Indexed, Workspace }
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
@@ -131,7 +131,7 @@ private[server] object FindSymbol:
         Hit(first, Chunk.from(copies))
   end collapsed
 
-  private def place(location: Location, line: Int, copies: Chunk[Location.Dependency]): String = location match
+  private def place(location: Location, line: SourceLine, copies: Chunk[Location.Dependency]): String = location match
     case Location.Workspace(path)   => s"$path:$line"
     case shown: Location.Dependency =>
       val also = if copies.isEmpty then "" else copies.map(copyName(shown, _)).mkString(" (also ", ", ", ")")
@@ -139,11 +139,11 @@ private[server] object FindSymbol:
 
   /** Only the version for another version of `shown`'s artifact. */
   private def copyName(shown: Location.Dependency, copy: Location.Dependency): String = copy.version match
-    case Present(version) if copy.artifact == shown.artifact => version
+    case Present(version) if copy.artifact == shown.artifact => version.value
     case _                                                   => coordinates(copy)
 
   private def coordinates(dependency: Location.Dependency): String =
-    dependency.artifact + dependency.version.fold("")(":" + _)
+    dependency.artifact.value + dependency.version.fold("")(":" + _.value)
 
   private def kindName(kind: Kind): String = kind.toString.toLowerCase(Locale.ROOT)
 end FindSymbol

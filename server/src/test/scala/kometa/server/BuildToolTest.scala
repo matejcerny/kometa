@@ -1,8 +1,8 @@
 package kometa.server
 
-import kometa.domain.{ Module as Listed, ModuleId, Platform }
+import kometa.domain.{ Module as Listed, ModuleId, ModuleName, Platform, ScalaVersion }
 import kometa.sbt.domain.{ BuildTargetId, Target }
-import kometa.server.domain.{ BuildToolInput, Request, Target as ToolTarget }
+import kometa.server.domain.{ BuildToolInput, Request, Target as ToolTarget, WorkspaceName }
 import kyo.*
 import kyo.test.*
 
@@ -14,14 +14,14 @@ class BuildToolTest extends Test[Any]:
       target: Maybe[String] = Absent
   ): Target =
     val id = BuildTargetId(s"file:/work/#${target.getOrElse(s"$name/Compile")}")
-    Target(id, name, platform, scalaVersion = "3.9.0", isSbtBuild, isTest = false)
+    Target(id, ModuleName(name), platform, scalaVersion = ScalaVersion("3.9.0"), isSbtBuild, isTest = false)
 
   private val core = module("core")
   private val coreJs = module("coreJS", Platform.Js)
   private val coreJvm = module("coreJVM")
   private val coreNative = module("coreNative", Platform.Native)
   private def listed(name: String, platform: Platform = Platform.Jvm, isSbtBuild: Boolean = false): Listed =
-    Listed(ModuleId(name), name, baseName = name, platform, isSbtBuild, isTest = false)
+    Listed(ModuleId(name), ModuleName(name), baseName = name, platform, isSbtBuild, isTest = false)
 
   private val listedCore = listed("core")
   private val listedCoreJs = listed("coreJS", Platform.Js)
@@ -36,8 +36,8 @@ class BuildToolTest extends Test[Any]:
       BuildTool.request(BuildToolInput(scope = "all", workspace = Present("work"), platform = Present("NATIVE")))
     assert(
       file == Right(Request(ToolTarget.File("A.scala"), platform = Absent)) &&
-        named == Right(Request(ToolTarget.Named("work", "core"), Present(Platform.Js))) &&
-        all == Right(Request(ToolTarget.All("work"), Present(Platform.Native))),
+        named == Right(Request(ToolTarget.Named(WorkspaceName("work"), ModuleName("core")), Present(Platform.Js))) &&
+        all == Right(Request(ToolTarget.All(WorkspaceName("work")), Present(Platform.Native))),
       s"$file\n$named\n$all"
     )
 
@@ -80,16 +80,16 @@ class BuildToolTest extends Test[Any]:
     assert(result == Left("Unknown platform: wasm. Known: JVM, JS, Native."), result.toString)
 
   "named finds the module by name" in:
-    assert(BuildTool.named(Chunk(core, coreJs), "coreJS", platform = Absent) == Right(Chunk(coreJs)))
+    assert(BuildTool.named(Chunk(core, coreJs), ModuleName("coreJS"), platform = Absent) == Right(Chunk(coreJs)))
 
   "an unknown module name is an error listing the known names, sorted" in:
-    val result = BuildTool.named(Chunk(coreJs, core), "app", platform = Absent)
+    val result = BuildTool.named(Chunk(coreJs, core), ModuleName("app"), platform = Absent)
     assert(result == Left("Unknown module: app. Known: core, coreJS."), result.toString)
 
   "with a platform, a module of that platform is found by its name" in:
-    val js = BuildTool.named(Chunk(core, coreJs), "coreJS", Present(Platform.Js))
-    val suffixedJvm = BuildTool.named(Chunk(coreJvm, coreJs), "coreJVM", Present(Platform.Jvm))
-    val unsuffixedJvm = BuildTool.named(Chunk(core, coreJs), "core", Present(Platform.Jvm))
+    val js = BuildTool.named(Chunk(core, coreJs), ModuleName("coreJS"), Present(Platform.Js))
+    val suffixedJvm = BuildTool.named(Chunk(coreJvm, coreJs), ModuleName("coreJVM"), Present(Platform.Jvm))
+    val unsuffixedJvm = BuildTool.named(Chunk(core, coreJs), ModuleName("core"), Present(Platform.Jvm))
     assert(
       js == Right(Chunk(coreJs)) && suffixedJvm == Right(Chunk(coreJvm)) && unsuffixedJvm == Right(Chunk(core)),
       s"$js\n$suffixedJvm\n$unsuffixedJvm"
@@ -97,9 +97,9 @@ class BuildToolTest extends Test[Any]:
 
   "with a platform, a name with another platform's suffix is rejected" in:
     val crossProject = Chunk(coreJvm, coreJs, coreNative)
-    val jvm = BuildTool.named(crossProject, "coreJVM", Present(Platform.Js))
-    val js = BuildTool.named(crossProject, "coreJS", Present(Platform.Jvm))
-    val native = BuildTool.named(crossProject, "coreNative", Present(Platform.Js))
+    val jvm = BuildTool.named(crossProject, ModuleName("coreJVM"), Present(Platform.Js))
+    val js = BuildTool.named(crossProject, ModuleName("coreJS"), Present(Platform.Jvm))
+    val native = BuildTool.named(crossProject, ModuleName("coreNative"), Present(Platform.Js))
     assert(
       jvm == Left("coreJVM names a JVM module, not JS. JS modules: coreJS.") &&
         js == Left("coreJS names a JS module, not JVM. JVM modules: coreJVM.") &&
@@ -113,11 +113,11 @@ class BuildToolTest extends Test[Any]:
     val kyoCoreJsIt = module("kyo-coreJS-it", Platform.Js, target = Present("kyo-coreJS/IntegrationTest"))
     val modules = Chunk(core, coreJs, coreJs213, coreJsTest, kyoCoreJsIt)
     val results = Chunk(
-      BuildTool.named(modules, "core", Present(Platform.Js)) -> coreJs,
-      BuildTool.named(Chunk(coreJvm, coreJs), "core", Present(Platform.Jvm)) -> coreJvm,
-      BuildTool.named(modules, "core2_13", Present(Platform.Js)) -> coreJs213,
-      BuildTool.named(modules, "core-test", Present(Platform.Js)) -> coreJsTest,
-      BuildTool.named(modules, "kyo-core-it", Present(Platform.Js)) -> kyoCoreJsIt
+      BuildTool.named(modules, ModuleName("core"), Present(Platform.Js)) -> coreJs,
+      BuildTool.named(Chunk(coreJvm, coreJs), ModuleName("core"), Present(Platform.Jvm)) -> coreJvm,
+      BuildTool.named(modules, ModuleName("core2_13"), Present(Platform.Js)) -> coreJs213,
+      BuildTool.named(modules, ModuleName("core-test"), Present(Platform.Js)) -> coreJsTest,
+      BuildTool.named(modules, ModuleName("kyo-core-it"), Present(Platform.Js)) -> kyoCoreJsIt
     )
     assert(results.forall((result, expected) => result == Right(Chunk(expected))), results.toString)
 
@@ -125,15 +125,15 @@ class BuildToolTest extends Test[Any]:
     val otherBuild =
       Target(
         BuildTargetId("file:/other/#coreJS/Compile"),
-        "coreJS",
+        ModuleName("coreJS"),
         Platform.Js,
-        "3.9.0",
+        ScalaVersion("3.9.0"),
         isSbtBuild = false,
         isTest = false
       )
-    val unknown = BuildTool.named(Chunk(core, coreJs), "app", Present(Platform.Js))
-    val suffixed = BuildTool.named(Chunk(core), "coreJS", Present(Platform.Js))
-    val several = BuildTool.named(Chunk(core, coreJs, otherBuild), "core", Present(Platform.Js))
+    val unknown = BuildTool.named(Chunk(core, coreJs), ModuleName("app"), Present(Platform.Js))
+    val suffixed = BuildTool.named(Chunk(core), ModuleName("coreJS"), Present(Platform.Js))
+    val several = BuildTool.named(Chunk(core, coreJs, otherBuild), ModuleName("core"), Present(Platform.Js))
     assert(
       unknown == Left("No JS modules for app. JS modules: coreJS.") &&
         suffixed == Left("No JS modules for coreJS. JS modules: none.") &&

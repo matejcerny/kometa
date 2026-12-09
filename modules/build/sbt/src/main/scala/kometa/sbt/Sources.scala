@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.SourceEntry
+import kometa.domain.{ FileUri, SourceEntry }
 import kometa.sbt.domain.{ ModuleSources, SourcesResult }
 import kyo.*
 

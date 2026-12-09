@@ -1,6 +1,6 @@
 package kometa.server
 
-import kometa.domain.{ LogLevel, LogLine, TestStatus, Tested }
+import kometa.domain.{ ClassName, LogLevel, LogLine, TestStatus, Tested }
 import kometa.server.Test as TestTool
 import kometa.server.domain.FailedTest
 import kyo.*
@@ -68,7 +68,7 @@ class TestTest extends Test[Any]:
       error("Failed tests:"),
       error("\tkometa.AlphaTest")
     )
-    val failures = Chunk(FailedTest("kometa.AlphaTest", "fails", "java.lang.AssertionError: one is not two"))
+    val failures = Chunk(FailedTest(ClassName("kometa.AlphaTest"), "fails", "java.lang.AssertionError: one is not two"))
     val outcome = TestTool.reply(Tested(TestStatus.Failed, log), Present(failures), limit = 10, fullMessages = false)
     val expected =
       """Tests failed: 1 failed test, 1 error logged
@@ -80,8 +80,8 @@ class TestTest extends Test[Any]:
   "the limit shows failed tests first, the header counting both kinds" in:
     val log = Chunk(error("boom"), error("Failed tests:"), error("\tkometa.AlphaTest"))
     val failures = Chunk(
-      FailedTest("kometa.AlphaTest", "first", "one"),
-      FailedTest("kometa.AlphaTest", "second", "two")
+      FailedTest(ClassName("kometa.AlphaTest"), "first", "one"),
+      FailedTest(ClassName("kometa.AlphaTest"), "second", "two")
     )
     val outcome = TestTool.reply(Tested(TestStatus.Failed, log), Present(failures), limit = 1, fullMessages = false)
     val expected = "Tests failed: 2 failed tests, 1 error logged (showing 1 failed test)\nkometa.AlphaTest > first: one"

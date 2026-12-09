@@ -1,11 +1,7 @@
 package kometa.server.domain
 
-import kometa.Compilation
-import kometa.ModuleListing
-import kometa.Reloading
-import kometa.SymbolIndex
-import kometa.Testing
 import kometa.domain.SourcesJar
+import kometa.{ Compilation, ModuleListing, Reloading, SymbolIndex, Testing }
 import kyo.*
 
 /** `name` is the folder name, unique among the workspaces. `listing` answers list-modules, `compilation` the compile
@@ -13,7 +9,7 @@ import kyo.*
   * lists them.
   */
 final case class Workspace(
-    name: String,
+    name: WorkspaceName,
     path: Path,
     index: SymbolIndex,
     listing: ModuleListing,

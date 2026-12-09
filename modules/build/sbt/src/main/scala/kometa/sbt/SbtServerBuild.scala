@@ -5,6 +5,7 @@ import kometa.domain.{
   CompileStatus,
   Compiled,
   FileDiagnostics,
+  FileUri,
   LogLevel,
   LogLine,
   Module,
@@ -441,11 +442,11 @@ object SbtServerBuild:
   /** sbt's `reply` says only e.g. `Type error in expression`, so each error `published` follows it as a line. */
   private[sbt] def reloadFailure(reply: String, published: Chunk[FileDiagnostics]): String =
     val errors = published.flatMap: file =>
-      val location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
+      val location = FileUri.toPath(file.fileUri).fold(file.fileUri.value)(_.toString)
       file.diagnostics
         .filter(_.severity == Severity.Error)
         .map: diagnostic =>
-          s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: ${diagnostic.message}"
+          s"$location:${diagnostic.start.line.oneBased}:${diagnostic.start.character.oneBased}: ${diagnostic.message}"
     (reply +: errors).mkString("\n")
 
   /** Handles envelopes in wire order, so a reply can't overtake the notifications before it. Repairs `null` results. */

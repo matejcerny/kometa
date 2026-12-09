@@ -1,5 +1,6 @@
 package kometa.sbt
 
+import kometa.domain.FileUri
 import kometa.sbt.domain.OutputPathsResult
 import kyo.*
 

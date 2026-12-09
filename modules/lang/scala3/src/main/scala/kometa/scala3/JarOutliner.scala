@@ -18,7 +18,7 @@ object JarOutliner:
   /** Scala 2's own jars have no `_2.x` suffix. */
   private val scala2Jars = Set("scala-library", "scala-reflect", "scala-compiler")
 
-  def outline(jar: Path, artifact: String, version: Maybe[String])(using
+  def outline(jar: Path, artifact: Artifact, version: Maybe[Version])(using
       Frame
   ): OutlinedJar < (Sync & Abort[FileSystemException]) =
     val dialect = this.dialect(artifact, version)
@@ -29,14 +29,15 @@ object JarOutliner:
             .from(zip.entries.asScala.filter(_.getName.endsWith(".scala")))
             .map: entry =>
               val text = Using.resource(zip.getInputStream(entry))(stream => String(stream.readAllBytes(), UTF_8))
-              val location = Location.Dependency(jar, artifact, version, entry.getName)
-              Scala3Language.outline(location, text, dialect).left.map(FailedEntry(entry.getName, _))
+              val location = Location.Dependency(jar, artifact, version, JarEntry(entry.getName))
+              Scala3Language.outline(location, text, dialect).left.map(FailedEntry(JarEntry(entry.getName), _))
           val (failures, definitions) = outlined.partitionMap(identity)
           OutlinedJar(definitions.flatten, failures)
   end outline
 
   // Scala 2.13 syntax also parses every 2.12 jar we tried.
-  private def dialect(artifact: String, version: Maybe[String]): Dialect =
-    val scala2 = scala2Suffix.matches(artifact) || (scala2Jars(artifact) && version.exists(_.startsWith("2.")))
+  private def dialect(artifact: Artifact, version: Maybe[Version]): Dialect =
+    val scala2 = scala2Suffix.matches(artifact.value) ||
+      (scala2Jars(artifact.value) && version.exists(_.value.startsWith("2.")))
     if scala2 then dialects.Scala213 else dialects.Scala3
 end JarOutliner

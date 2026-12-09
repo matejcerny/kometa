@@ -1,24 +1,32 @@
 package kometa.sbt
 
 import kometa.domain.{
+  Artifact,
   BuildFailure,
+  ClassName,
+  ColumnIndex,
   CompileStatus,
   Compiled,
   Diagnostic,
   FileDiagnostics,
+  FileUri,
+  LineIndex,
   LogLevel,
   LogLine,
   Module,
   ModuleId,
+  ModuleName,
   ModuleTests,
   Platform,
   Position,
   ScalaSources,
+  ScalaVersion,
   Severity,
   SourceEntry,
   SourcesJar,
   TestStatus,
-  Tested
+  Tested,
+  Version
 }
 import kometa.sbt.FakeSbtServer.Run
 import kometa.sbt.domain.Address
@@ -67,7 +75,12 @@ class SbtServerBuildTest extends Test[Any]:
 
   private val failure = "(lib / Compile / compileIncremental) Compilation failed"
 
-  private val typeMismatch = Diagnostic(Position(0, 29), Position(0, 30), Severity.Error, "Found: Int")
+  private val typeMismatch = Diagnostic(
+    Position(LineIndex(0), ColumnIndex(29)),
+    Position(LineIndex(0), ColumnIndex(30)),
+    Severity.Error,
+    "Found: Int"
+  )
 
   /** The `bspBuildTargetCompile` command compiling `fragments`' targets. */
   private def compileCommand(fragments: String*): String =
@@ -90,7 +103,14 @@ class SbtServerBuildTest extends Test[Any]:
         .run[BuildFailure](build(workspace).modules)
         .map: result =>
           def module(id: String, name: String, baseName: String, platform: Platform): Module =
-            Module(moduleId(id), name, baseName, platform, isSbtBuild = id == "root-build", id.endsWith("/Test"))
+            Module(
+              moduleId(id),
+              ModuleName(name),
+              baseName,
+              platform,
+              isSbtBuild = id == "root-build",
+              id.endsWith("/Test")
+            )
           val expected = Chunk(
             module("lib/Compile", "lib", baseName = "lib", Platform.Jvm),
             module("lib/Test", "lib-test", baseName = "lib-test", Platform.Jvm),
@@ -145,7 +165,7 @@ class SbtServerBuildTest extends Test[Any]:
       compile(workspace, "lib/Compile").map: result =>
         val expected = (
           Compiled(CompileStatus.Error, loggedErrors = Chunk.empty),
-          Chunk(FileDiagnostics("file:/work/#lib/Compile", "file:///work/lib/Lib.scala", Chunk(typeMismatch)))
+          Chunk(FileDiagnostics("file:/work/#lib/Compile", FileUri("file:///work/lib/Lib.scala"), Chunk(typeMismatch)))
         )
         assert(result == Result.succeed(expected), result.toString)
 
@@ -232,7 +252,7 @@ class SbtServerBuildTest extends Test[Any]:
         passed <- AtomicRef.init(Chunk.empty[LogLine])
         result <- Abort.run[BuildFailure](
           build(workspace).test(
-            Chunk(ModuleTests(moduleId("lib/Test"), Chunk("LibTest", "OtherTest"))),
+            Chunk(ModuleTests(moduleId("lib/Test"), Chunk(ClassName("LibTest"), ClassName("OtherTest")))),
             onLog = line => passed.updateAndGet(_.append(line)).unit
           )
         )
@@ -254,7 +274,7 @@ class SbtServerBuildTest extends Test[Any]:
     withSbt(Map(testCommand("*") -> run)): workspace =>
       Abort
         .run[BuildFailure](
-          build(workspace).test(Chunk(ModuleTests(moduleId("lib/Test"), Chunk("*"))), onLog = _ => ())
+          build(workspace).test(Chunk(ModuleTests(moduleId("lib/Test"), Chunk(ClassName.All))), onLog = _ => ())
         )
         .map: result =>
           val expected = Tested(TestStatus.Failed, Chunk(LogLine(LogLevel.Error, "own")))
@@ -394,7 +414,10 @@ class SbtServerBuildTest extends Test[Any]:
         .map: result =>
           def folder(name: String): Chunk[SourceEntry] =
             Chunk(SourceEntry(Path(s"/work/lib/$name"), isDirectory = true, generated = false))
-          val expected = Chunk(ScalaSources("3.9.0", folder("jvm/src")), ScalaSources("3.9.0", folder("js/src")))
+          val expected = Chunk(
+            ScalaSources(ScalaVersion("3.9.0"), folder("jvm/src")),
+            ScalaSources(ScalaVersion("3.9.0"), folder("js/src"))
+          )
           assert(result == Result.succeed(expected), result.toString)
 
   "sources jars are every module's but the sbt build's, each jar once".ignoredOnNativeMac in:
@@ -409,8 +432,8 @@ class SbtServerBuildTest extends Test[Any]:
         .run[BuildFailure](build(workspace).sourcesJars)
         .map: result =>
           val expected = Chunk(
-            SourcesJar(Path(catsCore), "cats-core_3", Present("2.13.0")),
-            SourcesJar(Path(munit), "munit_3", Present("1.0.0"))
+            SourcesJar(Path(catsCore), Artifact("cats-core_3"), Present(Version("2.13.0"))),
+            SourcesJar(Path(munit), Artifact("munit_3"), Present(Version("1.0.0")))
           )
           assert(result == Result.succeed(expected), result.toString)
 
@@ -470,8 +493,10 @@ class SbtServerBuildTest extends Test[Any]:
 
   "a failed reload's message lists the published errors of every file, skipping warnings, a non-file URI as it is" in:
     def file(uri: String, diagnostics: (Severity, String)*): FileDiagnostics =
-      val placed = diagnostics.map((severity, message) => Diagnostic(Position(0, 0), Position(0, 1), severity, message))
-      FileDiagnostics("file:/work/project/#root-build", uri, Chunk.from(placed))
+      val placed = diagnostics.map((severity, message) =>
+        Diagnostic(Position(LineIndex(0), ColumnIndex(0)), Position(LineIndex(0), ColumnIndex(1)), severity, message)
+      )
+      FileDiagnostics("file:/work/project/#root-build", FileUri(uri), Chunk.from(placed))
     val published = Chunk(
       file("file:/work/build.sbt", Severity.Warning -> "unused", Severity.Error -> "not found: foo"),
       file("file:/work/project/Deps.scala", Severity.Error -> "not found: bar"),
@@ -496,7 +521,7 @@ class SbtServerBuildTest extends Test[Any]:
   private def test(workspace: Path, classes: String*)(using Frame): Result[BuildFailure, TestStatus] < Async =
     Abort.run[BuildFailure](
       build(workspace)
-        .test(Chunk(ModuleTests(moduleId("lib/Test"), Chunk.from(classes))), onLog = _ => ())
+        .test(Chunk(ModuleTests(moduleId("lib/Test"), Chunk.from(classes.map(ClassName(_))))), onLog = _ => ())
         .map(_.status)
     )
 

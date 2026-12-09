@@ -1,13 +1,13 @@
 package kometa.server
 
-import kometa.domain.{ Module, ModuleId, Platform }
+import kometa.domain.{ Module, ModuleId, ModuleName, Platform }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
 
 class ListModulesTest extends Test[Any]:
   private def module(name: String, platform: Platform, isSbtBuild: Boolean = false): Module =
-    Module(ModuleId(name), name, baseName = name, platform, isSbtBuild, isTest = false)
+    Module(ModuleId(name), ModuleName(name), baseName = name, platform, isSbtBuild, isTest = false)
 
   "each module is a line with its name and platform, sorted by name" in:
     val modules =

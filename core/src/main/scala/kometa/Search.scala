@@ -28,9 +28,9 @@ object Search:
       for
         definition <- definitions
         if kinds.isEmpty || kinds.contains(definition.kind)
-        matched <- rank(definition.name.toLowerCase(Locale.ROOT), needle, definition.location)
+        matched <- rank(definition.name.value.toLowerCase(Locale.ROOT), needle, definition.location)
       yield
-        val matchesCase = rank(definition.name, query, definition.location).contains(matched)
+        val matchesCase = rank(definition.name.value, query, definition.location).contains(matched)
         ((matched.ordinal, !matchesCase, origin(definition.location)), definition)
     ranked.sortBy((order, _) => order).take(limit).map((_, definition) => definition)
   end apply

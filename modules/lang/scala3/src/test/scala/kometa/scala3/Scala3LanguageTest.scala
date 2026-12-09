@@ -83,7 +83,16 @@ class Scala3LanguageTest extends Test[Any]:
       .map: definitions =>
         val signature =
           "private[kometa] def parse[A](text: String, strict: Boolean)(using Ordering[A]): Either[String, A]"
-        val expected = Chunk(Definition("parse", Kind.Method, Location.Workspace(path), line = 3, signature))
+        val expected =
+          Chunk(
+            Definition(
+              DefinitionName("parse"),
+              Kind.Method,
+              Location.Workspace(path),
+              line = SourceLine(3),
+              Signature(signature)
+            )
+          )
         assert(definitions == expected, definitions.toString)
 
   "a match type is joined onto one line" in:
@@ -210,7 +219,7 @@ class Scala3LanguageTest extends Test[Any]:
     Scala3Language
       .outline(path, text)
       .map: definitions =>
-        val actual = definitions.filter(_.kind == Kind.Given).map(_.name.stripPrefix("Instances."))
+        val actual = definitions.filter(_.kind == Kind.Given).map(_.name.value.stripPrefix("Instances."))
         val wrong = cases
           .zipAll(actual, ("", ""), "")
           .collect:
@@ -222,7 +231,7 @@ class Scala3LanguageTest extends Test[Any]:
     Scala3Language
       .outline(path, text)
       .map: definitions =>
-        val names = definitions.map(_.name)
+        val names = definitions.map(_.name.value)
         assert(names.lastOption.contains("Instances.given_Show_Int.show"), names.toString)
 
   "an anonymous given keeps its type as the signature and its line" in:
@@ -232,18 +241,18 @@ class Scala3LanguageTest extends Test[Any]:
       .map: definitions =>
         val expected = Chunk(
           Definition(
-            "Instances.given_Ordering_Version",
+            DefinitionName("Instances.given_Ordering_Version"),
             Kind.Given,
             Location.Workspace(path),
-            line = 2,
-            "given Ordering[Version]"
+            line = SourceLine(2),
+            Signature("given Ordering[Version]")
           ),
           Definition(
-            "Instances.given_Ordering_Int",
+            DefinitionName("Instances.given_Ordering_Int"),
             Kind.Given,
             Location.Workspace(path),
-            line = 3,
-            "given Ordering[Int]"
+            line = SourceLine(3),
+            Signature("given Ordering[Int]")
           )
         )
         assert(definitions.drop(1) == expected, definitions.toString)

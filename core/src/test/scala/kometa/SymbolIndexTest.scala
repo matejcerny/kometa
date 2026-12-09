@@ -2,7 +2,17 @@ package kometa
 
 import java.util.concurrent.atomic.AtomicInteger
 import kometa.TestRepository.*
-import kometa.domain.{ Definition, FailedFile, IndexSnapshot, Kind, Location, ParseError }
+import kometa.domain.{
+  Definition,
+  DefinitionName,
+  FailedFile,
+  IndexSnapshot,
+  Kind,
+  Location,
+  ParseError,
+  Signature,
+  SourceLine
+}
 import kyo.*
 import kyo.test.*
 
@@ -145,9 +155,15 @@ class SymbolIndexTest extends Test[Any]:
       else Chunk.from(text.linesIterator.zipWithIndex.map((name, index) => definition(name, line = index + 1)))
 
   private def definition(name: String, line: Int): Definition =
-    Definition(name, Kind.Method, Location.Workspace(Path(source)), line, s"def $name")
+    Definition(
+      DefinitionName(name),
+      Kind.Method,
+      Location.Workspace(Path(source)),
+      SourceLine(line),
+      Signature(s"def $name")
+    )
 
-  private def names(snapshot: IndexSnapshot): Chunk[String] = snapshot.definitions.map(_.name)
+  private def names(snapshot: IndexSnapshot): Chunk[String] = snapshot.definitions.map(_.name.value)
 
   private def awaitParses(language: FakeLanguage, count: Int)(using Frame): Unit < Async =
     if language.parses.get >= count then Kyo.unit

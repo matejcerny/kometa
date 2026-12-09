@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.Platform
+import kometa.domain.{ FileUri, ModuleName, Platform }
 import kometa.sbt.domain.{
   BuildTarget,
   SbtBuildTarget,
@@ -28,7 +28,7 @@ object BuildTargets:
       Abort.get(Structure.decode[A](data).mapFailure(error => unsupported(error.getMessage)))
     def module(scala: ScalaBuildTarget, isSbtBuild: Boolean): Target < Abort[UnsupportedBuildTarget] =
       platform(scala.platform).map: platform =>
-        val name = target.displayName.getOrElse(target.id.uri)
+        val name = ModuleName(target.displayName.getOrElse(target.id.uri))
         Target(target.id, name, platform, scala.scalaVersion, isSbtBuild, isTest = target.tags.contains("test"))
     def platform(code: Int): Platform < Abort[UnsupportedBuildTarget] = code match
       // sbt reports every target as JVM.

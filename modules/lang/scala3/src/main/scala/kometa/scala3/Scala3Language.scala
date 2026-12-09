@@ -45,7 +45,13 @@ object Scala3Language extends LanguageModule:
     def define(name: Name, kind: Kind, header: Tree): Definition = defineAs(name.value, name, kind, header)
 
     def defineAs(simpleName: String, name: Name, kind: Kind, header: Tree): Definition =
-      Definition(qualify(owner, simpleName), kind, location, name.pos.startLine + 1, signature(header))
+      Definition(
+        DefinitionName(qualify(owner, simpleName)),
+        kind,
+        location,
+        SourceLine(name.pos.startLine + 1),
+        Signature(signature(header))
+      )
 
     def members(simpleName: String, template: Template): List[Definition] =
       template.body.stats.flatMap(definitions(location, qualify(owner, simpleName), _))
@@ -102,7 +108,9 @@ object Scala3Language extends LanguageModule:
           case method            => List(method)
         methods
           .flatMap(definitions(location, owner, _))
-          .map(method => method.copy(kind = Kind.Extension, signature = s"extension $clause ${method.signature}"))
+          .map(method =>
+            method.copy(kind = Kind.Extension, signature = Signature(s"extension $clause ${method.signature}"))
+          )
       case method: Defn.Def =>
         List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods), body = unimplemented)))
       case method: Decl.Def => List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods))))

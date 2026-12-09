@@ -1,8 +1,8 @@
 package kometa.server
 
 import kometa.TestRepository.*
-import kometa.domain.{ BuildFailure, SourcesJar }
-import kometa.sbt.{ FakeSbtServer, FileUri, ignoredOnNativeMac }
+import kometa.domain.{ Artifact, BuildFailure, FileUri, SourcesJar, Version }
+import kometa.sbt.{ FakeSbtServer, ignoredOnNativeMac }
 import kometa.server.domain.SbtStart
 import kyo.*
 import kyo.test.*
@@ -159,7 +159,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- workspace.listing.modules
       after <- workspace.index.refresh
     yield
-      val names = Chunk(before, after).map(_.definitions.map(_.name).sorted)
+      val names = Chunk(before, after).map(_.definitions.map(_.name.value).sorted)
       assert(names == Chunk(Chunk("Alpha", "Beta", "Delta"), Chunk("Alpha", "Delta", "Gamma")), names.toString)
 
   "the index adds the build's sources on the first listing, or on an import-build".ignoredOnNativeMac in:
@@ -192,7 +192,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- workspaces.all(1).reloading.reload
       after <- Kyo.foreach(workspaces.all)(_.index.refresh)
     yield
-      val names = (before ++ after).map(_.definitions.map(_.name).sorted)
+      val names = (before ++ after).map(_.definitions.map(_.name.value).sorted)
       val gitOnly = Chunk("Alpha", "Beta")
       val loaded = Chunk("Alpha", "Gamma")
       assert(names == Chunk(gitOnly, gitOnly, loaded, loaded), names.toString)
@@ -221,7 +221,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- Kyo.foreachDiscard(workspaces.all)(_.listing.modules)
       after <- Kyo.foreach(workspaces.all)(_.index.refresh)
     yield
-      val names = after.map(_.definitions.map(_.name).sorted)
+      val names = after.map(_.definitions.map(_.name.value).sorted)
       assert(reloaded.isFailure, reloaded.toString)
       assert(names == Chunk.fill(2)(Chunk("Alpha", "Gamma")), names.toString)
 
@@ -252,7 +252,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- Kyo.foreachDiscard(workspaces.all)(_.listing.modules)
       after <- Kyo.foreach(workspaces.all)(_.index.refresh)
     yield
-      val names = after.map(_.definitions.map(_.name).sorted)
+      val names = after.map(_.definitions.map(_.name.value).sorted)
       assert(listed.isFailure && reloaded.isFailure, s"$listed $reloaded")
       assert(names == Chunk.fill(2)(Chunk("Alpha", "Gamma")), names.toString)
 
@@ -272,7 +272,10 @@ class WorkspacesTest extends Test[Any]:
       reloaded <- polled(versions)(_ != loaded)
     yield
       assert(before.isEmpty, before.toString)
-      assert(loaded == Chunk(Present("3.7.1")) && reloaded == Chunk(Present("3.7.2")), s"$loaded $reloaded")
+      assert(
+        loaded == Chunk(Present(Version("3.7.1"))) && reloaded == Chunk(Present(Version("3.7.2"))),
+        s"$loaded $reloaded"
+      )
     end for
 
   "after a failed fetch, the next listing fetches the sources jars again".ignoredOnNativeMac in:
@@ -295,7 +298,7 @@ class WorkspacesTest extends Test[Any]:
       fetched <- polled(Abort.run[BuildFailure](workspace.listing.modules).andThen(workspace.sourcesJars.get))(
         _.nonEmpty
       )
-    yield assert(fetched.map(_.version) == Chunk(Present("3.7.1")), fetched.toString)
+    yield assert(fetched.map(_.version) == Chunk(Present(Version("3.7.1"))), fetched.toString)
 
   "fetches run one at a time, so the last import-build's jars win".ignoredOnNativeMac in:
     for
@@ -319,7 +322,7 @@ class WorkspacesTest extends Test[Any]:
       // Gives a second fetch, if one runs alongside, time to ask.
       _ <- Async.sleep(200.millis)
       _ <- released.release
-      versions <- polled(workspace.sourcesJars.get.map(_.map(_.version)))(_ == Chunk(Present("3.7.2")))
+      versions <- polled(workspace.sourcesJars.get.map(_.map(_.version)))(_ == Chunk(Present(Version("3.7.2"))))
       order <- events.get
     yield assert(order == Chunk("asked 3.7.1", "answered 3.7.1", "asked 3.7.2"), s"$order $versions")
 
@@ -349,7 +352,7 @@ class WorkspacesTest extends Test[Any]:
       cache <- Path.run(Path.tempDir("kometa-cache"))
       jarPath <- Path.run(Path.temp("kometa", "-sources.jar"))
       _ <- TestJar.write(jarPath, "cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
-      jar = SourcesJar(jarPath, artifact = "cats-effect_3", version = Present("3.7.1"))
+      jar = SourcesJar(jarPath, artifact = Artifact("cats-effect_3"), version = Present(Version("3.7.1")))
       _ <- SavedJars.write(cache, repository, Chunk(jar))
       workspaces <- initWorkspacesIn(cache, Chunk(repository))
       started <- workspaces.all.head.sourcesJars.get
@@ -365,7 +368,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- workspaces.all.head.listing.modules
       relaunched = Scope.run(initWorkspacesIn(cache, Chunk(repository)).map(_.all.head.sourcesJars.get))
       started <- polled(relaunched)(_.nonEmpty)
-    yield assert(started.map(_.version) == Chunk(Present("3.7.1")), started.toString)
+    yield assert(started.map(_.version) == Chunk(Present(Version("3.7.1"))), started.toString)
 
   "at launch, sbt starts and the workspace fetches the sources jars without a build call".ignoredOnNativeMac in:
     for
@@ -385,7 +388,7 @@ class WorkspacesTest extends Test[Any]:
       startedIn <- started.get
     yield
       assert(startedIn == Chunk(repository), startedIn.toString)
-      assert(fetched.map(_.version) == Chunk(Present("3.7.1")), fetched.toString)
+      assert(fetched.map(_.version) == Chunk(Present(Version("3.7.1"))), fetched.toString)
 
   "a generated folder that cannot be listed keeps its files' last good definitions and names them".ignoredOnNativeMac in:
     for
@@ -402,7 +405,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- chmod(repository, target = "target/managed", mode = "000")
       denied <- workspace.index.refresh
     yield
-      assert(denied.definitions.map(_.name) == Chunk("Gamma"), denied.toString)
+      assert(denied.definitions.map(_.name.value) == Chunk("Gamma"), denied.toString)
       assert(denied.failedFiles.map(_.path) == Chunk(Path("target/managed/Gamma.scala")), denied.toString)
 
   "a generated subfolder that cannot be listed keeps the folder's last good definitions".ignoredOnNativeMac in:
@@ -420,7 +423,7 @@ class WorkspacesTest extends Test[Any]:
       _ <- chmod(repository, target = "target/managed/nested", mode = "000")
       denied <- workspace.index.refresh
     yield
-      assert(denied.definitions.map(_.name).sorted == Chunk("Alpha", "Gamma"), denied.toString)
+      assert(denied.definitions.map(_.name.value).sorted == Chunk("Alpha", "Gamma"), denied.toString)
       assert(denied.failedFiles.map(_.path) == Chunk(Path("target/managed/nested/Gamma.scala")), denied.toString)
 
   /** Workspaces caching in a fresh folder. */

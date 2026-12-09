@@ -14,4 +14,4 @@ enum Location derives CanEqual:
     * @param entry
     *   the file inside `jar`, e.g. `cats/effect/IO.scala`
     */
-  case Dependency(jar: Path, artifact: String, version: Maybe[String], entry: String)
+  case Dependency(jar: Path, artifact: Artifact, version: Maybe[Version], entry: JarEntry)

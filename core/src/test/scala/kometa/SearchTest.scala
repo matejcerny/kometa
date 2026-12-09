@@ -1,6 +1,6 @@
 package kometa
 
-import kometa.domain.{ Definition, Kind, Location }
+import kometa.domain.{ Artifact, Definition, DefinitionName, JarEntry, Kind, Location, Signature, SourceLine, Version }
 import kyo.*
 import kyo.test.*
 
@@ -70,9 +70,21 @@ class SearchTest extends Test[Any]:
     assert(found == many.take(50), found.size.toString)
 
   private def dependency(name: String): Definition =
-    val location = Location.Dependency(Path("/cats-effect.jar"), "cats-effect_3", Present("3.7.1"), "IO.scala")
-    Definition(name, Kind.Class, location, line = 1, signature = name)
+    val location =
+      Location.Dependency(
+        Path("/cats-effect.jar"),
+        Artifact("cats-effect_3"),
+        Present(Version("3.7.1")),
+        JarEntry("IO.scala")
+      )
+    Definition(DefinitionName(name), Kind.Class, location, line = SourceLine(1), signature = Signature(name))
 
   private def definition(name: String, kind: Kind, path: String = "src/A.scala"): Definition =
-    Definition(name, kind, Location.Workspace(Path(path)), line = 1, signature = name)
+    Definition(
+      DefinitionName(name),
+      kind,
+      Location.Workspace(Path(path)),
+      line = SourceLine(1),
+      signature = Signature(name)
+    )
 end SearchTest

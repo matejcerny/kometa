@@ -4,7 +4,7 @@ import kometa.domain.{ BuildFailure, SourcesJar }
 import kometa.sbt.SbtServerBuild
 import kometa.sbt.domain.ConnectionFailed
 import kometa.scala3.Scala3Language
-import kometa.server.domain.{ SbtStart, Workspace }
+import kometa.server.domain.{ SbtStart, Workspace, WorkspaceName }
 import kometa.{ Reloading, SymbolIndex, Testing }
 import kyo.*
 
@@ -19,7 +19,7 @@ final class Workspaces private (val all: Chunk[Workspace]):
 
   /** The workspace with this name, or whose folder this path leads to. */
   def find(nameOrPath: String)(using Frame): Maybe[Workspace] < Sync =
-    all.find(_.name == nameOrPath) match
+    all.find(_.name.value == nameOrPath) match
       case Some(named) => Present(named)
       case None        =>
         Abort.recover[FileSystemException](_ => Absent)(
@@ -73,7 +73,16 @@ object Workspaces:
           fetched = (fresh: Chunk[SourcesJar]) =>
             jars.set(fresh).andThen(SavedJars.write(cacheFolder, path, fresh)).andThen(dependencies.use(path, fresh))
           (sbtBuild, reloading) <- sbtServer(path, starting, start, build, fetched)
-        yield Workspace(path.name.getOrElse(path.toString), path, index, sbtBuild, sbtBuild, sbtBuild, reloading, jars)
+        yield Workspace(
+          WorkspaceName(path.name.getOrElse(path.toString)),
+          path,
+          index,
+          sbtBuild,
+          sbtBuild,
+          sbtBuild,
+          reloading,
+          jars
+        )
       _ <- sbtStart match
         case SbtStart.AtLaunch    => Kyo.foreachDiscard(all)(workspace => Fiber.init(loadAtLaunch(workspace)).unit)
         case SbtStart.OnFirstCall => Kyo.unit

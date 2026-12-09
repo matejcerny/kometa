@@ -9,4 +9,10 @@ package kometa.domain
   * @param signature
   *   the declaration without its body, e.g. `def flatMap[B](f: A => IO[B]): IO[B]`
   */
-final case class Definition(name: String, kind: Kind, location: Location, line: Int, signature: String) derives CanEqual
+final case class Definition(
+    name: DefinitionName,
+    kind: Kind,
+    location: Location,
+    line: SourceLine,
+    signature: Signature
+) derives CanEqual

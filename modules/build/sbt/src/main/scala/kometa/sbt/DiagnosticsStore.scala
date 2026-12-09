@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.{ Diagnostic, FileDiagnostics, Severity }
+import kometa.domain.{ Diagnostic, FileDiagnostics, FileUri, Severity }
 import kometa.sbt.DiagnosticsStore.*
 import kometa.sbt.domain.{ BuildTargetId, Diagnostic as WireDiagnostic, PublishDiagnosticsParams }
 import kyo.*
@@ -28,7 +28,7 @@ final class DiagnosticsStore private (entries: AtomicRef[Map[Key, Chunk[Diagnost
 end DiagnosticsStore
 
 object DiagnosticsStore:
-  private type Key = (BuildTargetId, String)
+  private type Key = (BuildTargetId, FileUri)
 
   def init(using Frame): DiagnosticsStore < Sync =
     AtomicRef.init(Map.empty[Key, Chunk[Diagnostic]]).map(DiagnosticsStore(_))

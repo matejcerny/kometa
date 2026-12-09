@@ -1,5 +1,6 @@
 package kometa.sbt.domain
 
+import kometa.domain.FileUri
 import kyo.*
 
-private[sbt] final case class OutputPathItem(uri: String) derives Schema
+private[sbt] final case class OutputPathItem(uri: FileUri) derives Schema

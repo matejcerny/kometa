@@ -1,9 +1,17 @@
 package kometa.server
 
 import kometa.Search
-import kometa.domain.{ Definition, Kind, Location, SourcesJar }
+import kometa.domain.{ Definition, DefinitionName, Kind, Location, Signature, SourcesJar }
 import kometa.scala3.JarOutliner
-import kometa.server.domain.{ CacheKey, CachedDefinition, CachedJar, DependencyMatches }
+import kometa.server.domain.{
+  CacheKey,
+  CachedDefinition,
+  CachedJar,
+  DependencyMatches,
+  ModifiedMs,
+  OutlineVersion,
+  SizeBytes
+}
 import kyo.*
 import kyo.Path.PathStat
 
@@ -23,7 +31,7 @@ trait DependencyIndex:
 
 object DependencyIndex:
   /** Name, kind and signature. */
-  type CopyKey = (String, Kind, String)
+  type CopyKey = (DefinitionName, Kind, Signature)
 
   /** Copies of one definition in several jars, as in two versions of one artifact, share a key. */
   def copyKey(definition: Definition): CopyKey = (definition.name, definition.kind, definition.signature)
@@ -35,7 +43,7 @@ object DependencyIndex:
   final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]])
 
   /** Bump when an unchanged jar's outline changes. */
-  private val outlineVersion = 1
+  private val outlineVersion = OutlineVersion(1)
 
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")
@@ -112,7 +120,8 @@ object DependencyIndex:
       val name = jar.path.name.getOrElse("jar").stripSuffix(".jar")
       // Jars of the same name in other folders get other files.
       val file = folder / s"$name-${jar.path.toString.hashCode.toHexString}.json"
-      val key = CacheKey(outlineVersion, jar.path.toString, stamp.sizeBytes, stamp.lastModifiedMs)
+      val key =
+        CacheKey(outlineVersion, jar.path.toString, SizeBytes(stamp.sizeBytes), ModifiedMs(stamp.lastModifiedMs))
       cached(file, key).map:
         case Present(cachedJar) =>
           cachedJar.definitions.map: definition =>

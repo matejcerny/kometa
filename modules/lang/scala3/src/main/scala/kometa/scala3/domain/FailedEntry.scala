@@ -1,8 +1,8 @@
 package kometa.scala3.domain
 
-import kometa.domain.ParseError
+import kometa.domain.{ JarEntry, ParseError }
 
 /** @param entry
   *   the file inside the jar, e.g. `cats/effect/IO.scala`
   */
-final case class FailedEntry(entry: String, error: ParseError) derives CanEqual
+final case class FailedEntry(entry: JarEntry, error: ParseError) derives CanEqual

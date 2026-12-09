@@ -15,8 +15,16 @@ class DependencyIndexTest extends Test[Any]:
       first <- index.search(Chunk(jar), query = "IO", kinds = Set.empty, limit = Search.DefaultLimit)
       found <- indexed(index, Chunk(jar), query = "IO")
     yield
-      val location = Location.Dependency(jar.path, jar.artifact, jar.version, entry = "cats/effect/IO.scala")
-      val expected = Chunk(Definition("cats.effect.IO", Kind.Class, location, line = 3, "class IO"))
+      val location = Location.Dependency(jar.path, jar.artifact, jar.version, entry = JarEntry("cats/effect/IO.scala"))
+      val expected = Chunk(
+        Definition(
+          DefinitionName("cats.effect.IO"),
+          Kind.Class,
+          location,
+          line = SourceLine(3),
+          Signature("class IO")
+        )
+      )
       assert(first == DependencyMatches(Chunk.empty, pending = 1), first.toString)
       assert(found == expected, found.toString)
 
@@ -28,7 +36,7 @@ class DependencyIndexTest extends Test[Any]:
       index <- DependencyIndex.init(cache)
       _ <- indexed(index, Chunk(catsEffect, fs2), query = "IO")
       found <- indexed(index, Chunk(fs2), query = "IO")
-    yield assert(found.map(_.name) == Chunk("fs2.io.IO"), found.toString)
+    yield assert(found.map(_.name.value) == Chunk("fs2.io.IO"), found.toString)
 
   "the limit counts a definition's copies in several jars once" in:
     for
@@ -38,7 +46,7 @@ class DependencyIndexTest extends Test[Any]:
       _ <- indexed(index, jars, query = "IO")
       found <- index.search(jars, query = "IO", kinds = Set.empty, limit = 1)
     yield
-      val names = found.definitions.map(_.name)
+      val names = found.definitions.map(_.name.value)
       assert(names == Chunk("cats.effect.IO", "cats.effect.IO"), found.toString)
 
   "a new index reads an unchanged jar from the cache" in:
@@ -54,7 +62,7 @@ class DependencyIndexTest extends Test[Any]:
       found <- DependencyIndex.init(cache).map(indexed(_, Chunk(jar), query = "IO"))
     yield
       assert(replaced == stamp, s"$stamp $replaced")
-      assert(found.map(_.name) == Chunk("cats.effect.IO"), found.toString)
+      assert(found.map(_.name.value) == Chunk("cats.effect.IO"), found.toString)
 
   "a changed jar is indexed again, by a new index and by the one that indexed it" in:
     for
@@ -149,7 +157,7 @@ class DependencyIndexTest extends Test[Any]:
   private def write(entries: (String, String)*)(using Frame): SourcesJar < (Sync & Scope & Abort[FileSystemException]) =
     Path
       .run(Path.temp("kometa", "-sources.jar"))
-      .map(path => SourcesJar(path, artifact = "cats-effect_3", version = Present("3.7.1")))
+      .map(path => SourcesJar(path, artifact = Artifact("cats-effect_3"), version = Present(Version("3.7.1"))))
       .map(jar => replace(jar, entries*).andThen(jar))
 
   /** Overwrites `jar` to hold only `entries`. */

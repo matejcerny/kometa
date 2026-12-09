@@ -1,6 +1,16 @@
 package kometa.server
 
-import kometa.domain.{ CompileStatus, Compiled, Diagnostic, FileDiagnostics, Position, Severity }
+import kometa.domain.{
+  ColumnIndex,
+  CompileStatus,
+  Compiled,
+  Diagnostic,
+  FileDiagnostics,
+  FileUri,
+  LineIndex,
+  Position,
+  Severity
+}
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -106,7 +116,7 @@ class CompileTest extends Test[Any]:
   private def compiled(status: CompileStatus): Compiled = Compiled(status, loggedErrors = Chunk.empty)
 
   private def file(name: String, diagnostics: Diagnostic*): FileDiagnostics =
-    FileDiagnostics("file:/work/#core/Compile", s"file:///work/$name", Chunk.from(diagnostics))
+    FileDiagnostics("file:/work/#core/Compile", FileUri(s"file:///work/$name"), Chunk.from(diagnostics))
 
   private def error(line: Int, message: String): Diagnostic = diagnostic(line, Severity.Error, message)
 
@@ -117,7 +127,7 @@ class CompileTest extends Test[Any]:
   private def hint(line: Int, message: String): Diagnostic = diagnostic(line, Severity.Hint, message)
 
   private def diagnostic(line: Int, severity: Severity, message: String): Diagnostic =
-    Diagnostic(Position(line, 0), Position(line, 1), severity, message)
+    Diagnostic(Position(LineIndex(line), ColumnIndex(0)), Position(LineIndex(line), ColumnIndex(1)), severity, message)
 
   private def text(outcome: ToolOutcome): String =
     outcome.content.collect { case McpContent.Text(text, _) => text }.mkString

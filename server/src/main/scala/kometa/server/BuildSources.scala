@@ -33,7 +33,7 @@ private[server] object BuildSources:
       Log.warn(s"Could not read the module sources of $workspace: ${failure.message}").andThen(false)
     ):
       sources.map: items =>
-        val (scala2, scala3) = items.partition(_.scalaVersion.startsWith("2."))
+        val (scala2, scala3) = items.partition(_.scalaVersion.isScala2)
         build.set(Present(domain.BuildSources(scala3.flatMap(_.entries), scala2.flatMap(_.entries)))).andThen(true)
 
   private def generated(workspace: Path, sources: domain.BuildSources, listings: AtomicRef[Map[Path, Chunk[Path]]])(

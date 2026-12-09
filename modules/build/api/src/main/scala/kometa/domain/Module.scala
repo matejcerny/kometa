@@ -5,7 +5,7 @@ package kometa.domain
   */
 final case class Module(
     id: ModuleId,
-    name: String,
+    name: ModuleName,
     baseName: String,
     platform: Platform,
     isSbtBuild: Boolean,

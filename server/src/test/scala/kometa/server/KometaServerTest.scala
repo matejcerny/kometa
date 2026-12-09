@@ -1,10 +1,10 @@
 package kometa.server
 
 import kometa.TestRepository.*
-import kometa.domain.BuildFailure
+import kometa.domain.{ BuildFailure, FileUri }
 import kometa.sbt.FakeSbtServer.Run
 import kometa.sbt.domain.ConnectionFailed
-import kometa.sbt.{ FakeSbtServer, FileUri, ignoredOnNativeMac }
+import kometa.sbt.{ FakeSbtServer, ignoredOnNativeMac }
 import kometa.server.domain.SbtStart
 import kyo.*
 import kyo.test.*

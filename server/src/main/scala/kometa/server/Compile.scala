@@ -2,8 +2,7 @@ package kometa.server
 
 import java.util.Locale
 import kometa.Compilation
-import kometa.domain.{ BuildFailure, CompileStatus, Compiled, FileDiagnostics, Module, Severity }
-import kometa.sbt.FileUri
+import kometa.domain.{ BuildFailure, CompileStatus, Compiled, FileDiagnostics, FileUri, Module, Severity }
 import kometa.server.domain.{ BuildToolInput as Input, Request, Target }
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
@@ -36,13 +35,13 @@ private[server] object Compile:
                 val selected = owner.map(Chunk(_)).toOption.toRight(BuildTool.noModule(workspace, file, platform))
                 compileOrFail(compilation, progress, selected, input)
         case Right(Request(Target.Named(name, module), platform)) =>
-          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
             val compilation = workspace.compilation
             compilation.modules.map(all =>
               compileOrFail(compilation, progress, BuildTool.named(all, module, platform), input)
             )
         case Right(Request(Target.All(name), platform)) =>
-          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
             val compilation = workspace.compilation
             compilation.modules.map(all =>
               compileOrFail(compilation, progress, BuildTool.ofPlatform(all, platform), input)
@@ -64,17 +63,17 @@ private[server] object Compile:
       val all =
         for
           file <- diagnostics
-          location = FileUri.toPath(file.fileUri).fold(file.fileUri)(_.toString)
+          location = FileUri.toPath(file.fileUri).fold(file.fileUri.value)(_.toString)
           diagnostic <- file.diagnostics
         yield (location, diagnostic)
       all.distinct
     val placed = located
       .filter((_, diagnostic) => diagnostic.severity != Severity.Hint)
       .sortBy((location, diagnostic) =>
-        (diagnostic.severity.ordinal, location, diagnostic.start.line, diagnostic.start.character)
+        (diagnostic.severity.ordinal, location, diagnostic.start.line.value, diagnostic.start.character.value)
       )
       .map: (location, diagnostic) =>
-        val place = s"$location:${diagnostic.start.line + 1}:${diagnostic.start.character + 1}: "
+        val place = s"$location:${diagnostic.start.line.oneBased}:${diagnostic.start.character.oneBased}: "
         line(place, diagnostic.severity, diagnostic.message)
     val listed = compiled.loggedErrors.map(line(place = "", Severity.Error, _)) ++ placed
     val shown = listed.take(limit)
