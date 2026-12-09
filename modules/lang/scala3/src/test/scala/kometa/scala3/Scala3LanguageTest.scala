@@ -322,6 +322,22 @@ class Scala3LanguageTest extends Test[Any]:
         val names = definitions.map(_.name)
         assert(names == Chunk("Outer", "Outer.method", "Outer.value"), names.toString)
 
+  "a colon body indented like its leading-dot line parses" in:
+    val text =
+      """class Suite:
+        |  "a test".slow
+        |    .ignoredOnNativeMac in:
+        |    val value = 1
+        |    assert(value == 1)
+        |
+        |  def helper: Int = 1
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.map(definition => (definition.name, definition.line))
+        assert(actual == Chunk(("Suite", SourceLine(1)), ("Suite.helper", SourceLine(7))), actual.toString)
+
   "scripts and the sbt build are not handled" in:
     val paths = Chunk("src/A.scala", "modules/project/A.scala", "A.sc", "build.sbt", "project/Build.scala")
     val handled = paths.filter(path => Scala3Language.handles(Path(path)))

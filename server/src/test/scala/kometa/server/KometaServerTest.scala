@@ -400,7 +400,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "test compiles the named test module, runs all its tests, and shows sbt's summary and errors".ignoredOnNativeMac in:
+  "test compiles the named test module, runs all its tests, and shows sbt's errors".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(real)
       logs = Chunk(
@@ -418,7 +418,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository))))
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val text = "Tests failed: 1 error logged\nFailed: Total 2, Failed 1, Errors 0, Passed 1\nalpha failed: boom"
+      val text = "Tests failed: 1 error logged\nalpha failed: boom"
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
@@ -552,7 +552,6 @@ class KometaServerTest extends Test[Any]:
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       val text =
         """Tests failed: 2 failed tests
-          |failed: total 3, failed 1, errors 1, passed 1, cached 0
           |a.AlphaTest > fails: java.lang.AssertionError: one is not two
           |a.BetaTest > crashes: boom""".stripMargin
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
@@ -577,7 +576,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository))))
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val text = "Tests failed: 2 errors logged\nFailed: Total 3, Failed 2, Errors 0, Passed 1\nFailed tests:\n" +
+      val text = "Tests failed: 2 errors logged\nFailed tests:\n" +
         "\ta.AlphaTest\n\ta.BetaTest"
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")
@@ -606,7 +605,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(toolCall("test", arguments))(serve(Chunk(repository))))
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val text = "Tests failed: 1 failed test\nFailed: Total 1, Failed 1, Errors 0, Passed 0\n" +
+      val text = "Tests failed: 1 failed test\n" +
         "a.AlphaTest > fails: one is not two"
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")

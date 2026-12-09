@@ -3,6 +3,7 @@ package kometa.scala3
 import kometa.*
 import kometa.domain.*
 import kyo.*
+import scala.annotation.tailrec
 import scala.meta.{ Stat, * }
 import scala.util.control.Exception.catching
 
@@ -25,6 +26,7 @@ object Scala3Language extends LanguageModule:
       .opt(parse(location, text, dialect))
       .getOrElse(Left(ParseError("nested too deeply")))
 
+  @tailrec
   private def parse(location: Location, text: String, dialect: Dialect): Either[ParseError, Chunk[Definition]] =
     val input = Input.String(text)
     val parsed = dialect(input).parse[Source] match
@@ -36,7 +38,30 @@ object Scala3Language extends LanguageModule:
       case Parsed.Success(source) =>
         Right(Chunk.from(source.stats.flatMap(definitions(location, owner = "", _)(using dialect))))
       case error: Parsed.Error =>
-        Left(ParseError(s"${error.pos.startLine + 1}:${error.pos.startColumn + 1}: ${error.message}"))
+        deeperColonBody(text, error) match
+          case Present(fixed) => parse(location, fixed, dialect)
+          case Absent         =>
+            Left(ParseError(s"${error.pos.startLine + 1}:${error.pos.startColumn + 1}: ${error.message}"))
+  end parse
+
+  /** Scalameta wants a colon body deeper than its leading-dot line; dotc doesn't. */
+  private def deeperColonBody(text: String, error: Parsed.Error): Maybe[String] =
+    def indent(line: String): Int = line.takeWhile(_.isWhitespace).length
+    val lines = text.split("\n", -1).toVector
+    val colonLine = error.pos.startLine
+    val dotIndent = indent(lines(colonLine))
+    val statementIndent =
+      lines.take(colonLine).reverseIterator.find(line => !line.isBlank && !line.trim.startsWith(".")).map(indent)
+    val following = lines.drop(colonLine + 1)
+    val bodyIndent = following.find(!_.isBlank).fold(0)(indent)
+    val applies = error.message == "expected fewer-braces method body" && lines(colonLine).trim.startsWith(".") &&
+      statementIndent.exists(start => start < bodyIndent && bodyIndent <= dotIndent)
+    Maybe.when(applies):
+      val (body, rest) = following.span(line => line.isBlank || indent(line) >= bodyIndent)
+      val shift = " " * (dotIndent + 2 - bodyIndent)
+      (lines.take(colonLine + 1) ++ body.map(line => if line.isBlank then line else shift + line) ++ rest)
+        .mkString("\n")
+  end deeperColonBody
 
   /** @param owner
     *   the enclosing package or definition, empty at the top level

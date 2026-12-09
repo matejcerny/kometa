@@ -23,9 +23,9 @@ import kyo.McpHandler.ToolOutcome
 
 /** `test`. */
 private[server] object Test:
-  // sbt 1: `Passed: Total 2, …`; sbt 2: `failed: total 4, …`.
+  // sbt 1 and 2.0: `Passed: Total 2, …`; sbt 2.1+: `failed: total 4, …`.
   private val summaryLine = "(?i)(passed|failed|error): total \\d+".r
-  // sbt 1: `Failed tests:`; sbt 2: `failed tests:`. The next line lists the classes, one indented per line.
+  // sbt 1 and 2.0: `Failed tests:`; sbt 2.1+: `failed tests:`. The next line lists the classes, one indented per line.
   private val classListHeader = "(?i)(failed tests|error during tests):".r
 
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
@@ -73,11 +73,12 @@ private[server] object Test:
               val found = Either.cond(selected.nonEmpty, selected, s"No ${testModulesLabel(platform)}.")
               testOrFail(testing, progress, found.map(everyTest), input)
 
-  /** The outcome, sbt's message when it failed the request, every summary line sbt logged, then at most `limit`
-    * messages: each of `failures`, then the other error lines. Without `failures`, every other error line.
+  /** The outcome, sbt's message when it failed the request, then at most `limit` messages: each of `failures`, then the
+    * error lines that aren't sbt's summaries. Without `failures`, every such error line.
     */
   def reply(tested: Tested, failures: Maybe[Chunk[FailedTest]], limit: Int, fullMessages: Boolean): ToolOutcome =
-    val (summaries, others) = tested.log.partition(line => summaryLine.findPrefixOf(line.message).isDefined)
+    // sbt 2.1+ counts classes in its summaries, not tests.
+    val others = tested.log.filter(line => summaryLine.findPrefixOf(line.message).isEmpty)
     val errors = errorLines(others)
     val (failed, logged) = failures match
       case Present(tests) =>
@@ -104,8 +105,7 @@ private[server] object Test:
     val sbtMessage = tested.status match
       case TestStatus.Rejected(message) => Chunk(message)
       case _                            => Chunk.empty
-    val lines = sbtMessage ++ summaries.map(_.message) ++
-      shown.map(message => if fullMessages then message else Compile.cut(message))
+    val lines = sbtMessage ++ shown.map(message => if fullMessages then message else Compile.cut(message))
     ToolOutcome.ok(McpContent.Text((header +: lines).mkString("\n")))
   end reply
 
