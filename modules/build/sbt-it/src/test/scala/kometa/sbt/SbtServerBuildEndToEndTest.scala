@@ -3,14 +3,18 @@ package kometa.sbt
 import kometa.domain.Artifact
 import kometa.domain.BuildFailure
 import kometa.domain.ClassName
+import kometa.domain.CommandStatus
 import kometa.domain.CompileStatus
 import kometa.domain.Compiled
 import kometa.domain.FileDiagnostics
 import kometa.domain.FileUri
+import kometa.domain.FormatStatus
+import kometa.domain.Formatted
 import kometa.domain.LogLevel
 import kometa.domain.ModuleName
 import kometa.domain.ModuleTests
 import kometa.domain.Platform
+import kometa.domain.Ran
 import kometa.domain.ScalaVersion
 import kometa.domain.SourceEntry
 import kometa.domain.TestStatus
@@ -57,6 +61,19 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
     "import kyo.test.*\n\nclass FailingTest extends Test[Any]:\n  \"fails\" in assert(1 == 2, \"one is not two\")\n"
 
   private val brokenLib = "object Lib:\n  val number: Int = \"one\"\n"
+
+  private val unformattedLib = "object Lib:\n  val number:Int=1\n"
+
+  private val formattedLib = "object Lib:\n  val number: Int = 1\n"
+
+  // Braces, as sbt 1 compiles the build with Scala 2.12.
+  private val unformattedExtra = "object Extra {\n  val number:Int=1\n}\n"
+
+  private val formattedExtra = "object Extra {\n  val number: Int = 1\n}\n"
+
+  private val unformattedOther = "object Other {\n  val number:Int=1\n}\n"
+
+  private val formattedOther = "object Other {\n  val number: Int = 1\n}\n"
 
   // The string literal in `brokenLib`, zero-based.
   private val typeMismatch = Chunk("lib/src/main/scala/Lib.scala:1:20 Error")
@@ -151,6 +168,88 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       val libOutcome = libCompiled.map(outcome(workspace))
       assert(libOutcome == Chunk((false, typeMismatch)), libOutcome.toString)
 
+  "a failing command, the same after the fix, and an unknown command".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      file = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
+      // A source no other build compiled, so sbt 2 can't reuse a cached failure.
+      _ <- write(file, s"object Lib:\n  val number: Int = \"${workspace.name.getOrElse("")}\"\n")
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      broken <- build.runCommand("lib/compile", onProgress = _ => Kyo.unit)
+      _ <- write(file, "object Lib:\n  val number: Int = 1\n")
+      fixed <- build.runCommand("lib/compile", onProgress = _ => Kyo.unit)
+      unknown <- build.runCommand("notACommand", onProgress = _ => Kyo.unit)
+    yield
+      val failed = CommandStatus.Failed("(lib / Compile / compileIncremental) Compilation failed")
+      val outcomes = Chunk(broken, fixed, unknown).map((ran, diagnostics) => (ran, located(workspace, diagnostics)))
+      val expected = Chunk(
+        (Ran(failed, loggedErrors = Chunk.empty), typeMismatch),
+        (Ran(CommandStatus.Finished, loggedErrors = Chunk.empty), Chunk.empty[String]),
+        (Ran(CommandStatus.Rejected, loggedErrors = Chunk.empty), Chunk.empty[String])
+      )
+      assert(outcomes == expected, outcomes.toString)
+
+  "an interrupted task reading input is cancelled, freeing sbt".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    // Transient, so sbt 2 doesn't cache it.
+    val ask = "\n@transient lazy val ask = taskKey[Unit](\"ask\")\n" +
+      "root / ask := { IO.touch(baseDirectory.value / \"asking\"); println(scala.io.StdIn.readLine()) }\n"
+    for
+      workspace <- project
+      _ <- write(workspace / "build.sbt", buildSbt + ask)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      asking <- Fiber.init(build.runCommand("root/ask", onProgress = _ => Kyo.unit))
+      _ <- Async.timeout(5.minutes)(untilExists(workspace / "asking"))
+      interrupted <- asking.interrupt
+      next <- Abort.run[Timeout](Async.timeout(1.minute)(build.runCommand("lib/compile", onProgress = _ => Kyo.unit)))
+      startCount <- starts.get
+    yield
+      val status = next.map(_(0).status)
+      assert(
+        interrupted && status == Result.succeed(CommandStatus.Finished) && startCount == 1,
+        s"$interrupted $status $startCount"
+      )
+
+  "a lib file and a build file format alone, then the whole workspace".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- formattable
+      lib = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
+      extra = workspace / "project" / "Extra.scala"
+      other = workspace / "project" / "Other.scala"
+      _ <- write(lib, unformattedLib)
+      _ <- write(extra, unformattedExtra)
+      _ <- write(other, unformattedOther)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      file <- build.format(Chunk(lib), onProgress = _ => Kyo.unit)
+      afterFile <- Kyo.foreach(Chunk(lib, extra))(read)
+      buildFile <- build.format(Chunk(extra), onProgress = _ => Kyo.unit)
+      afterBuildFile <- Kyo.foreach(Chunk(extra, other))(read)
+      _ <- write(lib, unformattedLib)
+      all <- build.formatAll(onProgress = _ => Kyo.unit)
+      afterAll <- Kyo.foreach(Chunk(lib, other))(read)
+    yield
+      val finished = Formatted(FormatStatus.Finished, loggedErrors = Chunk.empty)
+      assert(file == finished && buildFile == finished && all == finished, s"$file $buildFile $all")
+      assert(afterFile == Chunk(formattedLib, unformattedExtra), afterFile.toString)
+      assert(afterBuildFile == Chunk(formattedExtra, unformattedOther), afterBuildFile.toString)
+      assert(afterAll == Chunk(formattedLib, formattedOther), afterAll.toString)
+
+  "without sbt-scalafmt, formatting reports the plugin missing".slow.timeout(10.minutes).ignoredOnNativeMac in:
+    for
+      workspace <- project
+      lib = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
+      _ <- write(lib, unformattedLib)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      file <- build.format(Chunk(lib), onProgress = _ => Kyo.unit)
+      all <- build.formatAll(onProgress = _ => Kyo.unit)
+      text <- read(lib)
+    yield
+      val missing = Formatted(FormatStatus.PluginMissing, loggedErrors = Chunk.empty)
+      assert(file == missing && all == missing && text == unformattedLib, s"$file $all $text")
+
   "test runs, their logged errors, and their JUnit reports".slow.timeout(10.minutes).ignoredOnNativeMac in:
     val classes = Chunk(Chunk(ClassName("PassingTest")), Chunk(ClassName("FailingTest")), Chunk(ClassName.All))
     for
@@ -242,17 +341,19 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
   private def outcome(
       workspace: Path
   )(compiled: Compiled, diagnostics: Chunk[FileDiagnostics]): (Boolean, Chunk[String]) =
-    val located =
-      for
-        file <- diagnostics
-        path = FileUri
-          .toPath(file.fileUri)
-          .fold(file.fileUri.value): path =>
-            if path.parts.startsWith(workspace.parts) then path.parts.drop(workspace.parts.size).mkString("/")
-            else path.toString
-        diagnostic <- file.diagnostics
-      yield s"$path:${diagnostic.start.line}:${diagnostic.start.character} ${diagnostic.severity}"
-    (compiled.status == CompileStatus.Ok, located)
+    (compiled.status == CompileStatus.Ok, located(workspace, diagnostics))
+
+  /** Each diagnostic's file under `workspace`, zero-based start and severity. */
+  private def located(workspace: Path, diagnostics: Chunk[FileDiagnostics]): Chunk[String] =
+    for
+      file <- diagnostics
+      path = FileUri
+        .toPath(file.fileUri)
+        .fold(file.fileUri.value): path =>
+          if path.parts.startsWith(workspace.parts) then path.parts.drop(workspace.parts.size).mkString("/")
+          else path.toString
+      diagnostic <- file.diagnostics
+    yield s"$path:${diagnostic.start.line}:${diagnostic.start.character} ${diagnostic.severity}"
 
   private def listDirect(workspace: Path, starts: AtomicInt, accepted: AtomicRef[Chunk[Path]])(using
       Frame
@@ -274,6 +375,21 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       _ <- write(workspace / "build.sbt", buildSbt)
       _ <- Scope.ensure(Abort.run(Command("sbt", "--client", "shutdown").cwd(workspace).stdin("").waitFor).unit)
     yield workspace
+
+  /** A `project` with sbt-scalafmt and a `.scalafmt.conf`. */
+  private def formattable(using Frame): Path < (Async & Scope & Abort[FileSystemException]) =
+    for
+      workspace <- project
+      _ <- write(workspace / "project" / "plugins.sbt", "addSbtPlugin(\"org.scalameta\" % \"sbt-scalafmt\" % \"2.6.2\")\n")
+      _ <- write(workspace / ".scalafmt.conf", "version = 3.11.5\nrunner.dialect = scala3\n")
+    yield workspace
+
+  private def read(file: Path)(using Frame): String < (Sync & Abort[FileSystemException]) =
+    Path.runReadOnly(file.read)
+
+  private def untilExists(file: Path)(using Frame): Unit < (Async & Abort[FileSystemException]) =
+    Path.runReadOnly(file.exists).map: exists =>
+      if exists then Kyo.unit else Async.sleep(100.millis).andThen(untilExists(file))
 
   private def write(file: Path, text: String)(using Frame): Unit < (Sync & Abort[FileSystemException]) =
     Path.run(file.write(text, Path.WriteOptions(createFolders = true)))

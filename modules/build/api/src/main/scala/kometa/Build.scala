@@ -4,11 +4,13 @@ import kometa.domain.{
   BuildFailure,
   Compiled,
   FileDiagnostics,
+  Formatted,
   LogLine,
   Module,
   ModuleId,
   ModuleTests,
   Platform,
+  Ran,
   SourcesJar,
   Tested
 }
@@ -45,6 +47,29 @@ trait Testing extends Compilation:
 
   /** Each module's `target` folder. */
   def outputPaths(modules: Chunk[ModuleId])(using Frame): Chunk[Path] < (Async & Abort[BuildFailure])
+
+/** What the run-command tool asks a workspace's build. */
+trait CommandRunning:
+
+  /** Runs `commandLine` as typed at sbt's prompt, with the diagnostics to show; `onProgress` gets sbt's progress
+    * messages.
+    */
+  def runCommand(commandLine: String, onProgress: String => Unit < Sync)(using
+      Frame
+  ): (Ran, Chunk[FileDiagnostics]) < (Async & Abort[BuildFailure])
+
+/** What the format tool asks a workspace's build, which formats with sbt-scalafmt. */
+trait Formatting:
+
+  /** Formats `files`, at least one, real paths in this workspace, in one run; `onProgress` gets sbt's progress
+    * messages.
+    */
+  def format(files: Chunk[Path], onProgress: String => Unit < Sync)(using
+      Frame
+  ): Formatted < (Async & Abort[BuildFailure])
+
+  /** Formats every module's sources and the build's `*.sbt` and `project/` files. */
+  def formatAll(onProgress: String => Unit < Sync)(using Frame): Formatted < (Async & Abort[BuildFailure])
 
 /** What import-build asks a workspace's build. */
 trait Reloading:

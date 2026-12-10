@@ -2,16 +2,20 @@ package kometa.sbt
 
 import kometa.domain.{
   BuildFailure,
+  CommandStatus,
   CompileStatus,
   Compiled,
   FileDiagnostics,
   FileUri,
+  FormatStatus,
+  Formatted,
   LogLevel,
   LogLine,
   Module,
   ModuleId,
   ModuleTests,
   Platform,
+  Ran,
   ScalaSources,
   Severity,
   SourcesJar,
@@ -22,6 +26,7 @@ import kometa.sbt.domain.{
   ActiveServer,
   Address,
   BuildTargetId,
+  CancelRequestParams,
   CompileResult,
   ExecParams,
   InitializationOptions,
@@ -36,7 +41,7 @@ import kometa.sbt.domain.{
   TokenFile,
   UnsupportedBuildTarget
 }
-import kometa.{ DependencySources, Reloading, Testing }
+import kometa.{ CommandRunning, DependencySources, Formatting, Reloading, Testing }
 import kyo.*
 import kyo.net.{ Connection, NetException, NetPlatform }
 
@@ -52,7 +57,9 @@ final class SbtServerBuild(
     accept: Chunk[Path] => Unit < (Async & Abort[BuildFailure])
 ) extends Testing
     with Reloading
-    with DependencySources:
+    with DependencySources
+    with CommandRunning
+    with Formatting:
   import SbtServerBuild.*
 
   def modules(using Frame): Chunk[Module] < (Async & Abort[BuildFailure]) =
@@ -105,29 +112,86 @@ final class SbtServerBuild(
             targets(session.handler).andThen(session.untilNextReply).andThen(bspReload(session, store))
         )
 
-  /** Runs the command BSP's `buildTarget/compile` runs, which compiles only the given targets. A fresh connection gets
-    * sbt's stored diagnostics again, so each compile opens one.
-    */
+  /** Runs the command BSP's `buildTarget/compile` runs, which compiles only the given targets. */
   def compile(modules: Chunk[ModuleId], onProgress: String => Unit < Sync)(using
       Frame
   ): (Compiled, Chunk[FileDiagnostics]) < (Async & Abort[BuildFailure]) =
     val command = modules.map(_.value).mkString("bspBuildTargetCompile ", " ", "")
+    def failure(status: CompileStatus): Maybe[String] = status match
+      case CompileStatus.Failed(message) => Present(message)
+      case _                             => Absent
+    collected(onProgress, failure)(session => runCompile(session.handler, command)).map:
+      (status, logged, diagnostics) => (Compiled(status, logged), diagnostics)
+
+  /** Lists first, so `accept` can refuse the sbt. */
+  def runCommand(commandLine: String, onProgress: String => Unit < Sync)(using
+      Frame
+  ): (Ran, Chunk[FileDiagnostics]) < (Async & Abort[BuildFailure]) =
+    Scope
+      .run(connect(onReceived = _ => ()).map(session => listing(session.handler)))
+      .andThen(runAccepted(commandLine, onProgress))
+
+  /** Runs a command on an sbt a listing has accepted. */
+  private def runAccepted(commandLine: String, onProgress: String => Unit < Sync)(using
+      Frame
+  ): (Ran, Chunk[FileDiagnostics]) < (Async & Abort[BuildFailure]) =
+    def failure(status: CommandStatus): Maybe[String] = status match
+      case CommandStatus.Failed(message) => Present(message)
+      case _                             => Absent
+    collected(onProgress, failure)(execute(_, commandLine)).map: (status, logged, diagnostics) =>
+      (Ran(status, logged), diagnostics)
+
+  /** Runs sbt-scalafmt's `scalafmtOnly` on the project holding one of `files`, or on the root project when only the sbt
+    * build holds them.
+    */
+  def format(files: Chunk[Path], onProgress: String => Unit < Sync)(using
+      Frame
+  ): Formatted < (Async & Abort[BuildFailure]) =
+    Scope
+      .run:
+        for
+          session <- connect(onReceived = _ => ())
+          listed <- listing(session.handler)
+          all <- modulesOf(listed)
+          held <- sources(session.handler, all)
+        yield formatCommand(files, all, held, listed.rootProject)
+      .map(command => Abort.get(command).map(formatted(_, onProgress)))
+
+  /** Runs sbt-scalafmt's `scalafmtAll`, then `scalafmtSbt`, on the root project and those it aggregates. */
+  def formatAll(onProgress: String => Unit < Sync)(using Frame): Formatted < (Async & Abort[BuildFailure]) =
+    Scope
+      .run(connect(onReceived = _ => ()).map(session => listing(session.handler)))
+      .map(listed => Abort.get(root(listed.rootProject)))
+      .map(project => formatted(s"$project/scalafmtAll; $project/scalafmtSbt", onProgress))
+
+  /** sbt rejects a command naming a key no plugin defines. */
+  private def formatted(command: String, onProgress: String => Unit < Sync)(using
+      Frame
+  ): Formatted < (Async & Abort[BuildFailure]) =
+    runAccepted(command, onProgress).map: (ran, _) =>
+      val status = ran.status match
+        case CommandStatus.Finished        => FormatStatus.Finished
+        case CommandStatus.Failed(message) => FormatStatus.Failed(message)
+        case CommandStatus.Rejected        => FormatStatus.PluginMissing
+      Formatted(status, ran.loggedErrors)
+
+  /** Runs a command on a fresh connection, which gets sbt's stored diagnostics again, with its one-line logged errors
+    * but the `failure` message sbt also logs.
+    */
+  private def collected[A](onProgress: String => Unit < Sync, failure: A => Maybe[String])(
+      run: Session => A < (Async & Abort[BuildFailure])
+  )(using Frame): (A, Chunk[String], Chunk[FileDiagnostics]) < (Async & Abort[BuildFailure]) =
     Scope.run:
       for
         store <- DiagnosticsStore.init
         loggedErrors <- AtomicRef.init(Chunk.empty[String])
-        session <- connect(received(store, loggedErrors, onProgress))
+        started <- AtomicBoolean.init
+        session <- connect(received(store, loggedErrors, started, onProgress))
         _ <- session.untilNextReply
-        status <- runCompile(session.handler, command)
+        status <- run(session)
         logged <- loggedErrors.get
         diagnostics <- store.snapshot
-      yield
-        // sbt also logs the failure it replies with.
-        val shown = status match
-          case CompileStatus.Failed(message) => logged.filterNot(_ == message)
-          case _                             => logged
-        (Compiled(status, shown), diagnostics)
-  end compile
+      yield (status, failure(status).fold(logged)(message => logged.filterNot(_ == message)), diagnostics)
 
   /** Runs the command BSP's `buildTarget/test` runs, so sbt answers with BSP's test result. */
   def test(tests: Chunk[ModuleTests], onLog: LogLine => Unit < Sync)(using
@@ -157,20 +221,22 @@ final class SbtServerBuild(
         )
       yield answer.paths
 
-  /** BSP's build targets, once `accept` takes their base folders. */
   private def targets(handler: JsonRpcHandler)(using Frame): Chunk[Target] < (Async & Abort[BuildFailure]) =
-    for
-      listed <- ask[ExecParams, BuildTargets](
-        handler,
-        "sbt/exec",
-        ExecParams("bspWorkspaceBuildTargets"),
-        request = "the build targets"
-      )
-      _ <- accept(listed.baseFolders)
-      modules <- Abort.recover[UnsupportedBuildTarget](unsupported => Abort.fail(BuildFailure(unsupported.message)))(
-        listed.modules
-      )
-    yield modules
+    listing(handler).map(modulesOf)
+
+  /** BSP's build targets, once `accept` takes their base folders. */
+  private def listing(handler: JsonRpcHandler)(using Frame): BuildTargets < (Async & Abort[BuildFailure]) =
+    ask[ExecParams, BuildTargets](
+      handler,
+      "sbt/exec",
+      ExecParams("bspWorkspaceBuildTargets"),
+      request = "the build targets"
+    ).map(listed => accept(listed.baseFolders).andThen(listed))
+
+  private def modulesOf(listed: BuildTargets)(using Frame): Chunk[Target] < Abort[BuildFailure] =
+    Abort.recover[UnsupportedBuildTarget](unsupported => Abort.fail(BuildFailure(unsupported.message)))(
+      listed.modules
+    )
 
   /** No sources are asked for no modules. */
   private def sources(handler: JsonRpcHandler, modules: Chunk[Target])(using
@@ -314,6 +380,40 @@ final class SbtServerBuild(
         .map(result => compileStatus(result.statusCode))
     )
 
+  /** sbt fails a command whose task fails with its message, and an unknown command with an empty one. Interrupted
+    * before sbt replies, cancels the command in sbt.
+    */
+  private def execute(session: Session, commandLine: String)(using
+      Frame
+  ): CommandStatus < (Async & Abort[BuildFailure]) =
+    def failed(error: JsonRpcError | Closed): CommandStatus < Abort[BuildFailure] =
+      error match
+        case error: JsonRpcInternalError => CommandStatus.Failed(internalErrorMessage(error))
+        case _: JsonRpcError             => CommandStatus.Rejected
+        case _: Closed                   => Abort.fail(closedConnection)
+    // sbt refuses unless a task of this connection runs, so its refusal is ignored.
+    val cancel: Unit < Async =
+      Abort
+        .run[JsonRpcError | Closed](
+          session.handler
+            .call[CancelRequestParams, Structure.Value]("sbt/cancelRequest", CancelRequestParams.ownCommand)
+        )
+        .unit
+    // Closes before the outer scope, which closes the connection.
+    Scope.run:
+      Scope
+        .ensure:
+          case Present(Result.Panic(_)) => cancel
+          case _                        => Kyo.unit
+        .andThen(
+          Abort.recover[JsonRpcError | Closed](failed)(
+            session.handler
+              .call[ExecParams, Structure.Value]("sbt/exec", ExecParams(commandLine))
+              .andThen(CommandStatus.Finished)
+          )
+        )
+  end execute
+
   /** sbt answers failed tests with a status, and fails a request it can't run. */
   private def runTests(handler: JsonRpcHandler, command: String)(using
       Frame
@@ -343,14 +443,21 @@ final class SbtServerBuild(
           case _ => ()
       case _ => ()
 
-  /** Keeps the command's diagnostics and one-line logged errors, and passes its task messages to `onProgress`. */
+  /** Keeps the command's diagnostics and one-line logged errors, and passes its task messages to `onProgress`.
+    * `started` is set once the command starts.
+    */
   private def received(
       store: DiagnosticsStore,
       loggedErrors: AtomicRef[Chunk[String]],
+      started: AtomicBoolean,
       onProgress: String => Unit < Sync
   )(envelope: JsonRpcEnvelope)(using Frame): Unit < Sync =
     envelope match
-      case _ if startsCommand(envelope) => store.clear.andThen(loggedErrors.set(Chunk.empty))
+      // sbt 2 logs the start again just before it replies to a plain command.
+      case _ if startsCommand(envelope) =>
+        started
+          .compareAndSet(false, true)
+          .map(first => if first then store.clear.andThen(loggedErrors.set(Chunk.empty)) else Kyo.unit)
       case JsonRpcNotification("build/taskStart" | "build/taskProgress" | "build/taskFinish", Present(params), _) =>
         Structure.decode[TaskParams](params) match
           case Result.Success(TaskParams(Present(message))) => onProgress(message)
@@ -429,6 +536,34 @@ object SbtServerBuild:
     case 1 => TestStatus.Passed
     case 3 => TestStatus.Cancelled
     case _ => TestStatus.Failed
+
+  /** `scalafmtOnly` on the project holding one of `files`, or on the root when only the sbt build holds them: an input
+    * task runs in every project the given one aggregates.
+    */
+  private def formatCommand(
+      files: Chunk[Path],
+      targets: Chunk[Target],
+      held: Chunk[domain.ModuleSources],
+      rootProject: Maybe[String]
+  ): Either[BuildFailure, String] =
+    val (sbtBuild, code) = targets.partition(_.isSbtBuild)
+    val owners =
+      files.flatMap(file => ModuleSources.moduleOf(file, code, held).flatMap(owner => Target.project(owner.id)).toChunk)
+    val project = owners.headMaybe match
+      case Present(owner) => Right(owner)
+      case Absent         =>
+        files.find(file => ModuleSources.moduleOf(file, sbtBuild, held).isEmpty) match
+          case Some(file) => Left(BuildFailure(s"No module holds $file."))
+          case None       => root(rootProject)
+    project.map(name => files.map(quoted).mkString(s"$name/scalafmtOnly ", " ", ""))
+  end formatCommand
+
+  private def root(rootProject: Maybe[String]): Either[BuildFailure, String] =
+    rootProject.fold(Left(BuildFailure("sbt lists no root project.")))(Right(_))
+
+  /** Double-quoted for sbt's parser; kyo paths hold no `\` to escape. */
+  private def quoted(path: Path): String =
+    "\"" + path.toString.replace("\"", "\\\"") + "\""
 
   /** A `build/logMessage` of `messageType` 1 error, 2 warning, 3 info or 4 log. */
   private def logLine(messageType: Int, message: String): LogLine =

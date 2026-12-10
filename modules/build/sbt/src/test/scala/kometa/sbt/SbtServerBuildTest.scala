@@ -5,11 +5,14 @@ import kometa.domain.{
   BuildFailure,
   ClassName,
   ColumnIndex,
+  CommandStatus,
   CompileStatus,
   Compiled,
   Diagnostic,
   FileDiagnostics,
   FileUri,
+  FormatStatus,
+  Formatted,
   LineIndex,
   LogLevel,
   LogLine,
@@ -19,6 +22,7 @@ import kometa.domain.{
   ModuleTests,
   Platform,
   Position,
+  Ran,
   ScalaSources,
   ScalaVersion,
   Severity,
@@ -34,8 +38,8 @@ import kyo.*
 import kyo.test.*
 
 class SbtServerBuildTest extends Test[Any]:
-  /** sbt's reply to `bspWorkspaceBuildTargets`; sbt reports every target as JVM. */
-  private val targets =
+  /** sbt's reply to `bspWorkspaceBuildTargets`, with `more` targets last; sbt reports every target as JVM. */
+  private def listing(more: String*): String =
     def scala(id: String, name: String): String =
       val folder = id.takeWhile(_ != '/')
       val tags = if id.endsWith("/Test") then """["test"]""" else "[]"
@@ -49,11 +53,21 @@ class SbtServerBuildTest extends Test[Any]:
       scala("libJS/Compile", "libJS"),
       scala("web/Compile", "web"),
       build
-    ).mkString("""{"targets":[""", ",", "]}")
-  end targets
+    ).appendedAll(more).mkString("""{"targets":[""", ",", "]}")
+  end listing
+
+  private val targets = listing()
+
+  /** `targets` and the root project, based in the build's folder. */
+  private val rootedTargets = listing(
+    """{"id":{"uri":"file:/work/#root/Compile"},"displayName":"root","baseDirectory":"file:/work/","tags":[],""" +
+      """"dataKind":"scala","data":{"scalaVersion":"3.9.0","platform":1}}"""
+  )
 
   private val allSources = "bspBuildTargetSources file:/work/#lib/Compile file:/work/#lib/Test " +
     "file:/work/#libJS/Compile file:/work/#web/Compile file:/work/#root-build"
+
+  private val rootedSources = s"$allSources file:/work/#root/Compile"
 
   private val jsSources = "bspBuildTargetSources file:/work/#libJS/Compile"
 
@@ -240,6 +254,143 @@ class SbtServerBuildTest extends Test[Any]:
         val expected = BuildFailure(s"sbt couldn't run ${compileCommand("nope/Compile")}.")
         assert(result == Result.fail(expected), result.toString)
 
+  "a command that finishes keeps its diagnostics and one-line logged errors, passing task messages on".ignoredOnNativeMac in:
+    val run = Run(
+      Chunk(
+        log("other"),
+        commandStart,
+        "build/taskStart" -> """{"taskId":{"id":"7"},"message":"Compiling lib"}""",
+        log("Own error"),
+        log("one error found"),
+        publish(reset = true, typeMismatch),
+        // sbt 2 logs the start again before it replies.
+        commandStart
+      ),
+      reply = Right("""{"status":"Done","channelName":"network-3","execId":"kometa-2","exitCode":0}""")
+    )
+    withSbt(Map("lib/doc" -> run)): workspace =>
+      for
+        progress <- AtomicRef.init(Chunk.empty[String])
+        result <- Abort.run[BuildFailure](
+          build(workspace).runCommand("lib/doc", onProgress = message => progress.updateAndGet(_.append(message)).unit)
+        )
+        messages <- progress.get
+      yield
+        val expected = (
+          Ran(CommandStatus.Finished, Chunk("Own error")),
+          Chunk(FileDiagnostics("file:/work/#lib/Compile", FileUri("file:///work/lib/Lib.scala"), Chunk(typeMismatch)))
+        )
+        assert(result == Result.succeed(expected) && messages == Chunk("Compiling lib"), s"$result $messages")
+
+  "a failed task fails the command with sbt's message, which isn't also a logged error".ignoredOnNativeMac in:
+    val run = Run(Chunk(log(failure), log("Own error")), reply = Left(-32603 -> failure))
+    withSbt(Map("lib/compile" -> run)): workspace =>
+      Abort
+        .run[BuildFailure](build(workspace).runCommand("lib/compile", onProgress = _ => ()))
+        .map: result =>
+          val expected = Ran(CommandStatus.Failed(failure), Chunk("Own error"))
+          assert(result.map(_(0)) == Result.succeed(expected), result.toString)
+
+  "an unknown command is rejected, not a tool failure".ignoredOnNativeMac in:
+    withSbt(): workspace =>
+      Abort
+        .run[BuildFailure](build(workspace).runCommand("nope", onProgress = _ => ()))
+        .map: result =>
+          val expected = (Ran(CommandStatus.Rejected, loggedErrors = Chunk.empty), Chunk.empty[FileDiagnostics])
+          assert(result == Result.succeed(expected), result.toString)
+
+  "an interrupted command is cancelled in sbt, on its connection".ignoredOnNativeMac in:
+    for
+      arrived <- Latch.init(1)
+      cancelled <- Latch.init(1)
+      run = Run(
+        Chunk.empty,
+        reply = Left(-32603 -> "Task cancelled"),
+        beforeReply = cancelled.release,
+        arrived = arrived.release,
+        untilCancelled = true
+      )
+      result <- withSbt(Map("lib/ask" -> run)): workspace =>
+        Scope.run:
+          for
+            running <- Fiber.init(build(workspace).runCommand("lib/ask", onProgress = _ => ()))
+            _ <- arrived.await
+            _ <- running.interrupt
+            result <- Abort.run[Timeout](Async.timeout(5.seconds)(cancelled.await))
+          yield result
+    yield assert(result.isSuccess, result.toString)
+
+  "an interrupted command leaves another connection's command with the same request ID running".ignoredOnNativeMac in:
+    for
+      started <- Latch.init(1)
+      queued <- Latch.init(1)
+      cancelled <- Latch.init(1)
+      running = Run(
+        Chunk.empty,
+        reply = Right(done),
+        beforeReply = cancelled.release,
+        arrived = started.release,
+        untilCancelled = true
+      )
+      waiting = Run(Chunk.empty, reply = Right(done), hold = 1.minute, arrived = queued.release)
+      result <- withSbt(Map("lib/run" -> running, "lib/ask" -> waiting)): workspace =>
+        Scope.run:
+          for
+            _ <- Fiber.init(build(workspace).runCommand("lib/run", onProgress = _ => ()))
+            _ <- started.await
+            asking <- Fiber.init(build(workspace).runCommand("lib/ask", onProgress = _ => ()))
+            _ <- queued.await
+            _ <- asking.interrupt
+            result <- Abort.run[Timeout](Async.timeout(500.millis)(cancelled.await))
+          yield result
+    yield assert(result.isFailure, result.toString)
+
+  "files format in one scalafmtOnly run on the project holding one, each path absolute and quoted".ignoredOnNativeMac in:
+    val command = "libJS/scalafmtOnly \"/work/notes/A.scala\" \"/work/lib/js/src/say \\\"hi\\\".scala\""
+    withSbt(Map(command -> FakeSbtServer.answer(done)), crossSources): workspace =>
+      format(workspace, "/work/notes/A.scala", "/work/lib/js/src/say \"hi\".scala").map: result =>
+        assert(result == Result.succeed(Formatted(FormatStatus.Finished, Chunk.empty)), result.toString)
+
+  "files only the sbt build holds format with scalafmtOnly on the root project".ignoredOnNativeMac in:
+    val held = """{"items":[{"target":{"uri":"file:/work/#root-build"},"sources":[""" +
+      """{"uri":"file:///work/build.sbt","kind":1,"generated":false},""" +
+      """{"uri":"file:///work/project/","kind":2,"generated":false}]}]}"""
+    val answers = Map("bspWorkspaceBuildTargets" -> rootedTargets, rootedSources -> held)
+    val command = "root/scalafmtOnly \"/work/build.sbt\" \"/work/project/Deps.scala\""
+    withSbt(Map(command -> FakeSbtServer.answer(done)), answers): workspace =>
+      format(workspace, "/work/build.sbt", "/work/project/Deps.scala").map: result =>
+        assert(result == Result.succeed(Formatted(FormatStatus.Finished, Chunk.empty)), result.toString)
+
+  "a file no module holds fails the format".ignoredOnNativeMac in:
+    withSbt(answers = crossSources): workspace =>
+      format(workspace, "/work/notes/A.scala").map: result =>
+        assert(result == Result.fail(BuildFailure("No module holds /work/notes/A.scala.")), result.toString)
+
+  "the whole workspace formats with scalafmtAll, then scalafmtSbt, on the root project".ignoredOnNativeMac in:
+    val run = Run(Chunk(log("Own error")), reply = Left(-32603 -> "(root / scalafmtSbt) boom"))
+    withSbt(
+      Map("root/scalafmtAll; root/scalafmtSbt" -> run),
+      answers = Map("bspWorkspaceBuildTargets" -> rootedTargets)
+    ): workspace =>
+      Abort
+        .run[BuildFailure](build(workspace).formatAll(onProgress = _ => ()))
+        .map: result =>
+          val expected = Formatted(FormatStatus.Failed("(root / scalafmtSbt) boom"), Chunk("Own error"))
+          assert(result == Result.succeed(expected), result.toString)
+
+  "sbt rejecting the scalafmt command means the plugin is missing".ignoredOnNativeMac in:
+    val answers = Map(
+      "bspWorkspaceBuildTargets" -> rootedTargets,
+      rootedSources -> sources("libJS/Compile" -> Chunk("js/src"))
+    )
+    withSbt(answers = answers): workspace =>
+      for
+        files <- format(workspace, "/work/lib/js/src/A.scala")
+        all <- Abort.run[BuildFailure](build(workspace).formatAll(onProgress = _ => ()))
+      yield
+        val missing = Result.succeed(Formatted(FormatStatus.PluginMissing, Chunk.empty))
+        assert(files == missing && all == missing, s"$files $all")
+
   "a test run sends BSP's test params, and keeps and passes on every line sbt logs, uncolored".ignoredOnNativeMac in:
     val logs = Chunk(
       "build/logMessage" -> """{"type":4,"message":"running LibTest"}""",
@@ -314,6 +465,18 @@ class SbtServerBuildTest extends Test[Any]:
       Abort
         .run[BuildFailure](build(workspace, accept = _ => Abort.fail(refused)).modules)
         .map(result => assert(result == Result.fail(refused), result.toString))
+
+  "a refused sbt runs no command".ignoredOnNativeMac in:
+    for
+      arrived <- AtomicBoolean.init
+      run = Run(Chunk.empty, reply = Right(done), arrived = arrived.set(true))
+      refused = BuildFailure("The running sbt serves another folder.")
+      result <- withSbt(Map("clean" -> run)): workspace =>
+        Abort.run[BuildFailure](
+          build(workspace, accept = _ => Abort.fail(refused)).runCommand("clean", onProgress = _ => ())
+        )
+      ran <- arrived.get
+    yield assert(result == Result.fail(refused) && !ran, s"$result $ran")
 
   "a running sbt isn't started".ignoredOnNativeMac in:
     withSbt(): workspace =>
@@ -516,6 +679,12 @@ class SbtServerBuildTest extends Test[Any]:
       Frame
   ): Result[BuildFailure, (Compiled, Chunk[FileDiagnostics])] < Async =
     Abort.run[BuildFailure](build(workspace).compile(Chunk(moduleId(module)), onProgress = _ => ()))
+
+  private def format(workspace: Path, files: String*)(using Frame): Result[BuildFailure, Formatted] < Async =
+    Abort.run[BuildFailure](build(workspace).format(Chunk.from(files.map(Path(_))), onProgress = _ => ()))
+
+  /** sbt's reply to a plain command that finished. */
+  private val done = """{"status":"Done","channelName":"network-3","execId":"kometa-2","exitCode":0}"""
 
   /** The status of a run of `classes` in `lib/Test`. */
   private def test(workspace: Path, classes: String*)(using Frame): Result[BuildFailure, TestStatus] < Async =

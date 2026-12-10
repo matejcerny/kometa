@@ -5,7 +5,7 @@ import kometa.sbt.SbtServerBuild
 import kometa.sbt.domain.ConnectionFailed
 import kometa.scala3.Scala3Language
 import kometa.server.domain.{ SbtStart, Workspace, WorkspaceName }
-import kometa.{ Reloading, SymbolIndex, Testing }
+import kometa.{ CommandRunning, Formatting, Reloading, SymbolIndex, Testing }
 import kyo.*
 
 /** The workspaces given at launch, in argument order. */
@@ -81,6 +81,8 @@ object Workspaces:
           sbtBuild,
           sbtBuild,
           reloading,
+          sbtBuild,
+          sbtBuild,
           jars
         )
       _ <- sbtStart match
@@ -104,7 +106,7 @@ object Workspaces:
       start: Start,
       build: AtomicRef[Maybe[domain.BuildSources]],
       fetched: Chunk[SourcesJar] => Unit < Async
-  )(using Frame): (Testing, Reloading) < (Sync & Scope) =
+  )(using Frame): (Testing & CommandRunning & Formatting, Reloading) < (Sync & Scope) =
     // `loaded` is set while loading too, since listing the sources calls `accept` again.
     Kyo
       .zip(AtomicBoolean.init, AtomicBoolean.init)

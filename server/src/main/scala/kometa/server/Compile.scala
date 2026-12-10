@@ -56,6 +56,29 @@ private[server] object Compile:
       limit: Int,
       fullMessages: Boolean
   ): ToolOutcome =
+    val outcome = compiled.status match
+      case CompileStatus.Ok                              => "Compiled"
+      case CompileStatus.Cancelled                       => "Compilation cancelled"
+      case CompileStatus.Error | CompileStatus.Failed(_) => "Compilation failed"
+    val sbtMessage = compiled.status match
+      case CompileStatus.Failed(message) => Present(message)
+      case _                             => Absent
+    ToolOutcome.ok(
+      McpContent.Text(listing(outcome, sbtMessage, compiled.loggedErrors, diagnostics, limit, fullMessages))
+    )
+  end reply
+
+  /** `outcome` with the counts, `sbtMessage`, then at most `limit` of `loggedErrors` and the stored errors, warnings
+    * and infos.
+    */
+  def listing(
+      outcome: String,
+      sbtMessage: Maybe[String],
+      loggedErrors: Chunk[String],
+      diagnostics: Chunk[FileDiagnostics],
+      limit: Int,
+      fullMessages: Boolean
+  ): String =
     def line(place: String, severity: Severity, message: String): (Severity, String) =
       severity -> s"$place${label(severity)}: ${if fullMessages then message else cut(message)}"
     // A source in several modules has each module's copy of a diagnostic.
@@ -75,15 +98,11 @@ private[server] object Compile:
       .map: (location, diagnostic) =>
         val place = s"$location:${diagnostic.start.line.oneBased}:${diagnostic.start.character.oneBased}: "
         line(place, diagnostic.severity, diagnostic.message)
-    val listed = compiled.loggedErrors.map(line(place = "", Severity.Error, _)) ++ placed
+    val listed = loggedErrors.map(line(place = "", Severity.Error, _)) ++ placed
     val shown = listed.take(limit)
     def counts(of: Chunk[(Severity, String)]): Chunk[(Severity, Int)] =
       Chunk(Severity.Error, Severity.Warning, Severity.Information)
         .map(severity => severity -> of.count((listedSeverity, _) => listedSeverity == severity))
-    val outcome = compiled.status match
-      case CompileStatus.Ok                              => "Compiled"
-      case CompileStatus.Cancelled                       => "Compilation cancelled"
-      case CompileStatus.Error | CompileStatus.Failed(_) => "Compilation failed"
     val totals = counts(listed).collect:
       case (severity, number) if number > 0 || severity != Severity.Information => counted(number, noun(severity))
     val shownTotals = counts(shown).collect { case (severity, number) if number > 0 => counted(number, noun(severity)) }
@@ -91,11 +110,8 @@ private[server] object Compile:
       if shown.size == listed.size then ""
       else s" (showing ${if shownTotals.isEmpty then "none" else shownTotals.mkString(", ")})"
     val summary = s"$outcome: ${totals.mkString(", ")}$showing"
-    val sbtMessage = compiled.status match
-      case CompileStatus.Failed(message) => Chunk(message)
-      case _                             => Chunk.empty
-    ToolOutcome.ok(McpContent.Text((summary +: (sbtMessage ++ shown.map((_, text) => text))).mkString("\n")))
-  end reply
+    (summary +: (Chunk.from(sbtMessage.toOption) ++ shown.map((_, text) => text))).mkString("\n")
+  end listing
 
   private[server] def cut(message: String): String =
     if message.length <= MessageLimit then message

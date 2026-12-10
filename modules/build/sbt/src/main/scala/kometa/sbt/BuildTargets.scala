@@ -19,8 +19,16 @@ final class BuildTargets private (private val result: WorkspaceBuildTargetsResul
 
   def baseFolders: Chunk[Path] = result.targets.flatMap(_.baseDirectory.flatMap(FileUri.toPath).toChunk)
 
+  /** The sbt project based in its build's folder, `root` for `file:/work/#root/Compile` based in `/work`. */
+  def rootProject: Maybe[String] =
+    Maybe.fromOption(result.targets.find(BuildTargets.isRoot)).flatMap(target => Target.project(target.id))
+
 object BuildTargets:
   given Schema[BuildTargets] = summon[Schema[WorkspaceBuildTargetsResult]].transform(BuildTargets(_))(_.result)
+
+  private def isRoot(target: BuildTarget): Boolean =
+    val build = FileUri.toPath(FileUri(target.id.uri.takeWhile(_ != '#')))
+    target.baseDirectory.flatMap(FileUri.toPath).exists(base => build.exists(_ == base))
 
   private def toModule(target: BuildTarget)(using Frame): Target < Abort[UnsupportedBuildTarget] =
     def unsupported(reason: String): UnsupportedBuildTarget = UnsupportedBuildTarget(target.id, reason)

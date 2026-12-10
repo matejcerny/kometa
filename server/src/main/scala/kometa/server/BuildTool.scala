@@ -108,7 +108,8 @@ private[server] object BuildTool:
     val platformLabel = platform.fold("")(wanted => s"${platformName(wanted)} ")
     s"$file is in no ${platformLabel}module of ${workspace.name}."
 
-  private def realPath(path: String)(using Frame): Either[String, Path] < Async =
+  /** The real path of `path`, or why there is none. */
+  def realPath(path: String)(using Frame): Either[String, Path] < Async =
     Abort.recover[FileSystemException](error =>
       error match
         case _: FileNotFoundException => Left(s"$path: no such file")

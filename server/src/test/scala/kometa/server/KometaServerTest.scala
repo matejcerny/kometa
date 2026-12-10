@@ -8,6 +8,7 @@ import kometa.sbt.{ FakeSbtServer, ignoredOnNativeMac }
 import kometa.server.domain.SbtStart
 import kyo.*
 import kyo.test.*
+import scala.collection.View
 
 class KometaServerTest extends Test[Any]:
   private val initialize =
@@ -90,6 +91,23 @@ class KometaServerTest extends Test[Any]:
         ListedTool(
           name = "import-build",
           inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
+          annotations = compileAnnotations
+        ),
+        ListedTool(
+          name = "run-command",
+          inputSchema = InputSchema(
+            Map("workspace" -> Property("string"), "command" -> Property("string")) ++ outputArguments,
+            required = Chunk("workspace", "command")
+          ),
+          annotations =
+            Annotations(readOnlyHint = false, destructiveHint = Present(true), idempotentHint = Present(false))
+        ),
+        ListedTool(
+          name = "format",
+          inputSchema = InputSchema(
+            Map("scope" -> Property("string"), "paths" -> Property("array"), "workspace" -> optionalString),
+            required = Chunk("scope")
+          ),
           annotations = compileAnnotations
         )
       )
@@ -710,6 +728,118 @@ class KometaServerTest extends Test[Any]:
         ToolResult(Chunk(TextContent("text", "build.sbt:3: error: not found: value foo")), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
+  "run-command runs the command line in the named workspace and shows its outcome".ignoredOnNativeMac in:
+    val done = """{"status":"Done","channelName":"network-3","execId":"kometa-2","exitCode":0}"""
+    for
+      repository <- gitRepository.map(real)
+      _ <- fakeSbt(
+        repository,
+        Chunk(scalaTarget("core", platform = 1)),
+        "core/doc; core/package" -> Run(Chunk(logMessage(messageType = 1, "Own error")), Right(done))
+      )
+      arguments = s"""{"workspace":"${repository.name.getOrElse("")}","command":"core/doc; core/package"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("run-command", arguments))(serve(Chunk(repository))))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = "Command finished: 1 error, 0 warnings\nerror: Own error"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "run-command refuses reload, pointing at import-build, without starting sbt" in:
+    for
+      repository <- gitRepository.map(real)
+      starts <- AtomicInt.init
+      start: Workspaces.Start = _ => starts.incrementAndGet.unit
+      arguments = s"""{"workspace":"$repository","command":"clean; reload"}"""
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("run-command", arguments))(serve(Chunk(repository), start))
+      )
+      startCount <- starts.get
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(Chunk(TextContent("text", "reload: use import-build instead.")), isError = true)
+      assert(result == Result.succeed(expected) && startCount == 0, s"$result\n$startCount\n$output")
+
+  "run-command cancelled by the client cancels the command in sbt".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(real)
+      arrived <- Latch.init(1)
+      cancelled <- Latch.init(1)
+      _ <- fakeSbt(
+        repository,
+        Chunk(scalaTarget("core", platform = 1)),
+        "core/ask" -> Run(
+          Chunk.empty,
+          Left(-32603 -> "Task cancelled"),
+          beforeReply = cancelled.release,
+          arrived = arrived.release,
+          untilCancelled = true
+        )
+      )
+      call = toolCall("run-command", s"""{"workspace":"$repository","command":"core/ask"}""")
+      cancel = """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"""
+      _ <- Console.withOut(Console.withIn(thenOnce(call, arrived, cancel))(serve(Chunk(repository))))
+      result <- Abort.run[Timeout](Async.timeout(5.seconds)(cancelled.await))
+    yield assert(result.isSuccess, result.toString)
+
+  "format formats each workspace's files in one sbt run of its own and lists those that changed".ignoredOnNativeMac in:
+    for
+      first <- gitRepository.map(real)
+      second <- gitRepository.map(real)
+      _ <- write(first, "core/src/A.scala")
+      _ <- write(second, "core/src/B.scala")
+      _ <- write(second, "core/src/C.scala")
+      // Later than the time read before the run, which counts milliseconds.
+      reformat = Async
+        .sleep(10.millis)
+        .andThen(Abort.run[FileSystemException](write(first, "core/src/A.scala", text = "object A\n")).unit)
+      _ <- formattingSbt(first, Chunk(first / "core/src/A.scala"), beforeReply = reformat)
+      _ <- formattingSbt(second, Chunk(second / "core/src/B.scala", second / "core/src/C.scala"))
+      paths = Chunk(first / "core/src/A.scala", second / "core/src/B.scala", second / "core/src/C.scala")
+      arguments = paths.map(path => s"\"$path\"").mkString("""{"scope":"files","paths":[""", ",", "]}")
+      (output, _) <- Console.withOut(Console.withIn(toolCall("format", arguments))(serve(Chunk(first, second))))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = s"Changed 1 file; re-read before editing:\n$first/core/src/A.scala"
+      assert(
+        result == Result.succeed(ToolResult(Chunk(TextContent("text", text)), isError = false)),
+        s"$result\n$output"
+      )
+
+  "format answers missing paths with an error, without starting sbt" in:
+    for
+      repository <- gitRepository.map(real)
+      _ <- write(repository, "A.scala")
+      starts <- AtomicInt.init
+      start: Workspaces.Start = _ => starts.incrementAndGet.unit
+      arguments = s"""{"scope":"files","paths":["$repository/A.scala","$repository/B.scala","$repository/C.scala"]}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("format", arguments))(serve(Chunk(repository), start)))
+      startCount <- starts.get
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = s"$repository/B.scala: no such file\n$repository/C.scala: no such file"
+      val expected = ToolResult(Chunk(TextContent("text", text)), isError = true)
+      assert(result == Result.succeed(expected) && startCount == 0, s"$result\n$startCount\n$output")
+
+  "format of a workspace whose sbt rejects scalafmt names the plugin to add".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(real)
+      // Based in the workspace: Kometa refuses an sbt serving another folder.
+      build = FileUri.fromPath(repository)
+      root = s"""{"id":{"uri":"$build/#root/Compile"},"displayName":"root","baseDirectory":"$build/","tags":[],
+                 |"dataKind":"scala","data":{"scalaVersion":"3.9.0","platform":1}}""".stripMargin
+      _ <- fakeSbt(repository, Chunk(root))
+      arguments = s"""{"scope":"all","workspace":"$repository"}"""
+      (output, _) <- Console.withOut(Console.withIn(toolCall("format", arguments))(serve(Chunk(repository))))
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = s"${repository.name.getOrElse("")} lacks sbt-scalafmt: add " +
+        """addSbtPlugin("org.scalameta" % "sbt-scalafmt" % ...) to project/plugins.sbt."""
+      assert(
+        result == Result.succeed(ToolResult(Chunk(TextContent("text", text)), isError = false)),
+        s"$result\n$output"
+      )
+
   "list-modules reports loading the build while sbt boots, under the client's progress token".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(real)
@@ -932,6 +1062,20 @@ class KometaServerTest extends Test[Any]:
   ): Unit < (Async & Scope & Abort[Any]) =
     FakeSbtServer.init(repository, sbtCommands(targets, commands*))
 
+  /** An sbt whose `core` holds `core/src` and runs `scalafmtOnly` on exactly `files`, running `beforeReply`. */
+  private def formattingSbt(repository: Path, files: Chunk[Path], beforeReply: Unit < Async = Kyo.unit)(using
+      Frame
+  ): Unit < (Async & Scope & Abort[Any]) =
+    fakeSbt(
+      repository,
+      Chunk(scalaTarget("core", platform = 1)),
+      sourcesCommand("core") -> FakeSbtServer.answer(
+        s"""{"items":[${sourcesItem("core", repository / "core/src")}]}"""
+      ),
+      files.map(file => s"\"$file\"").mkString("core/scalafmtOnly ", " ", "") ->
+        Run(Chunk.empty, Right("""{"status":"Done","exitCode":0}"""), beforeReply = beforeReply)
+    )
+
   private def sbtCommands(targets: Chunk[String], commands: (String, Run)*): Map[String, Run] =
     Map("bspWorkspaceBuildTargets" -> FakeSbtServer.answer(targets.mkString("""{"targets":[""", ",", "]}"))) ++
       commands
@@ -1019,6 +1163,15 @@ class KometaServerTest extends Test[Any]:
     val call =
       s"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"$tool","arguments":$arguments$meta}}"""
     Chunk(initialize, initialized, call)
+
+  /** `lines`, then `later` once `ready` is released, as a client sends it while a call runs. */
+  private def thenOnce(lines: Chunk[String], ready: Latch, later: String): Iterable[String] =
+    View.fromIteratorProvider: () =>
+      lines.iterator ++ Iterator.fill(1):
+        // Unsafe: Console.withIn reads its lines synchronously.
+        import AllowUnsafe.embrace.danger
+        KyoApp.Unsafe.runAndBlock(5.seconds)(ready.await)
+        later
 
   private def progressSent(output: Console.Out): Chunk[ProgressParams] =
     Chunk

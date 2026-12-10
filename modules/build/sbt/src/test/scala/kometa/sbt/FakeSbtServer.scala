@@ -1,7 +1,7 @@
 package kometa.sbt
 
 import kometa.domain.BuildFailure
-import kometa.sbt.domain.{ Address, ExecParams, Initialize }
+import kometa.sbt.domain.{ Address, CancelRequestParams, ExecParams, Initialize }
 import kyo.*
 import kyo.net.{ Connection, NetPlatform }
 
@@ -10,16 +10,19 @@ object FakeSbtServer:
   /** Accepts or refuses an initialize's token. */
   private type Check = Maybe[String] => Unit < (Async & Abort[JsonRpcError | FileSystemException])
 
-  /** What it does for a command line: push `notifications` (method, JSON params), wait `hold`, run `beforeReply`, then
-    * reply with JSON, or with an error's code and message. `after` follows the reply in the same write, as sbt 1 sends
-    * the next command's.
+  /** What it does for a command line: run `arrived`, push `notifications` (method, JSON params), wait `hold`, run
+    * `beforeReply`, then reply with JSON, or with an error's code and message. `after` follows the reply in the same
+    * write, as sbt 1 sends the next command's. With `untilCancelled`, runs as sbt's task, replying only once a
+    * `sbt/cancelRequest` cancels it.
     */
   final case class Run(
       notifications: Chunk[(String, String)],
       reply: Either[(Int, String), String],
       hold: Duration = Duration.Zero,
       after: Chunk[(String, String)] = Chunk.empty,
-      beforeReply: Unit < Async = Kyo.unit
+      beforeReply: Unit < Async = Kyo.unit,
+      arrived: Unit < Async = Kyo.unit,
+      untilCancelled: Boolean = false
   )
 
   /** A reply without notifications. */
@@ -65,17 +68,23 @@ object FakeSbtServer:
   private def listen(address: Address, commands: Map[String, Run], check: Check)(using
       Frame
   ): Int < (Async & Scope & Abort[Any]) =
-    Scope
-      .acquireRelease(
-        Sync.Unsafe.defer:
-          val accept: Connection => Unit =
-            connection => Sync.Unsafe.evalOrThrow(Fiber.initUnscoped(session(connection, commands, check)).unit)
-          val binding = address match
-            case Address.Unix(socket)    => NetPlatform.transport.listenUnix(socket.toString, backlog = 16)(accept)
-            case Address.Tcp(host, port) => NetPlatform.transport.listen(host, port, backlog = 16)(accept)
-          binding.safe.get
-      )(listener => Sync.Unsafe.defer(listener.close()))
-      .map(_.port)
+    AtomicRef
+      .init(Maybe.empty[Running])
+      .map: running =>
+        Scope
+          .acquireRelease(
+            Sync.Unsafe.defer:
+              val accept: Connection => Unit = connection =>
+                Sync.Unsafe.evalOrThrow(Fiber.initUnscoped(session(connection, commands, check, running)).unit)
+              val binding = address match
+                case Address.Unix(socket)    => NetPlatform.transport.listenUnix(socket.toString, backlog = 16)(accept)
+                case Address.Tcp(host, port) => NetPlatform.transport.listen(host, port, backlog = 16)(accept)
+              binding.safe.get
+          )(listener => Sync.Unsafe.defer(listener.close()))
+          .map(_.port)
+
+  /** sbt's running task: its request's connection and ID, and the latch its cancellation releases. */
+  private type Running = (Connection, JsonRpcId, Latch)
 
   /** Points `workspace`'s `project/target/active.json` at `socket`. */
   def activeJson(workspace: Path, socket: Path)(using Frame): Unit < (Sync & Abort[BuildFailure]) =
@@ -90,7 +99,12 @@ object FakeSbtServer:
   def json(text: String)(using Frame): Structure.Value = Json.decode[Structure.Value](text).getOrThrow
 
   /** Serves one connection until the client closes it. */
-  private def session(connection: Connection, commands: Map[String, Run], check: Check)(using Frame): Unit < Async =
+  private def session(
+      connection: Connection,
+      commands: Map[String, Run],
+      check: Check,
+      running: AtomicRef[Maybe[Running]]
+  )(using Frame): Unit < Async =
     Abort
       .run[Any]:
         Scope.run:
@@ -104,39 +118,60 @@ object FakeSbtServer:
               JsonRpcRoute.request[Initialize, Structure.Value]("initialize")((params, _) =>
                 check(params.initializationOptions.token).andThen(json("""{"capabilities":{}}"""))
               ),
-              exec(handler, commands, trailing)
+              exec(handler, commands, trailing, connection, running),
+              cancel(connection, running)
             )
             _ <- handler.complete(Result.succeed(server))
             _ <- closed.await
           yield ()
       .unit
 
-  /** Leaves `trailing` the notifications to send with the reply. */
+  /** Leaves `trailing` the notifications to send with the reply, and `running` the request waiting for a cancellation.
+    */
   private def exec(
       handler: Promise[JsonRpcHandler, Any],
       commands: Map[String, Run],
-      trailing: AtomicRef[Chunk[JsonRpcEnvelope]]
+      trailing: AtomicRef[Chunk[JsonRpcEnvelope]],
+      connection: Connection,
+      running: AtomicRef[Maybe[Running]]
   )(using Frame): JsonRpcRoute[?, ?, ?] =
-    JsonRpcRoute.request[ExecParams, Structure.Value]("sbt/exec"): (params, _) =>
+    JsonRpcRoute.request[ExecParams, Structure.Value]("sbt/exec"): (params, context) =>
       commands.get(params.commandLine) match
         case Some(run) =>
-          handler.get
-            .map: server =>
-              Kyo.foreachDiscard(run.notifications): (method, params) =>
-                Abort.run[Closed](server.notify(method, json(params))).unit
-            .andThen(Async.sleep(run.hold))
-            .andThen(run.beforeReply)
-            .andThen(
-              trailing.set(
-                run.after.map((method, params) => JsonRpcNotification(method, Present(json(params)), Absent))
-              )
+          for
+            cancelled <- Latch.init(if run.untilCancelled then 1 else 0)
+            // Registered before `arrived`, which may prompt the cancellation.
+            _ <- context.requestId match
+              case Present(id) if run.untilCancelled => running.set(Present((connection, id, cancelled)))
+              case _                                 => Kyo.unit
+            _ <- run.arrived
+            server <- handler.get
+            _ <- Kyo.foreachDiscard(run.notifications): (method, params) =>
+              Abort.run[Closed](server.notify(method, json(params))).unit
+            _ <- cancelled.await
+            _ <- Async.sleep(run.hold)
+            _ <- run.beforeReply
+            _ <- trailing.set(
+              run.after.map((method, params) => JsonRpcNotification(method, Present(json(params)), Absent))
             )
-            .andThen:
-              run.reply match
-                case Right(reply)          => json(reply)
-                case Left((code, message)) => Abort.fail(JsonRpcCustomError(code, message))
+            reply <- run.reply match
+              case Right(reply)          => Kyo.lift(json(reply))
+              case Left((code, message)) => Abort.fail[JsonRpcError](JsonRpcCustomError(code, message))
+          yield reply
         // sbt rejects an unknown command with an empty message.
         case None => Abort.fail(JsonRpcCustomError(-33000, ""))
+
+  /** Cancels the `running` request it names from any connection, or with `__CancelAll` this connection's, as sbt does.
+    */
+  private def cancel(connection: Connection, running: AtomicRef[Maybe[Running]])(using
+      Frame
+  ): JsonRpcRoute[?, ?, ?] =
+    JsonRpcRoute.request[CancelRequestParams, Structure.Value]("sbt/cancelRequest"): (params, _) =>
+      running.get.map:
+        case Present((owner, id, cancelled))
+            if id == JsonRpcId(params.id) || (params.id == "__CancelAll" && owner == connection) =>
+          cancelled.release.andThen(json("""{"status":"Task cancelled"}"""))
+        case _ => Abort.fail(JsonRpcCustomError(-32800, "Task ID not matched"))
 
   /** Releases `closed` when the client closes the connection, and writes a reply together with `trailing`. */
   private final class Ended(
