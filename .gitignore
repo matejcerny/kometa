@@ -13,6 +13,8 @@ tramp
 *.ipr
 *.iws
 .idea/
+# kometa
+.local
 # LLMs
 CLAUDE.md
 .claude/
