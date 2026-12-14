@@ -2,6 +2,8 @@
 
 - Use Kometa's own MCP tools (`kometa` server: `compile`, `test`, `format`, `import-build`, `list-modules`), not Metals or `sbt --client`. This overrides the global Metals rule.
   - Test scopes take test modules: `server-test`, not `server`.
+- Metals is not used in this project, for inspection either. Don't wait for it, retry it, or ask about the sbt subagent when it's missing.
+- For APIs Kometa doesn't cover (external dependencies, docs), use the `cellar` skill, preferably `cellar get-external`. When delegating to the `jvm-api` subagent, tell it to use cellar only.
 - Develop and test against sbt 1.12–1.13 and 2.0–2.1. Other versions are allowed but unverified; sbt 2.0.0 has a diagnostic bug fixed in 2.0.1.
 - Connect to sbt directly over its socket, not through a BSP session. Sending sbt's `bsp*` commands over the socket is fine.
 - Don't require sbt plugins or build changes in workspaces.
