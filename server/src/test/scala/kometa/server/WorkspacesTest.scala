@@ -1,7 +1,18 @@
 package kometa.server
 
 import kometa.TestRepository.*
-import kometa.domain.{ Artifact, BuildFailure, FileUri, SourcesJar, Version }
+import kometa.domain.{
+  Artifact,
+  BuildFailure,
+  FileUri,
+  Module,
+  ModuleClasspath,
+  ModuleId,
+  ModuleName,
+  Platform,
+  SourcesJar,
+  Version
+}
 import kometa.sbt.{ FakeSbtServer, ignoredOnNativeMac }
 import kometa.server.domain.SbtStart
 import kyo.*
@@ -256,7 +267,7 @@ class WorkspacesTest extends Test[Any]:
       assert(listed.isFailure && reloaded.isFailure, s"$listed $reloaded")
       assert(names == Chunk.fill(2)(Chunk("Alpha", "Gamma")), names.toString)
 
-  "the workspace fetches the sources jars once sbt loads the build, and again on each import-build".ignoredOnNativeMac in:
+  "the workspace fetches the classpaths and sources jars once sbt loads the build, and again on each import-build".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       _ <- FakeSbtServer.init(repository, withCatsEffect(repository, version = "3.7.1"))
@@ -264,16 +275,18 @@ class WorkspacesTest extends Test[Any]:
       workspaces <- initWorkspaces(Chunk(repository))
       workspace = workspaces.all.head
       versions = workspace.sourcesJars.get.map(_.map(_.version))
-      before <- versions
+      fetched = versions.map(jars => workspace.classpaths.get.map((_, jars)))
+      before <- fetched
       _ <- workspace.listing.modules
-      loaded <- polled(versions)(_.nonEmpty)
+      loaded <- polled(fetched)((classpaths, jars) => classpaths.nonEmpty && jars.nonEmpty)
       _ <- FakeSbtServer.activeJson(repository, repository / "updated")
       _ <- workspace.reloading.reload
-      reloaded <- polled(versions)(_ != loaded)
+      reloaded <- polled(fetched)((classpaths, jars) => classpaths != loaded(0) && jars != loaded(1))
     yield
-      assert(before.isEmpty, before.toString)
+      assert(before == (Chunk.empty, Chunk.empty), before.toString)
       assert(
-        loaded == Chunk(Present(Version("3.7.1"))) && reloaded == Chunk(Present(Version("3.7.2"))),
+        loaded == (Chunk(catsEffectClasspath(repository, "3.7.1")), Chunk(Present(Version("3.7.1")))) &&
+          reloaded == (Chunk(catsEffectClasspath(repository, "3.7.2")), Chunk(Present(Version("3.7.2")))),
         s"$loaded $reloaded"
       )
     end for
@@ -299,6 +312,27 @@ class WorkspacesTest extends Test[Any]:
         _.nonEmpty
       )
     yield assert(fetched.map(_.version) == Chunk(Present(Version("3.7.1"))), fetched.toString)
+
+  "a failed classpaths fetch waits for the next listing to fetch again".ignoredOnNativeMac in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      asked <- AtomicInt.init
+      failing = FakeSbtServer.Run(Chunk.empty, Left((-33000, "")), beforeReply = asked.incrementAndGet.unit)
+      _ <- FakeSbtServer.init(
+        repository,
+        withCatsEffect(repository, version = "3.7.1") +
+          ("bspBuildTargetScalacOptions file:/work/#core/Compile" -> failing)
+      )
+      workspaces <- initWorkspaces(Chunk(repository))
+      workspace = workspaces.all.head
+      _ <- workspace.listing.modules
+      _ <- polled(workspace.sourcesJars.get)(_.nonEmpty)
+      // Time for a looping fetch to ask again.
+      _ <- Async.sleep(200.millis)
+      settled <- asked.get
+      _ <- workspace.listing.modules
+      retried <- polled(asked.get)(_ > settled)
+    yield assert(settled == 1 && retried == 2, s"$settled $retried")
 
   "fetches run one at a time, so the last import-build's jars win".ignoredOnNativeMac in:
     for
@@ -346,29 +380,44 @@ class WorkspacesTest extends Test[Any]:
       joined <- Path.runReadOnly((SbtClients.folder(repository) / Pid.current.toString).exists)
     yield assert(!joined)
 
-  "a workspace starts with the jars its last fetch saved, and indexes them without a search" in:
+  "a workspace starts with the jars and classpaths its last fetch saved, and indexes the jars without a search" in:
     for
       repository <- gitRepository
       cache <- Path.run(Path.tempDir("kometa-cache"))
       jarPath <- Path.run(Path.temp("kometa", "-sources.jar"))
       _ <- TestJar.write(jarPath, "cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
       jar = SourcesJar(jarPath, artifact = Artifact("cats-effect_3"), version = Present(Version("3.7.1")))
+      classpath = catsEffectClasspath(repository, version = "3.7.1")
       _ <- SavedJars.write(cache, repository, Chunk(jar))
+      _ <- SavedJars.writeClasspaths(cache, repository, Chunk(classpath))
       workspaces <- initWorkspacesIn(cache, Chunk(repository))
       started <- workspaces.all.head.sourcesJars.get
+      startedClasspaths <- workspaces.all.head.classpaths.get
       outlines <- polled(jarOutlines(cache))(_.nonEmpty)
-    yield assert(started == Chunk(jar) && outlines.size == 1, s"$started $outlines")
+    yield assert(
+      started == Chunk(jar) && startedClasspaths == Chunk(classpath) && outlines.size == 1,
+      s"$started $startedClasspaths $outlines"
+    )
 
-  "a new launch starts with the jars the last fetch listed".ignoredOnNativeMac in:
+  "a new launch starts with the jars and classpaths the last fetch listed".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       cache <- Path.run(Path.tempDir("kometa-cache"))
       _ <- FakeSbtServer.init(repository, withCatsEffect(repository, version = "3.7.1"))
       workspaces <- initWorkspacesIn(cache, Chunk(repository))
       _ <- workspaces.all.head.listing.modules
-      relaunched = Scope.run(initWorkspacesIn(cache, Chunk(repository)).map(_.all.head.sourcesJars.get))
-      started <- polled(relaunched)(_.nonEmpty)
-    yield assert(started.map(_.version) == Chunk(Present(Version("3.7.1"))), started.toString)
+      relaunched = Scope.run(
+        initWorkspacesIn(cache, Chunk(repository)).map: relaunched =>
+          val workspace = relaunched.all.head
+          workspace.classpaths.get.map(classpaths =>
+            workspace.sourcesJars.get.map(jars => (classpaths, jars.map(_.version)))
+          )
+      )
+      started <- polled(relaunched)((_, versions) => versions.nonEmpty)
+    yield assert(
+      started == (Chunk(catsEffectClasspath(repository, "3.7.1")), Chunk(Present(Version("3.7.1")))),
+      started.toString
+    )
 
   "at launch, sbt starts and the workspace fetches the sources jars without a build call".ignoredOnNativeMac in:
     for
@@ -456,7 +505,7 @@ class WorkspacesTest extends Test[Any]:
     Async.timeout(5.seconds)(poll)
 
   /** One module, `core`, depending on cats-effect_3 `version`. Answers one reload; runs `beforeJars` before listing the
-    * jars.
+    * sources jars.
     */
   private def withCatsEffect(
       repository: Path,
@@ -466,7 +515,13 @@ class WorkspacesTest extends Test[Any]:
     val jar = s"/cache/cats-effect_3/$version/cats-effect_3-$version-sources.jar"
     val sources = s"""{"items":[${sourcesItem("core", (repository / "src", false))}]}"""
     val dependencySources = s"""{"items":[{"target":{"uri":"file:/work/#core/Compile"},"sources":["file:$jar"]}]}"""
+    val classpath = catsEffectClasspath(repository, version)
+    val uris = classpath.classpath.map(entry => s""""${FileUri.fromPath(entry)}"""").mkString(",")
+    val scalacOptions =
+      s"""{"items":[{"target":{"uri":"file:/work/#core/Compile"},"options":[],"classpath":[$uris],""" +
+        s""""classDirectory":"${FileUri.fromPath(classpath.classFolder)}"}]}"""
     oneTarget ++ Map(
+      "bspBuildTargetScalacOptions file:/work/#core/Compile" -> FakeSbtServer.answer(scalacOptions),
       "bspBuildTargetSources file:/work/#core/Compile" -> FakeSbtServer.answer(sources),
       "bspBuildTargetDependencySources file:/work/#core/Compile" ->
         FakeSbtServer.answer(dependencySources).copy(beforeReply = beforeJars),
@@ -474,6 +529,24 @@ class WorkspacesTest extends Test[Any]:
       "bspReload kometa-3" -> FakeSbtServer.answer("null")
     )
   end withCatsEffect
+
+  /** `core`'s classes and cats-effect_3 `version`. */
+  private def catsEffectClasspath(repository: Path, version: String): ModuleClasspath =
+    val core = Module(
+      ModuleId("file:/work/#core/Compile"),
+      ModuleName("core"),
+      baseName = "core",
+      Platform.Jvm,
+      isSbtBuild = false,
+      isTest = false
+    )
+    val classFolder = repository / "core" / "target" / "classes"
+    ModuleClasspath(
+      core,
+      classFolder,
+      Chunk(classFolder, Path(s"/cache/cats-effect_3/$version/cats-effect_3-$version.jar"))
+    )
+  end catsEffectClasspath
 
   /** Records the sbt client files, then points active.json at `socket`, as a booting sbt does. */
   private def booting(clientsAtStart: AtomicRef[Maybe[Chunk[Path]]], socket: Path): Workspaces.Start = path =>

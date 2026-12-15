@@ -1,6 +1,6 @@
 package kometa.server
 
-import kometa.domain.{ Artifact, SourcesJar, Version }
+import kometa.domain.{ Artifact, Module, ModuleClasspath, ModuleId, ModuleName, Platform, SourcesJar, Version }
 import kyo.*
 import kyo.test.*
 
@@ -22,6 +22,25 @@ class SavedJarsTest extends Test[Any]:
       _ <- SavedJars.write(cache, workspace, jars)
       read <- SavedJars.read(cache, workspace)
     yield assert(read == jars, read.toString)
+
+  "written classpaths read back, apart from the sources jars" in:
+    val module = Module(
+      ModuleId("file:/projects/app/#core/Test"),
+      ModuleName("coreJS-test"),
+      baseName = "core-test",
+      Platform.Js,
+      isSbtBuild = false,
+      isTest = true
+    )
+    val classFolder = Path("/projects/app/core/js/target/test-classes")
+    val classpaths = Chunk(ModuleClasspath(module, classFolder, Chunk(classFolder, jars.head.path)))
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      _ <- SavedJars.write(cache, workspace, jars)
+      _ <- SavedJars.writeClasspaths(cache, workspace, classpaths)
+      read <- SavedJars.readClasspaths(cache, workspace)
+      readJars <- SavedJars.read(cache, workspace)
+    yield assert(read == classpaths && readJars == jars, s"$read $readJars")
 
   "a missing list reads as empty" in:
     for

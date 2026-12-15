@@ -24,10 +24,14 @@ trait DependencyIndex:
       Frame
   ): DependencyMatches < Async
 
+  /** Every definition indexed so far in `jars`. Starts indexing the others, without waiting for them. */
+  def indexed(jars: Chunk[SourcesJar])(using Frame): DependencyMatches < Async
+
   /** Records `workspace`'s jars and starts indexing the ones not indexed yet, without waiting for them. Drops from
     * memory the jars no workspace uses anymore.
     */
   def use(workspace: Path, jars: Chunk[SourcesJar])(using Frame): Unit < Async
+end DependencyIndex
 
 object DependencyIndex:
   /** Name, kind and signature. */
@@ -43,7 +47,7 @@ object DependencyIndex:
   final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]])
 
   /** Bump when an unchanged jar's outline changes. */
-  private val outlineVersion = OutlineVersion(1)
+  private val outlineVersion = OutlineVersion(2)
 
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")
@@ -71,6 +75,9 @@ object DependencyIndex:
             ranked.filter(definition => kept.contains(copyKey(definition))),
             pending = found.count(_.isEmpty)
           )
+
+    def indexed(jars: Chunk[SourcesJar])(using Frame): DependencyMatches < Async =
+      Kyo.foreach(jars)(definitions).map(found => DependencyMatches(found.flatten.flatten, found.count(_.isEmpty)))
 
     def use(workspace: Path, jars: Chunk[SourcesJar])(using Frame): Unit < Async =
       state

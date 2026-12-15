@@ -1,6 +1,6 @@
 package kometa.server
 
-import kometa.domain.{ BuildFailure, SourcesJar }
+import kometa.domain.{ BuildFailure, ModuleClasspath, SourcesJar }
 import kometa.sbt.SbtServerBuild
 import kometa.sbt.domain.ConnectionFailed
 import kometa.scala3.Scala3Language
@@ -44,8 +44,8 @@ object Workspaces:
 
   /** Starts indexing every workspace in the background; `sbtStart` says when each workspace's sbt starts.
     *
-    * Each workspace starts with the sources jars its last fetch saved in `cacheFolder`. Every fetch saves them again,
-    * and `dependencies` indexes them.
+    * Each workspace starts with the sources jars and classpaths its last fetch saved in `cacheFolder`. Every fetch
+    * saves them again, and `dependencies` indexes the jars.
     *
     * When the scope closes, `shutdown` runs in each workspace whose sbt this process used and a Kometa booted, unless
     * another running Kometa still uses it.
@@ -70,9 +70,13 @@ object Workspaces:
           saved <- SavedJars.read(cacheFolder, path)
           jars <- AtomicRef.init(saved)
           _ <- dependencies.use(path, saved)
+          savedClasspaths <- SavedJars.readClasspaths(cacheFolder, path)
+          classpaths <- AtomicRef.init(savedClasspaths)
           fetched = (fresh: Chunk[SourcesJar]) =>
             jars.set(fresh).andThen(SavedJars.write(cacheFolder, path, fresh)).andThen(dependencies.use(path, fresh))
-          (sbtBuild, reloading) <- sbtServer(path, starting, start, build, fetched)
+          fetchedClasspaths = (fresh: Chunk[ModuleClasspath]) =>
+            classpaths.set(fresh).andThen(SavedJars.writeClasspaths(cacheFolder, path, fresh))
+          (sbtBuild, reloading) <- sbtServer(path, starting, start, build, fetched, fetchedClasspaths)
         yield Workspace(
           WorkspaceName(path.name.getOrElse(path.toString)),
           path,
@@ -83,29 +87,31 @@ object Workspaces:
           reloading,
           sbtBuild,
           sbtBuild,
-          jars
+          jars,
+          classpaths
         )
       _ <- sbtStart match
         case SbtStart.AtLaunch    => Kyo.foreachDiscard(all)(workspace => Fiber.init(loadAtLaunch(workspace)).unit)
         case SbtStart.OnFirstCall => Kyo.unit
     yield Workspaces(all)
 
-  /** A listing loads the build and then fetches the sources jars. */
+  /** A listing loads the build and then fetches the classpaths and sources jars. */
   private def loadAtLaunch(workspace: Workspace)(using Frame): Unit < Async =
     Abort.recover[BuildFailure](failure =>
       Log.warn(s"Could not load the build of ${workspace.path} at launch: ${failure.message}")
     )(workspace.listing.modules.unit)
 
   /** sbt on its own socket. The first listing loads the build's sources into the index, as does each reload; then the
-    * sources jars are fetched in the background and passed to `fetched`, one fetch at a time. After a failed fetch, the
-    * next listing fetches again.
+    * classpaths and sources jars are fetched in the background and passed to `fetchedClasspaths` and `fetched`, one
+    * fetch at a time. After a failed fetch, the next listing fetches again.
     */
   private def sbtServer(
       path: Path,
       starting: Meter,
       start: Start,
       build: AtomicRef[Maybe[domain.BuildSources]],
-      fetched: Chunk[SourcesJar] => Unit < Async
+      fetched: Chunk[SourcesJar] => Unit < Async,
+      fetchedClasspaths: Chunk[ModuleClasspath] => Unit < Sync
   )(using Frame): (Testing & CommandRunning & Formatting, Reloading) < (Sync & Scope) =
     // `loaded` is set while loading too, since listing the sources calls `accept` again.
     Kyo
@@ -122,10 +128,17 @@ object Workspaces:
             // The channel closes only with the workspaces' scope.
             def requestJars: Unit < Sync =
               Abort.recover[Closed](_ => Kyo.unit)(wanted.offer(()).unit)
+            // Flagged only once done, so the fetch's own listings don't fetch again.
             def fetchJars: Unit < Async =
+              for
+                _ <- fetchFailed.set(false)
+                classpathsFetched <- fetchOne("classpaths", sbt.classpaths.map(fetchedClasspaths))
+                jarsFetched <- fetchOne("sources jars", sbt.sourcesJars.map(fetched))
+              yield fetchFailed.set(!(classpathsFetched && jarsFetched))
+            def fetchOne(listed: String, fetch: Unit < (Async & Abort[BuildFailure])): Boolean < Async =
               Abort.recover[BuildFailure](failure =>
-                Log.warn(s"Could not list the sources jars of $path: ${failure.message}").andThen(fetchFailed.set(true))
-              )(sbt.sourcesJars.map(fetched))
+                Log.warn(s"Could not list the $listed of $path: ${failure.message}").andThen(false)
+              )(fetch.andThen(true))
             def refetchIfFailed: Unit < Sync =
               fetchFailed.compareAndSet(true, false).map(failed => if failed then requestJars else Kyo.unit)
             // In the background, as sbt first downloads the missing jars.

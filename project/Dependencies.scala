@@ -11,3 +11,4 @@ object Dependencies:
   val kyoTestRunner = "io.getkyo" %% "kyo-test-runner" % Versions.kyo % Test
   val scalameta = "org.scalameta" %% "scalameta" % Versions.scalameta
   val scalaXml = "org.scala-lang.modules" %% "scala-xml" % Versions.scalaXml
+  val tastyQuery = "ch.epfl.scala" %% "tasty-query" % Versions.tastyQuery % Test

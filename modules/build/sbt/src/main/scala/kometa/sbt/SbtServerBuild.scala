@@ -12,6 +12,7 @@ import kometa.domain.{
   LogLevel,
   LogLine,
   Module,
+  ModuleClasspath,
   ModuleId,
   ModuleTests,
   Platform,
@@ -41,7 +42,7 @@ import kometa.sbt.domain.{
   TokenFile,
   UnsupportedBuildTarget
 }
-import kometa.{ CommandRunning, DependencySources, Formatting, Reloading, Testing }
+import kometa.{ Classpaths, CommandRunning, DependencySources, Formatting, Reloading, Testing }
 import kyo.*
 import kyo.net.{ Connection, NetException, NetPlatform }
 
@@ -58,6 +59,7 @@ final class SbtServerBuild(
 ) extends Testing
     with Reloading
     with DependencySources
+    with Classpaths
     with CommandRunning
     with Formatting:
   import SbtServerBuild.*
@@ -96,6 +98,20 @@ final class SbtServerBuild(
           request = "the dependency sources"
         )
       yield answer.jars
+
+  /** Every module's class folder and classpath but the sbt build's. */
+  def classpaths(using Frame): Chunk[ModuleClasspath] < (Async & Abort[BuildFailure]) =
+    Scope.run:
+      for
+        session <- connect(onReceived = _ => ())
+        code <- targets(session.handler).map(_.filterNot(_.isSbtBuild))
+        answer <- ask[ExecParams, ScalacOptions](
+          session.handler,
+          "sbt/exec",
+          ExecParams(code.map(_.id.uri).mkString("bspBuildTargetScalacOptions ", " ", "")),
+          request = "the classpaths"
+        )
+      yield answer.classpaths(code.map(module))
 
   /** Runs the command BSP's `workspace/reload` runs, which fails without prompting. With no sbt running, starts one and
     * only lists: a fresh sbt has just loaded the build.

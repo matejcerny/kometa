@@ -50,6 +50,7 @@ object KometaServer:
       transport <- DrainingTransport.init(stdio)
       _ <- McpServer.init(transport, config)(
         FindSymbol.handler(workspaces, dependencies),
+        Inspect.handler(workspaces, dependencies),
         ListModules.handler(workspaces),
         Compile.handler(workspaces),
         Test.handler(workspaces),

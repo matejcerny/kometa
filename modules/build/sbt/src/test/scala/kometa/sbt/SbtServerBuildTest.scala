@@ -17,6 +17,7 @@ import kometa.domain.{
   LogLevel,
   LogLine,
   Module,
+  ModuleClasspath,
   ModuleId,
   ModuleName,
   ModuleTests,
@@ -597,6 +598,37 @@ class SbtServerBuildTest extends Test[Any]:
           val expected = Chunk(
             SourcesJar(Path(catsCore), Artifact("cats-core_3"), Present(Version("2.13.0"))),
             SourcesJar(Path(munit), Artifact("munit_3"), Present(Version("1.0.0")))
+          )
+          assert(result == Result.succeed(expected), result.toString)
+
+  "classpaths are every module's but the sbt build's, in the listing's order".ignoredOnNativeMac in:
+    val command = "bspBuildTargetScalacOptions file:/work/#lib/Compile file:/work/#lib/Test " +
+      "file:/work/#libJS/Compile file:/work/#web/Compile"
+    val catsCore = "/cache/cats-core_3-2.13.0.jar"
+    def item(id: String, classFolder: String, classpath: String*): String =
+      val uris = classpath.map(entry => s""""file:$entry"""").mkString(",")
+      s"""{"target":{"uri":"file:/work/#$id"},"options":[],"classpath":[$uris],"classDirectory":"file:$classFolder"}"""
+    // sbt answers in no fixed order; web is left out.
+    val answer = Chunk(
+      item("lib/Test", "/work/lib/test-classes", "/work/lib/classes", "/work/lib/test-classes", catsCore),
+      item("libJS/Compile", "/work/libJS/classes", "/work/libJS/classes"),
+      item("lib/Compile", "/work/lib/classes", "/work/lib/classes", catsCore)
+    ).mkString("""{"items":[""", ",", "]}")
+    withSbt(answers = Map(command -> answer)): workspace =>
+      Abort
+        .run[BuildFailure](build(workspace).classpaths)
+        .map: result =>
+          def classpath(module: Module, classFolder: String, entries: String*): ModuleClasspath =
+            ModuleClasspath(module, Path(classFolder), Chunk.from(entries).map(Path(_)))
+          def module(id: String, name: String, baseName: String, platform: Platform): Module =
+            Module(moduleId(id), ModuleName(name), baseName, platform, isSbtBuild = false, id.endsWith("/Test"))
+          val lib = module("lib/Compile", "lib", baseName = "lib", Platform.Jvm)
+          val libTest = module("lib/Test", "lib-test", baseName = "lib-test", Platform.Jvm)
+          val libJs = module("libJS/Compile", "libJS", baseName = "lib", Platform.Js)
+          val expected = Chunk(
+            classpath(lib, "/work/lib/classes", "/work/lib/classes", catsCore),
+            classpath(libTest, "/work/lib/test-classes", "/work/lib/classes", "/work/lib/test-classes", catsCore),
+            classpath(libJs, "/work/libJS/classes", "/work/libJS/classes")
           )
           assert(result == Result.succeed(expected), result.toString)
 

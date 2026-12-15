@@ -34,7 +34,9 @@ addCommandAlias("testAll", "test; buildSbtIt/test; buildSbtItNative/test")
 
 lazy val root = project
   .in(file("."))
-  .aggregate(Seq(core, langScala3, buildApi, buildSbt, server).flatMap(_.projectRefs) *)
+  .aggregate(
+    (Seq(core, langScala3, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) :+ LocalProject(tastyOracle.id))*
+  )
   .settings(name := "kometa", publish / skip := true)
 
 lazy val core = (projectMatrix in file("core"))
@@ -63,6 +65,46 @@ lazy val langScala3 = (projectMatrix in file("modules/lang/scala3"))
   )
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
+
+// The tests read TASTy files from core's class folder and from kyo-data's jar.
+// Uncached: sbt 2's disk cache would serve another checkout's absolute paths.
+def tastyTestFiles(coreProject: Project): Setting[?] =
+  Test / envVars ++= Def.uncached(
+    Map(
+      "KOMETA_CORE_CLASSES" -> (coreProject / Compile / classDirectory).value.toString,
+      "KOMETA_KYO_DATA_JAR" -> update.value.allFiles.filter(_.getName.startsWith("kyo-data")).mkString,
+      "KOMETA_SCALA_LIBRARY_JAR" -> update.value.allFiles.filter(_.getName.startsWith("scala-library")).distinct.mkString
+    )
+  )
+
+lazy val tasty = (projectMatrix in file("modules/tasty"))
+  .dependsOn(buildApi)
+  .settings(
+    name := "kometa-tasty",
+    libraryDependencies ++= Seq(kyoCore, kyoSystem, kyoTestApi, kyoTestRunner),
+    Test / envVars += Def.uncached("KOMETA_TASTY_TEST_CLASSES" -> (Test / classDirectory).value.toString)
+  )
+  .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings :+ tastyTestFiles(core.jvm(scala3)))
+  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings :+ tastyTestFiles(core.native(scala3)))
+
+// Compares the tasty module's output with tasty-query's, which has no Native build.
+lazy val tastyOracle = project
+  .in(file("modules/tasty-oracle"))
+  .dependsOn(tasty.jvm(scala3))
+  .settings(jvmSettings)
+  .settings(
+    name := "kometa-tasty-oracle",
+    scalaVersion := Versions.tastyOracleScala,
+    publish / skip := true,
+    libraryDependencies ++= Seq(tastyQuery, kyoTestApi, kyoTestRunner),
+    Test / envVars += Def.uncached(
+      "KOMETA_ORACLE_CLASSPATH" -> {
+        val converter = fileConverter.value
+        val classpath = (Compile / managedClasspath).value.map(entry => converter.toPath(entry.data))
+        classpath.mkString(java.io.File.pathSeparator)
+      }
+    )
+  )
 
 lazy val buildApi = (projectMatrix in file("modules/build/api"))
   .dependsOn(core)
@@ -93,13 +135,21 @@ lazy val server = (projectMatrix in file("server"))
   .dependsOn(
     core % "compile->compile;test->test",
     langScala3,
+    tasty,
     buildApi,
     buildSbt % "compile->compile;test->test"
   )
   .settings(
     name := "kometa-server",
     Compile / mainClass := Some("kometa.server.Main"),
-    libraryDependencies ++= Seq(kyoMcp, scalaXml, kyoTestApi, kyoTestRunner)
+    libraryDependencies ++= Seq(kyoMcp, scalaXml, kyoTestApi, kyoTestRunner),
+    // The inspect tests read TASTy files from the test classes and from kyo-data's jar.
+    Test / envVars ++= Def.uncached(
+      Map(
+        "KOMETA_SERVER_TEST_CLASSES" -> (Test / classDirectory).value.toString,
+        "KOMETA_KYO_DATA_JAR" -> update.value.allFiles.filter(_.getName.startsWith("kyo-data")).mkString
+      )
+    )
   )
   .jvmPlatform(
     scalaVersions = Seq(scala3),

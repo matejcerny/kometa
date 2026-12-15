@@ -95,6 +95,35 @@ class Scala3LanguageTest extends Test[Any]:
           )
         assert(definitions == expected, definitions.toString)
 
+  "secondary constructors are methods named `this`, on the line of `this`" in:
+    val text =
+      """class Sized(size: Int):
+        |  /** Docs. */
+        |  @deprecated("old", "1.0")
+        |  private[kometa] def this(
+        |      text: String,
+        |      strict: Boolean
+        |  )(using Ordering[String]) =
+        |    this(text.length)
+        |  def this() = this(0)
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual =
+          definitions.map(definition => (definition.name, definition.kind, definition.line, definition.signature))
+        val expected = Chunk(
+          (DefinitionName("Sized"), Kind.Class, SourceLine(1), Signature("class Sized(size: Int)")),
+          (
+            DefinitionName("Sized.this"),
+            Kind.Method,
+            SourceLine(4),
+            Signature("private[kometa] def this(text: String, strict: Boolean)(using Ordering[String])")
+          ),
+          (DefinitionName("Sized.this"), Kind.Method, SourceLine(9), Signature("def this()"))
+        )
+        assert(actual == expected, actual.mkString("\n"))
+
   "a match type is joined onto one line" in:
     val text =
       """type Elem[X] = X match

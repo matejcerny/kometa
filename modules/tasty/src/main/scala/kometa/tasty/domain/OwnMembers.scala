@@ -1,0 +1,24 @@
+package kometa.tasty.domain
+
+import kyo.*
+
+/** A definition and its companion, as one `.tasty` file declares them.
+  *
+  * @param sourcePath
+  *   the source file's path, as `Definitions.sourcePath` reads it
+  * @param owners
+  *   the class, trait or type first, then its companion object; empty when the file has neither
+  */
+final case class OwnMembers(sourcePath: Maybe[String], owners: Chunk[Owner]) derives CanEqual
+
+/** A class, trait, object or type, with the members it declares.
+  *
+  * @param definition
+  *   a [[Member.Class]], an object's included, or a [[Member.TypeDef]]
+  * @param constructors
+  *   none for an object, nor for a trait without parameters
+  * @param members
+  *   every overload, without synthetic, artifact, private, constructor or `$default$` members; a type's are its
+  *   companion's extensions on it
+  */
+final case class Owner(definition: Member, constructors: Chunk[Member.DefDef], members: Chunk[Member]) derives CanEqual

@@ -138,8 +138,21 @@ object Scala3Language extends LanguageModule:
           )
       case method: Defn.Def =>
         List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods), body = unimplemented)))
-      case method: Decl.Def => List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods))))
-      case value: Defn.Val  =>
+      case method: Decl.Def            => List(define(method.name, Kind.Method, method.copy(mods = plain(method.mods))))
+      case constructor: Ctor.Secondary =>
+        // Copies reprint without the clauses' line breaks.
+        val clauses = constructor.paramClauses.map(clause => clause.copy(values = clause.values).syntax)
+        val header = plain(constructor.mods).map(_.syntax) :+ s"def this${clauses.mkString}"
+        List(
+          Definition(
+            DefinitionName(qualify(owner, "this")),
+            Kind.Method,
+            location,
+            SourceLine(constructor.name.pos.startLine + 1),
+            Signature(normalized(header.mkString(" ")))
+          )
+        )
+      case value: Defn.Val =>
         value.pats.flatMap: pat =>
           val header = value.copy(mods = plain(value.mods), pats = List(pat), rhs = unimplemented)
           patternNames(pat).map(define(_, Kind.Val, header))
@@ -205,8 +218,10 @@ object Scala3Language extends LanguageModule:
     case variable: Pat.Var => variable.name
 
   /** Copied trees are reprinted without comments; match types still span several lines. */
-  private def signature(header: Tree)(using Dialect): String =
-    header.syntax
+  private def signature(header: Tree)(using Dialect): String = normalized(header.syntax)
+
+  private def normalized(text: String): String =
+    text
       .replaceAll("\\s*\\n\\s*", " ")
       // Scalameta's printer doubles the space before a `?` that follows `?, `.
       .replace(",  ?", ", ?")

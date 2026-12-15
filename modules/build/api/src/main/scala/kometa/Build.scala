@@ -7,6 +7,7 @@ import kometa.domain.{
   Formatted,
   LogLine,
   Module,
+  ModuleClasspath,
   ModuleId,
   ModuleTests,
   Platform,
@@ -23,6 +24,10 @@ trait ModuleListing:
 /** What find-symbol asks a workspace's build. */
 trait DependencySources:
   def sourcesJars(using Frame): Chunk[SourcesJar] < (Async & Abort[BuildFailure])
+
+/** What inspect asks a workspace's build. */
+trait Classpaths:
+  def classpaths(using Frame): Chunk[ModuleClasspath] < (Async & Abort[BuildFailure])
 
 /** What the compile tool asks a workspace's build; names and files resolve to modules it lists itself. */
 trait Compilation extends ModuleListing:

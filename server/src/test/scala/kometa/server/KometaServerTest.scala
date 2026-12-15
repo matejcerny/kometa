@@ -57,7 +57,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(repository))))
     yield assert(output.stdOut.linesIterator.exists(_.contains(""""id":2""")), output.toString)
 
-  "lists the tools with their arguments, find-symbol and list-modules as read-only" in:
+  "lists the tools with their arguments, find-symbol, inspect and list-modules as read-only" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       repository <- gitRepository
@@ -79,6 +79,19 @@ class KometaServerTest extends Test[Any]:
         ListedTool(
           name = "find-symbol",
           inputSchema = InputSchema(properties, required = Chunk("query")),
+          annotations = Annotations(readOnlyHint = true)
+        ),
+        ListedTool(
+          name = "inspect",
+          inputSchema = InputSchema(
+            Map(
+              "name" -> Property("string"),
+              "module" -> optionalString,
+              "limit" -> Property("integer"),
+              "workspaces" -> Property("array")
+            ),
+            required = Chunk("name")
+          ),
           annotations = Annotations(readOnlyHint = true)
         ),
         ListedTool(
@@ -137,6 +150,30 @@ class KometaServerTest extends Test[Any]:
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       val expected = ToolResult(
         Chunk(TextContent("text", s"method  Alpha.beta  $repository/src/Alpha.scala:2\n        def beta(x: Int): Int")),
+        isError = false
+      )
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "inspect answers from sources before the build loads" in:
+    for
+      repository <- gitRepository
+      _ <- write(repository, "src/Alpha.scala", text = "object Alpha:\n  def beta(x: Int): Int = x\n")
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("inspect", """{"name":"Alpha"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val path = s"$repository/src/Alpha.scala"
+      val expected = ToolResult(
+        Chunk(
+          TextContent(
+            "text",
+            s"""Alpha from sources: the build's classpaths aren't loaded yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+               |object Alpha  // $path:1
+               |  Members:
+               |    def beta(x: Int): Int  // line 2""".stripMargin
+          )
+        ),
         isError = false
       )
       assert(result == Result.succeed(expected), s"$result\n$output")

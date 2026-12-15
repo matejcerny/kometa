@@ -47,6 +47,10 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
   // Line 6 of build.sbt.
   private val brokenBuildSbt = buildSbt + "notASetting\n"
 
+  private val dependentBuildSbt =
+    "ThisBuild / scalaVersion := \"3.9.0\"\n\nlazy val lib = project\n\nlazy val app = project.dependsOn(lib)\n\n" +
+      "lazy val root = project.in(file(\".\")).aggregate(lib, app)\n"
+
   private val testBuildSbt =
     "ThisBuild / scalaVersion := \"3.9.0\"\n\nlazy val lib = project.settings(\n" +
       "  libraryDependencies ++= Seq(\"kyo-test-api\", \"kyo-test-runner\")" +
@@ -317,6 +321,31 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(kyoTest == Chunk(Present(Version("1.0.0-RC7"))), jars.toString)
       assert(jars.map(_.path).distinct == jars.map(_.path), jars.toString)
       assert(!jars.exists(_.artifact == Artifact("sbt")), jars.toString)
+
+  "each module's class folder, holding its .tasty files, is on the classpath of the modules depending on it".slow
+    .timeout(10.minutes)
+    .ignoredOnNativeMac in:
+    for
+      workspace <- project
+      _ <- write(workspace / "build.sbt", dependentBuildSbt)
+      _ <- write(workspace / "lib" / "src" / "main" / "scala" / "Lib.scala", formattedLib)
+      starts <- AtomicInt.init
+      build = SbtServerBuild(workspace, start(workspace, starts), accept = _ => Kyo.unit)
+      classpaths <- build.classpaths
+      lib = classpaths.filter(_.module.name == ModuleName("lib"))
+      _ <- build.compile(lib.map(_.module.id), onProgress = _ => Kyo.unit)
+      tasty <- Kyo.foreach(lib)(compiled => Path.runReadOnly((compiled.classFolder / "Lib.tasty").exists))
+    yield
+      val names = classpaths.map(_.module.name.value).sorted
+      assert(names == Chunk("app", "app-test", "lib", "lib-test", "root", "root-test"), names.toString)
+      val owners = classpaths.map(classpath => classpath.classFolder -> classpath.module.name.value).toMap
+      // sbt 2 lists a module's own class folder and its dependencies' in either order.
+      def onClasspath(name: String): Chunk[Set[String]] =
+        classpaths.filter(_.module.name.value == name).map(_.classpath.flatMap(owners.get).toSet)
+      assert(onClasspath("app") == Chunk(Set("app", "lib")) && onClasspath("lib") == Chunk(Set("lib")), classpaths.toString)
+      val libraries = classpaths.flatMap(_.classpath.flatMap(_.name.toChunk)).distinct
+      assert(libraries.contains("scala3-library_3-3.9.0.jar"), libraries.toString)
+      assert(tasty == Chunk(true), lib.toString)
 
   "a broken build fails to start, and a reload after the fix loads it".slow.timeout(10.minutes).ignoredOnNativeMac in:
     for

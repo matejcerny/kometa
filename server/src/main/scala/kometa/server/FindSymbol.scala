@@ -74,7 +74,7 @@ private[server] object FindSymbol:
       input.kinds.partitionMap(name => kindsByName.get(name.toLowerCase(Locale.ROOT)).toRight(name))
     (unknown, known.toSet)
 
-  private def index(workspace: Workspace)(using Frame): Indexed < Async =
+  def index(workspace: Workspace)(using Frame): Indexed < Async =
     Abort
       .recover[GitFailed](failed => Left(failed))(workspace.index.refresh.map(Right(_)))
       .map(Indexed(workspace.name, workspace.path, _))
@@ -104,7 +104,7 @@ private[server] object FindSymbol:
     (hitLines ++ failedLines ++ skipped ++ pendingLines).mkString("\n")
   end render
 
-  private def under(root: Path, location: Location): Location = location match
+  def under(root: Path, location: Location): Location = location match
     case Location.Workspace(path)        => Location.Workspace(root / path)
     case dependency: Location.Dependency => dependency
 
@@ -131,7 +131,7 @@ private[server] object FindSymbol:
         Hit(first, Chunk.from(copies))
   end collapsed
 
-  private def place(location: Location, line: SourceLine, copies: Chunk[Location.Dependency]): String = location match
+  def place(location: Location, line: SourceLine, copies: Chunk[Location.Dependency]): String = location match
     case Location.Workspace(path)   => s"$path:$line"
     case shown: Location.Dependency =>
       val also = if copies.isEmpty then "" else copies.map(copyName(shown, _)).mkString(" (also ", ", ", ")")
@@ -145,5 +145,5 @@ private[server] object FindSymbol:
   private def coordinates(dependency: Location.Dependency): String =
     dependency.artifact.value + dependency.version.fold("")(":" + _.value)
 
-  private def kindName(kind: Kind): String = kind.toString.toLowerCase(Locale.ROOT)
+  def kindName(kind: Kind): String = kind.toString.toLowerCase(Locale.ROOT)
 end FindSymbol
