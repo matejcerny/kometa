@@ -94,7 +94,7 @@ lazy val tastyOracle = project
   .settings(jvmSettings)
   .settings(
     name := "kometa-tasty-oracle",
-    scalaVersion := Versions.tastyOracleScala,
+    scalaVersion := Versions.scala3,
     publish / skip := true,
     libraryDependencies ++= Seq(tastyQuery, kyoTestApi, kyoTestRunner),
     Test / envVars += Def.uncached(
