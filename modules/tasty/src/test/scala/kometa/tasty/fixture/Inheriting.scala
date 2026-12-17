@@ -20,6 +20,11 @@ class Child extends Middle, Runnable:
 trait Encoder[A]:
   def encode(value: A): String = value.toString
   def label(value: A): String = value.toString
+  def widen[C >: A](values: List[A] | Option[A & C]): this.type = this
+  def first(pair: { def first: A }): A match
+    case Int => A
+  = ???
+  type Pair = [X] =>> (A, X)
 
 trait Codec[B] extends Encoder[B]
 
@@ -38,4 +43,32 @@ class JavaTimer extends Timer:
 class Version(val number: Int) extends Ordered[Version]:
   def compare(that: Version): Int = number - that.number
 
+trait Mapper[A]:
+  def mapped[B, B1](f: A => B, g: B => B1): List[B1] = Nil
+  def shadowed[A](value: A): A = value
+
+class Box[A, B] extends Mapper[Map[A, B]]
+
+trait Shown:
+  override def toString: String = "shown"
+  def size: Int = 0
+
+class Sized(size: Int) extends Shown:
+  override def toString(): String = size.toString
+
 case object Single
+
+trait Outer:
+  trait Inner:
+    def inner: Int = 1
+
+trait Sub extends Outer:
+  class FromAncestor extends Inner
+
+object Builders extends BuilderImpl:
+  trait Source:
+    def source: Int = 1
+
+trait BuilderImpl:
+  self: Builders.type =>
+  class FromSelf extends Source

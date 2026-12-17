@@ -17,31 +17,128 @@ import tastyquery.{ Constants as QueryConstants, Names as QueryNames, Trees as Q
 
 /** Converts tasty-query's symbols and types to the tasty module's domain, as its reader would decode them. */
 object TastyQueryAdapter:
-  def member(symbol: TermOrTypeSymbol)(using Context): Member = symbol match
-    case cls: ClassSymbol =>
-      Member.Class(
-        name(cls.name),
-        modifiers(cls),
-        Chunk.from(cls.typeParams).map(typeParam),
-        Chunk.from(cls.parents).map(tpe),
-        Chunk.from(cls.declarations).map(member),
-        line = Absent
-      )
-    case typeMember: TypeMemberSymbol =>
-      val rhs = typeMember.tree.fold(bounds(typeMember.declaredBounds))(tree => definition(tree.rhs))
-      Member.TypeDef(name(typeMember.name), modifiers(typeMember), rhs, line = Absent)
-    // A class parameter's alias is a method too, but its tree is a val's.
-    case term: TermSymbol if term.tree.exists(_.isInstanceOf[QueryTrees.DefDef]) =>
-      val methodName = name(term.name)
-      val clauses = paramClauses(term.paramSymss, term.declaredType)
+  def member(symbol: TermOrTypeSymbol)(using Context): Member = member(symbol, seen = identity)
+
+  /** `symbol` with `seen` applied to its types; a class's members are as declared. */
+  private def member(symbol: TermOrTypeSymbol, seen: QueryTypes.Type => QueryTypes.Type)(using Context): Member =
+    symbol match
+      case cls: ClassSymbol =>
+        Member.Class(
+          name(cls.name),
+          modifiers(cls),
+          Chunk.from(cls.typeParams).map(typeParam(_, seen)),
+          Chunk.from(cls.parents).map(parent => tpe(seen(parent))),
+          Maybe.fromOption(cls.givenSelfType).map(self => tpe(seen(self))),
+          Chunk.from(cls.declarations).map(member),
+          line = Absent
+        )
+      case typeMember: TypeMemberSymbol =>
+        val rhs = typeMember.tree.fold(bounds(typeMember.declaredBounds, seen))(tree => definition(tree.rhs, seen))
+        Member.TypeDef(name(typeMember.name), modifiers(typeMember), rhs, line = Absent)
+      case term: TermSymbol => termMember(term, term.declaredType)
+      // Type parameters aren't declarations.
+      case typeParam: TypeParamSymbol =>
+        Member.TypeDef(name(typeParam.name), Set.empty, Type.Unknown(0), line = Absent)
+
+  /** `symbol` as its subclass `site` sees it, with `site`'s type arguments; a term's method type parameters named like
+    * a type they bring in are renamed to the first free `<name><n>`, `n` from 1.
+    */
+  def seenFrom(symbol: TermOrTypeSymbol, site: ClassSymbol)(using Context): Member = symbol match
+    case term: TermSymbol =>
+      val seen = term.typeAsSeenFrom(site.thisType)
+      val seenMember = termMember(term, seen)
+      val broughtIn = prefixedNames(seenMember) -- prefixedNames(termMember(term, term.declaredType))
+      if broughtIn.isEmpty then seenMember else termMember(term, uncaptured(seen, broughtIn, typeNames(seenMember)))
+    case other => member(other, _.asSeenFrom(site.thisType, other.owner))
+
+  /** A class parameter's alias is a method too, but its tree is a val's. */
+  private def termMember(term: TermSymbol, methodic: QueryTypes.TypeOrMethodic): Member =
+    if term.tree.exists(_.isInstanceOf[QueryTrees.DefDef]) then
+      val clauses = paramClauses(term.paramSymss, methodic)
       val isPrimaryConstructor = term.owner match
         case cls: ClassSymbol => cls.tree.exists(_.rhs.constr.symbol == term)
         case _                => false
       val written = if isPrimaryConstructor then writtenConstructorClauses(clauses) else clauses
-      Member.DefDef(methodName, modifiers(term), written, tpe(finalResult(term.declaredType)), line = Absent)
-    case term: TermSymbol => Member.ValDef(name(term.name), modifiers(term), typeOf(term), line = Absent)
-    // Type parameters aren't declarations.
-    case typeParam: TypeParamSymbol => Member.TypeDef(name(typeParam.name), Set.empty, Type.Unknown(0), line = Absent)
+      Member.DefDef(name(term.name), modifiers(term), written, tpe(finalResult(methodic)), line = Absent)
+    else Member.ValDef(name(term.name), modifiers(term), tpe(finalResult(methodic)), line = Absent)
+
+  /** `methodic` with its type parameters named in `broughtIn` renamed to names not in `used`. */
+  private def uncaptured(methodic: QueryTypes.TypeOrMethodic, broughtIn: Set[Name], used: Set[Name])(using
+      Context
+  ): QueryTypes.TypeOrMethodic = methodic match
+    case method: QueryTypes.MethodType =>
+      method.companion(method.paramNames)(
+        renamed => method.instantiateParamTypes(renamed.paramRefs),
+        renamed => uncaptured(method.instantiate(renamed.paramRefs), broughtIn, used)
+      )
+    case poly: QueryTypes.PolyType =>
+      val (paramNames, taken) = poly.paramNames.foldLeft((List.empty[QueryNames.TypeName], used)):
+        case ((paramNames, taken), paramName) if broughtIn.contains(name(paramName)) =>
+          val fresh = Iterator
+            .from(1)
+            .map(number => s"${name(paramName).show}$number")
+            .filterNot(candidate => taken.contains(Name.Simple(candidate)))
+            .next()
+          (paramNames :+ QueryNames.typeName(fresh), taken + Name.Simple(fresh))
+        case ((paramNames, taken), paramName) => (paramNames :+ paramName, taken)
+      QueryTypes.PolyType(paramNames)(
+        renamed => poly.instantiateParamTypeBounds(renamed.paramRefs),
+        renamed => uncaptured(poly.instantiate(renamed.paramRefs), broughtIn, taken)
+      )
+    case value: QueryTypes.Type => value
+
+  /** The types `member` refers to through a prefix, by name. */
+  private def prefixedNames(member: Member): Set[Name] =
+    memberTypes(member)
+      .flatMap(parts)
+      .collect:
+        case Type.TypeRef(prefix, refName) if prefix != Type.NoPrefix => refName
+      .toSet
+
+  /** The names of the types and type parameters anywhere in `member`. */
+  private def typeNames(member: Member): Set[Name] =
+    val inner = memberTypes(member)
+      .flatMap(parts)
+      .flatMap:
+        case Type.TypeRef(_, refName)     => Chunk(refName)
+        case Type.Lambda(params, _)       => params.map(_.name)
+        case Type.Refined(_, refinements) => refinements.flatMap(typeParamNames)
+        case _                            => Chunk.empty
+    (typeParamNames(member) ++ inner).toSet
+
+  private def typeParamNames(member: Member): Chunk[Name] = member match
+    case Member.DefDef(_, _, clauses, _, _) =>
+      clauses.flatMap:
+        case ParamClause.Types(params) => params.map(_.name)
+        case ParamClause.Terms(_)      => Chunk.empty
+    case _ => Chunk.empty
+
+  /** The types a refinement's or a term's declaration holds. */
+  private def memberTypes(member: Member): Chunk[Type] = member match
+    case Member.DefDef(_, _, clauses, result, _) =>
+      clauses.flatMap {
+        case ParamClause.Types(params) => params.map(_.bounds)
+        case ParamClause.Terms(params) => params.map(_.tpe)
+      } :+ result
+    case Member.ValDef(_, _, valueType, _) => Chunk(valueType)
+    case Member.TypeDef(_, _, rhs, _)      => Chunk(rhs)
+    case _: Member.Class                   => Chunk.empty
+
+  /** `tpe` and the types in it, except in prefixes. */
+  private def parts(tpe: Type): Chunk[Type] =
+    val inner = tpe match
+      case Type.Applied(constructor, arguments) => (constructor +: arguments).flatMap(parts)
+      case Type.Bounds(low, high)               => parts(low) ++ parts(high)
+      case Type.Lambda(params, result)          => params.flatMap(param => parts(param.bounds)) ++ parts(result)
+      case Type.And(left, right)                => parts(left) ++ parts(right)
+      case Type.Or(left, right)                 => parts(left) ++ parts(right)
+      case Type.ByName(result)                  => parts(result)
+      case Type.Repeated(element)               => parts(element)
+      case Type.Refined(parent, refinements)    => parts(parent) ++ refinements.flatMap(memberTypes).flatMap(parts)
+      case Type.Match(scrutinee, cases)         =>
+        parts(scrutinee) ++ cases.flatMap(matchCase => parts(matchCase.pattern) ++ parts(matchCase.result))
+      case _ => Chunk.empty
+    tpe +: inner
 
   /** `fullName`'s segments, qualified as the reader decodes a package reference. */
   def packageName(fullName: QueryNames.PackageFullName): Name =
@@ -59,8 +156,17 @@ object TastyQueryAdapter:
           .map: (param, paramType) =>
             TermParam(name(param.name), modifiers(param), tpe(paramType))
         ParamClause.Terms(Chunk.from(terms)) +: paramClauses(rest, method.resultType)
+      // A parameter keeps its written bounds unless seen from a subclass changes them.
       case (Right(params) :: rest, poly: QueryTypes.PolyType) =>
-        ParamClause.Types(Chunk.from(params).map(typeParam)) +: paramClauses(rest, poly.resultType)
+        val typeParams = params
+          .lazyZip(poly.paramNames)
+          .lazyZip(poly.paramTypeBounds)
+          .map: (param, paramName, paramBounds) =>
+            val declared = typeParam(param)
+            val seen = bounds(paramBounds)
+            val kept = if seen == bounds(param.declaredBounds) then declared else declared.copy(bounds = seen)
+            kept.copy(name = name(paramName))
+        ParamClause.Types(Chunk.from(typeParams)) +: paramClauses(rest, poly.resultType)
       case _ => Chunk.empty
 
   /** Drops the `()` tasty-query adds before a primary constructor's leading `implicit` clause, or after its only
@@ -78,34 +184,33 @@ object TastyQueryAdapter:
       case _                                                                                              => termClauses
     typeClauses ++ written
 
-  private def typeOf(term: TermSymbol): Type = term.declaredType match
-    case value: QueryTypes.Type => tpe(value)
-    case methodic               => tpe(finalResult(methodic))
-
   private def finalResult(methodic: QueryTypes.TypeOrMethodic): QueryTypes.Type = methodic match
     case method: QueryTypes.MethodType => finalResult(method.resultType)
     case poly: QueryTypes.PolyType     => finalResult(poly.resultType)
     case value: QueryTypes.Type        => value
 
-  private def typeParam(symbol: TypeParamSymbol): TypeParam =
+  private def typeParam(symbol: TypeParamSymbol, seen: QueryTypes.Type => QueryTypes.Type = identity): TypeParam =
     val paramBounds = symbol.tree match
-      case Some(tree: QueryTrees.TypeParam) => definition(tree.bounds)
-      case _                                => bounds(symbol.declaredBounds)
+      case Some(tree: QueryTrees.TypeParam) => definition(tree.bounds, seen)
+      case _                                => bounds(symbol.declaredBounds, seen)
     TypeParam(name(symbol.name), modifiers(symbol), paramBounds)
 
   /** A type definition's right-hand side; an opaque type's alias only when it has no bounds. */
-  private def definition(tree: QueryTrees.TypeDefinitionTree): Type = tree match
-    case QueryTrees.PolyTypeDefinitionTree(params, body) =>
-      Type.Lambda(Chunk.from(params).map(param => typeParam(param.symbol)), definition(body))
-    case QueryTrees.TypeAliasDefinitionTree(alias)                                             => tpe(alias.toType)
-    case QueryTrees.OpaqueTypeAliasDefinitionTree(_: QueryTrees.InferredTypeBoundsTree, alias) => tpe(alias.toType)
-    case QueryTrees.OpaqueTypeAliasDefinitionTree(explicit, _) => bounds(explicit.toTypeBounds)
-    case explicit: QueryTrees.TypeBoundsTree                   => bounds(explicit.toTypeBounds)
-    case QueryTrees.NamedTypeBoundsTree(_, namedBounds)        => bounds(namedBounds)
+  private def definition(tree: QueryTrees.TypeDefinitionTree, seen: QueryTypes.Type => QueryTypes.Type): Type =
+    tree match
+      case QueryTrees.PolyTypeDefinitionTree(params, body) =>
+        Type.Lambda(Chunk.from(params).map(param => typeParam(param.symbol, seen)), definition(body, seen))
+      case QueryTrees.TypeAliasDefinitionTree(alias) => tpe(seen(alias.toType))
+      case QueryTrees.OpaqueTypeAliasDefinitionTree(_: QueryTrees.InferredTypeBoundsTree, alias) =>
+        tpe(seen(alias.toType))
+      case QueryTrees.OpaqueTypeAliasDefinitionTree(explicit, _) => bounds(explicit.toTypeBounds, seen)
+      case explicit: QueryTrees.TypeBoundsTree                   => bounds(explicit.toTypeBounds, seen)
+      case QueryTrees.NamedTypeBoundsTree(_, namedBounds)        => bounds(namedBounds, seen)
 
-  private def bounds(typeBounds: QueryTypes.TypeBounds): Type = typeBounds match
-    case QueryTypes.TypeAlias(alias)              => tpe(alias)
-    case QueryTypes.AbstractTypeBounds(low, high) => Type.Bounds(tpe(low), tpe(high))
+  private def bounds(typeBounds: QueryTypes.TypeBounds, seen: QueryTypes.Type => QueryTypes.Type = identity): Type =
+    typeBounds match
+      case QueryTypes.TypeAlias(alias)              => tpe(seen(alias))
+      case QueryTypes.AbstractTypeBounds(low, high) => Type.Bounds(tpe(seen(low)), tpe(seen(high)))
 
   private def scalaType(typeName: String): Type =
     Type.TypeRef(Type.PackageRef(Name.Simple("scala")), Name.Simple(typeName))
@@ -252,7 +357,8 @@ object TastyQueryAdapter:
       "Contravariant" -> Modifier.Contravariant,
       "HasDefault" -> Modifier.HasDefault,
       "Extension" -> Modifier.Extension,
-      "Open" -> Modifier.Open
+      "Open" -> Modifier.Open,
+      "Artifact" -> Modifier.Artifact
     ).map((flagName, modifier) => (flag(flagName), modifier))
 
     def of(symbol: Symbol): Long = flagsOf.invoke(symbol).asInstanceOf[Long]
@@ -267,7 +373,7 @@ object TastyQueryAdapter:
     val qualified: Set[Modifier] = symbol match
       case member: TermOrTypeSymbol =>
         member.visibility match
-          case Visibility.ScopedPrivate(_) => Set(Modifier.Private)
+          case Visibility.ScopedPrivate(_) => Set(Modifier.Private, Modifier.Qualified)
           case _                           => Set.empty
       case _ => Set.empty
     val abstractOverride: Set[Modifier] =

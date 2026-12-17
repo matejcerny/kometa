@@ -252,8 +252,8 @@ object Definitions:
           val end = reader.lengthEnd()
           val name = this.name(reader)
           if reader.peek() == Tag.TEMPLATE then
-            val (typeParams, parents, members) = template(reader)
-            Present(Member.Class(name, modifiers(reader, end), typeParams, parents, members, line))
+            val (typeParams, parents, selfType, members) = template(reader)
+            Present(Member.Class(name, modifiers(reader, end), typeParams, parents, selfType, members, line))
           else
             val rhs = tpe(reader)
             Present(Member.TypeDef(name, modifiers(reader, end), rhs, line))
@@ -263,7 +263,7 @@ object Definitions:
       end match
     end member
 
-    private def template(reader: TastyReader): (Chunk[TypeParam], Chunk[Type], Chunk[Member]) =
+    private def template(reader: TastyReader): (Chunk[TypeParam], Chunk[Type], Maybe[Type], Chunk[Member]) =
       reader.skipByte()
       val end = reader.lengthEnd()
       val typeParams = readWhile(reader.position < end && reader.peek() == Tag.TYPEPARAM)(typeParam(reader))
@@ -277,10 +277,15 @@ object Definitions:
       val parents = ArrayBuffer.empty[Type]
       while reader.position < end && !isDefinition(reader.peek()) && reader.peek() != Tag.SELFDEF do
         parents += parent(reader)
-      if reader.position < end && reader.peek() == Tag.SELFDEF then skipTree(reader)
+      val selfType =
+        if reader.position < end && reader.peek() == Tag.SELFDEF then
+          reader.skipByte()
+          reader.skipNumber()
+          Present(tpe(reader))
+        else Absent
       if reader.position < end && reader.peek() == Tag.SPLITCLAUSE then reader.skipByte()
       while reader.position < end do member(reader).foreach(members += _)
-      (typeParams, Chunk.from(parents), Chunk.from(members))
+      (typeParams, Chunk.from(parents), selfType, Chunk.from(members))
     end template
 
     /** A repeated class parameter's accessor is a `Seq`. */
@@ -361,6 +366,7 @@ object Definitions:
         reader.byte() match
           case Tag.PRIVATEqualified =>
             result += Modifier.Private
+            result += Modifier.Qualified
             skipTree(reader)
           case Tag.PROTECTEDqualified =>
             result += Modifier.Protected

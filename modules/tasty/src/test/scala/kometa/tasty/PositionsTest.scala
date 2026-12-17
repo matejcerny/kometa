@@ -29,11 +29,12 @@ class PositionsTest extends Test[Any]:
       chunk <- Tasty.read(kyoData, "kyo/Chunk.tasty")
     yield
       val path = Right(Present("modules/tasty/src/test/scala/kometa/tasty/fixture/Located.scala"))
-      val beforeScala34 = file.copy(sections = file.sections.filterNot(_.name == "Attributes"))
-      val dependencyPath = chunk.map(Definitions.sourcePath)
+      val chunkPath = Present(Right(Present("kyo-data/shared/src/main/scala/kyo/Chunk.scala")))
+      // Scala 3.10 no longer writes `@SourceFile`, so the fallback reads kyo's older TASTy.
+      val beforeScala34 = chunk.map(file => file.copy(sections = file.sections.filterNot(_.name == "Attributes")))
       assert(Definitions.sourcePath(file) == path)
-      assert(Definitions.sourcePath(beforeScala34) == path, Definitions.sourcePath(beforeScala34).toString)
-      assert(dependencyPath == Present(Right(Present("kyo-data/shared/src/main/scala/kyo/Chunk.scala"))))
+      assert(chunk.map(Definitions.sourcePath) == chunkPath)
+      assert(beforeScala34.map(Definitions.sourcePath) == chunkPath, beforeScala34.map(Definitions.sourcePath).toString)
 
   "`@deprecated` tags a member, by full or simple name" in:
     located.map: file =>
@@ -53,7 +54,7 @@ class PositionsTest extends Test[Any]:
       assert(!modifiers(located, "<init>").contains(Modifier.Synthetic))
       assert(located.members.exists(member => member.name == defaultGetter && member.modifiers.isEmpty))
       assert(modifiers(located, "secret") == Set(Modifier.Private, Modifier.CaseAccessor))
-      assert(modifiers(located, "qualified") == Set(Modifier.Private))
+      assert(modifiers(located, "qualified") == Set(Modifier.Private, Modifier.Qualified))
       assert(modifiers(located, "hidden") == Set(Modifier.Private, Modifier.Local))
       assert(modifiers(located, "guarded") == Set(Modifier.Protected))
 

@@ -109,7 +109,7 @@ private[server] object Inspect:
               maybeRead.fold[ToolOutcome < Sync](
                 fallback(if candidates.head.modules.isEmpty then Fallback.NotLoaded else Fallback.NotCompiled)
               ): found =>
-                inherited(found, input.limit).map: groups =>
+                inherited(found, fullName.value, input.limit).map: groups =>
                   val located = parentLocations(groups, definitions)
                   val lines = fromTasty(fullName.value, found, groups, located)
                   ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
@@ -163,11 +163,11 @@ private[server] object Inspect:
       sourcePath.forall(source => path.parts.endsWith(Chunk.from(source.split('/')).filter(_.nonEmpty)))
     case _: Location.Dependency => true
 
-  /** Each owner's inherited members, or why they could not be read. */
-  private def inherited(found: Compiled, limit: Int)(using
+  /** Each owner's inherited members, or why they could not be read; `fullName` names them. */
+  private def inherited(found: Compiled, fullName: String, limit: Int)(using
       Frame
   ): Chunk[Either[String, Chunk[Inherited]]] < Sync =
-    Kyo.foreach(found.own.owners)(owner => recovered(Members.inherited(owner, found.module, limit)))
+    Kyo.foreach(found.own.owners)(owner => recovered(Members.inherited(owner, fullName, found.module, limit)))
 
   private def recovered[A](read: A < (Sync & Abort[FileSystemException | ParseError]))(using
       Frame

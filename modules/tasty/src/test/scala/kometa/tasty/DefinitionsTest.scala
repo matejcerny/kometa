@@ -67,6 +67,23 @@ class DefinitionsTest extends Test[Any]:
       assert(expected.forall(members.contains), members.mkString("\n"))
       assert(expectedInCompanion.forall(companionMembers.contains), companionMembers.mkString("\n"))
 
+  "a class's self type reads, its own type for `self =>` and for an object" in:
+    for
+      library <- testPath("KOMETA_SCALA_LIBRARY_JAR")
+      defaults <- Tasty.read(library, "scala/collection/SortedMapFactoryDefaults.tasty")
+      range <- Tasty.read(library, "scala/collection/immutable/Range.tasty")
+    yield
+      val rangePackages = decode(range)
+      val rangeObject = classIn(rangePackages, "scala.collection.immutable", Name.ObjectClass(Name.Simple("Range")))
+      def selfType(cls: Member.Class): Maybe[String] = cls.selfType.map(Printer.tpe)
+      val declared = selfType(classIn(decode(defaults), "scala.collection", Name.Simple("SortedMapFactoryDefaults")))
+      val nested = rangeObject.members.collect { case cls: Member.Class => cls.name.show -> selfType(cls) }.toMap
+      assert(declared == Present("IterableOps[(K, V), WithFilterCC, CC[K, V]]"), declared.toString)
+      assert(selfType(classIn(rangePackages, "scala.collection.immutable", Name.Simple("Range"))) == Present("Range"))
+      assert(selfType(rangeObject) == Present("Range.type"))
+      assert(nested.get("Int$").contains(Present("Int.type")), nested.toString)
+      assert(nested.get("Inclusive").contains(Absent), nested.toString)
+
   "a method's parameter clauses and modifiers read, and its body is skipped" in:
     val typeParam = node(Tag.TYPEPARAM, Seq(nat(Names.A)), node(Tag.TYPEBOUNDStpt, int, int))
     val longConstant = Seq(Tag.LONGconst) ++ Seq.fill(8)(0x7f) :+ 0xff
@@ -87,7 +104,10 @@ class DefinitionsTest extends Test[Any]:
     )
     val read = members(inPackage(method))
     assert(read.map(_.map(Printer.member)) == Right(Chunk("private final def f[A >: Int <: Int](x: Int)(y: A)(): Int")))
-    assert(read.map(_.map(_.modifiers)) == Right(Chunk(Set(Modifier.Private, Modifier.Final))), read.toString)
+    assert(
+      read.map(_.map(_.modifiers)) == Right(Chunk(Set(Modifier.Private, Modifier.Qualified, Modifier.Final))),
+      read.toString
+    )
 
   "an unknown tag reads as `?` by its category, and what follows it still reads" in:
     val ast = inPackage(

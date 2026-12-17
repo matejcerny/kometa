@@ -73,7 +73,11 @@ def tastyTestFiles(coreProject: Project): Setting[?] =
     Map(
       "KOMETA_CORE_CLASSES" -> (coreProject / Compile / classDirectory).value.toString,
       "KOMETA_KYO_DATA_JAR" -> update.value.allFiles.filter(_.getName.startsWith("kyo-data")).mkString,
-      "KOMETA_SCALA_LIBRARY_JAR" -> update.value.allFiles.filter(_.getName.startsWith("scala-library")).distinct.mkString
+      // Scala Native's update also lists scala-library's sources jar.
+      "KOMETA_SCALA_LIBRARY_JAR" -> update.value.allFiles
+        .filter(file => file.getName.startsWith("scala-library") && !file.getName.endsWith("-sources.jar"))
+        .distinct
+        .mkString
     )
   )
 

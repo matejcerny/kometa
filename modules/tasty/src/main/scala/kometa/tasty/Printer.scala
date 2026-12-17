@@ -30,7 +30,7 @@ object Printer:
       case (modifier, keyword) if shownModifiers.contains(modifier) => s"$keyword "
     }.mkString
     member match
-      case Member.Class(name, modifiers, typeParams, parents, _, _) =>
+      case Member.Class(name, modifiers, typeParams, parents, _, _, _) =>
         val keyword =
           if modifiers.contains(Modifier.Trait) then "trait"
           else if modifiers.contains(Modifier.Object) then "object"

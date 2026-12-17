@@ -20,12 +20,16 @@ enum Member derives CanEqual:
 
   /** A class, trait, or object's class, e.g. `Chunk$`; `members` include its parameters as [[ValDef]]s and its
     * constructors, named `<init>`.
+    *
+    * @param selfType
+    *   `T` for `self: T =>`; its own type for `self =>` and for an object
     */
   case Class(
       name: Name,
       modifiers: Set[Modifier],
       typeParams: Chunk[TypeParam],
       parents: Chunk[Type],
+      selfType: Maybe[Type],
       members: Chunk[Member],
       line: Maybe[SourceLine]
   )

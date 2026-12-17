@@ -11,7 +11,7 @@ object Members:
   private val packageObjectName = Name.ObjectClass(Name.Simple("package"))
 
   /** Ancestors whose members are left out, by full name. */
-  private val filteredOwners = Set(
+  private[tasty] val filteredOwners = Set(
     "scala.Any",
     "scala.AnyRef",
     // Built into the compiler, without a .tasty file
@@ -53,18 +53,6 @@ object Members:
         arguments: Chunk[Type] => Chunk[Type]
     )
   end Ancestor
-
-  /** A member's name and its parameters' classes. */
-  private final case class Signature(name: String, params: Chunk[Chunk[Erased]]):
-    def matches(other: Signature): Boolean =
-      name == other.name && params.corresponds(other.params)(_.corresponds(_)(_.matches(_)))
-
-  /** A parameter's class; `fullName` is Absent when an alias may name it, e.g. `scala.Predef.String`. */
-  private final case class Erased(name: String, fullName: Maybe[String]):
-    def matches(other: Erased): Boolean =
-      name == other.name && (fullName.isEmpty || other.fullName.isEmpty || fullName == other.fullName)
-
-    def map(change: String => String): Erased = Erased(change(name), fullName.map(change))
 
   /** The class, trait, object or type with full name `name` in `file`, e.g. `kyo.Chunk.Indexed`, with its companion. */
   def own(file: TastyFile, name: String): Either[ParseError, OwnMembers] =
@@ -123,24 +111,31 @@ object Members:
 
   private def isObject(cls: Member.Class): Boolean = cls.modifiers.contains(Modifier.Object)
 
-  /** What `owner` inherits, by ancestor in Scala's linearization order, nearest first, at most `limit` members in all.
-    * A member is left out when a nearer class declares one with its name and parameter classes, as `owner` sees them.
+  /** What `owner`, with full name `name`, inherits, by ancestor in Scala's linearization order, nearest first, at most
+    * `limit` members in all, each as `owner` sees it. A member is left out when a nearer class declares one that
+    * [[hides]] it.
     */
-  def inherited(owner: Owner, module: ModuleClasspath, limit: Int)(using
+  def inherited(owner: Owner, name: String, module: ModuleClasspath, limit: Int)(using
       Frame
   ): Chunk[Inherited] < (Sync & Abort[FileSystemException | ParseError]) =
     owner.definition match
       case cls: Member.Class =>
         val parents = parentNames(cls)
-        ancestors(parents, module).map: read =>
-          capped(linearization(parents, read), cls, seenFrom(cls.parents, read), limit)
+        val self = Type.This(Type.TypeRef(Type.NoPrefix, cls.name))
+        // The self type's classes are read for merging only, not listed.
+        ancestors(parents ++ selfParts(cls).flatMap(fullName(_).toChunk), module, Map.empty).map: read =>
+          ancestors(enclosing(cls, read), module, read).map: withEnclosing =>
+            // Merging tells subtypes by the classes type arguments and bounds name too.
+            ancestors(referenced(name, cls, withEnclosing), module, withEnclosing).map: known =>
+              val linearized = linearization(parents, known)
+              capped(linearized, cls, seenFrom(Merge(name, cls, known), linearized, self), limit)
       case _ => Chunk.empty
 
-  /** Every ancestor of `parents`, by the name its subclasses give it. */
-  private def ancestors(parents: Chunk[String], module: ModuleClasspath)(using
+  /** `known` with the classes `classes` name and their ancestors, each by the name its subclasses give it. */
+  private def ancestors(classes: Chunk[String], module: ModuleClasspath, known: Map[String, Ancestor])(using
       Frame
   ): Map[String, Ancestor] < (Sync & Abort[FileSystemException | ParseError]) =
-    Loop(parents.toList, Map.empty[String, Ancestor]): (pending, read) =>
+    Loop(classes.toList, known): (pending, read) =>
       pending match
         case Nil                                 => Loop.done(read)
         case name :: rest if read.contains(name) => Loop.continue(rest, read)
@@ -151,10 +146,21 @@ object Members:
               case _                                 => Nil
             Loop.continue(parents ++ rest, read.updated(name, found))
 
-  /** The class `name` names, through type aliases, e.g. `scala.collection.immutable.Seq` for `scala.package.Seq`. */
+  /** The class `name` names, through type aliases, e.g. `scala.collection.immutable.Seq` for `scala.package.Seq`, and
+    * through the class it's nested in, e.g. `scala.collection.MapOps.GenKeySet` for
+    * `scala.collection.SortedMapOps.GenKeySet`.
+    */
   private def ancestor(name: String, module: ModuleClasspath)(using
       Frame
   ): Ancestor < (Sync & Abort[FileSystemException | ParseError]) =
+    declared(name, module, undeclared = inheritedNested(name, module))
+
+  /** The class `name` names, through type aliases; `undeclared` when the file that would declare it doesn't. */
+  private def declared(
+      name: String,
+      module: ModuleClasspath,
+      undeclared: => Ancestor < (Sync & Abort[FileSystemException | ParseError])
+  )(using Frame): Ancestor < (Sync & Abort[FileSystemException | ParseError]) =
     if filteredOwners.contains(name) then Ancestor.Filtered(name)
     else
       Lookup
@@ -170,13 +176,49 @@ object Members:
                     Ancestor.Read(name, found.root, members.sourcePath, cls, shown, arguments = identity)
                   case Some(Owner(Member.TypeDef(_, _, rhs, _), _, _)) =>
                     aliased(rhs) match
-                      case Present(target) =>
+                      // An alias with its target's full name, e.g. a class's for its companion's class.
+                      case Present(target) if target != name =>
                         ancestor(target, module).map:
                           case read: Ancestor.Read =>
                             read.copy(arguments = supplied => read.arguments(aliasArguments(rhs, supplied)))
                           case other => other
-                      case Absent => Ancestor.NotRead(name)
-                  case _ => Ancestor.NotRead(name)
+                      case _ => Ancestor.NotRead(name)
+                  case Some(_) => Ancestor.NotRead(name)
+                  case None    => undeclared
+
+  /** Class `Outer.Inner` that `Outer` inherits: from its nearest ancestor declaring `Inner`, else from a class of its
+    * self type, e.g. `self: ProcessBuilder.type =>`.
+    */
+  private def inheritedNested(name: String, module: ModuleClasspath)(using
+      Frame
+  ): Ancestor < (Sync & Abort[FileSystemException | ParseError]) =
+    val dot = name.lastIndexOf('.')
+    if dot < 0 then Ancestor.NotRead(name)
+    else
+      val inner = name.drop(dot + 1)
+      ancestor(name.take(dot), module).map:
+        case Ancestor.Read(_, _, _, cls, _, _) =>
+          val parents = parentNames(cls)
+          ancestors(parents, module, known = Map.empty).map: read =>
+            val declaring = linearization(parents, read).collect:
+              case ancestor: Ancestor.Read if ancestor.cls.members.exists(isNamed(_, inner)) => ancestor.name
+            val selfTyped = cls.selfType.toChunk.flatMap(classNames)
+            Kyo
+              .findFirst(declaring ++ selfTyped): candidate =>
+                // A self type's class isn't searched further: self types may refer to each other.
+                declared(s"$candidate.$inner", module, undeclared = Ancestor.NotRead(name)).map:
+                  case found: Ancestor.Read => Present(found)
+                  case _                    => Absent
+              .map(_.getOrElse(Ancestor.NotRead(name)))
+        case _ => Ancestor.NotRead(name)
+    end if
+  end inheritedNested
+
+  /** The classes and objects `tpe` is made of, e.g. `scala.sys.process.ProcessBuilder` for `ProcessBuilder.type`. */
+  private def classNames(tpe: Type): Chunk[String] = tpe match
+    case Type.And(left, right) => classNames(left) ++ classNames(right)
+    case Type.TermRef(_, _)    => qualifier(tpe).map(_.mkString(".")).toChunk
+    case other                 => fullName(other).toChunk
 
   private def aliased(rhs: Type): Maybe[String] = rhs match
     case Type.Lambda(_, result) => fullName(result)
@@ -184,47 +226,449 @@ object Members:
 
   /** The type arguments alias `rhs` gives its class for `supplied`, e.g. `Version` for `[T] =>> Ordered[T]`. */
   private def aliasArguments(rhs: Type, supplied: Chunk[Type]): Chunk[Type] = rhs match
-    case Type.Lambda(params, result) =>
-      typeArguments(result).map(substitute(_, params.map(_.name).zip(supplied).toMap))
-    case alias => typeArguments(alias)
+    case Type.Lambda(params, result) => typeArguments(result).map(substitute(_, parameters(params, supplied)))
+    case alias                       => typeArguments(alias)
 
   private def typeArguments(tpe: Type): Chunk[Type] = tpe match
     case Type.Applied(_, arguments) => arguments
     case _                          => Chunk.empty
 
-  private def parentNames(cls: Member.Class): Chunk[String] = cls.parents.flatMap(fullName(_).toChunk)
+  private def parentNames(cls: Member.Class): Chunk[String] = parents(cls).flatMap(fullName(_).toChunk)
 
-  /** Each read ancestor's type parameters as the class extending `parents` sees them, by the ancestor's name. */
-  private def seenFrom(parents: Chunk[Type], ancestors: Map[String, Ancestor]): Map[String, Map[Name, Type]] =
-    def visit(
-        parents: Chunk[Type],
-        outer: Map[Name, Type],
-        seen: Map[String, Map[Name, Type]]
-    ): Map[String, Map[Name, Type]] =
-      parents.foldLeft(seen): (seen, parent) =>
-        fullName(parent).toOption.flatMap(ancestors.get) match
-          case Some(read: Ancestor.Read) if !seen.contains(read.name) =>
-            val supplied = read.arguments(typeArguments(parent).map(substitute(_, outer)))
-            val own = read.cls.typeParams.map(_.name).zip(supplied).toMap
-            visit(read.cls.parents, own, seen.updated(read.name, own))
-          case _ => seen
-    visit(parents, Map.empty, Map.empty)
+  /** `cls`'s parents, applied type lambdas reduced: `NumericRange[T]` for `([T] =>> NumericRange[T])[T]`. */
+  private def parents(cls: Member.Class): Chunk[Type] = cls.parents.map(substitute(_, PartialFunction.empty))
 
-  /** `tpe` with the type parameters `arguments` names replaced. */
-  private def substitute(tpe: Type, arguments: Map[Name, Type]): Type = tpe match
-    case Type.TypeRef(Type.NoPrefix | Type.This(_), name) => arguments.getOrElse(name, tpe)
-    case Type.Applied(constructor, applied)               =>
-      Type.Applied(substitute(constructor, arguments), applied.map(substitute(_, arguments)))
-    case Type.ByName(result)               => Type.ByName(substitute(result, arguments))
-    case Type.Repeated(element)            => Type.Repeated(substitute(element, arguments))
-    case Type.Refined(parent, refinements) => Type.Refined(substitute(parent, arguments), refinements)
-    case other                             => other
+  /** The classes whose `this` prefixes a parent of `cls` or of its read `ancestors`, e.g.
+    * `scala.collection.immutable.SortedMapOps` for `SortedMapOps.this.LazyKeySortedSet`.
+    */
+  private def enclosing(cls: Member.Class, ancestors: Map[String, Ancestor]): Chunk[String] =
+    val classes = cls +: Chunk.from(ancestors.values).collect { case read: Ancestor.Read => read.cls }
+    classes.flatMap(parents(_).flatMap(prefixClass(_).toChunk)).distinct
+
+  /** The class whose `this` prefixes the class `tpe` applies, not an object's. */
+  private def prefixClass(tpe: Type): Maybe[String] = tpe match
+    case Type.Applied(constructor, _)                                        => prefixClass(constructor)
+    case Type.TypeRef(Type.This(outer @ Type.TypeRef(_, Name.Simple(_))), _) => fullName(outer)
+    case _                                                                   => Absent
+
+  /** The types `cls`'s self type intersects; none for an object's. */
+  private def selfParts(cls: Member.Class): Chunk[Type] =
+    if isObject(cls) then Chunk.empty else cls.selfType.toChunk.flatMap(intersected)
+
+  private def intersected(tpe: Type): Chunk[Type] = tpe match
+    case Type.And(left, right) => intersected(left) ++ intersected(right)
+    case other                 => Chunk(other)
+
+  /** The types that the parents' type arguments and the type parameter bounds of `cls`, named `name`, and its read
+    * `ancestors` refer to, but for their type parameters.
+    */
+  private def referenced(name: String, cls: Member.Class, ancestors: Map[String, Ancestor]): Chunk[String] =
+    val classes = Chunk.from(ancestors.values).collect { case read: Ancestor.Read => read.name -> read.cls }
+      :+ (name -> cls)
+    val params = classes.flatMap((owner, cls) => cls.typeParams.map(param => s"$owner.${param.name.show}")).toSet
+    classes
+      .flatMap((_, cls) => parents(cls).flatMap(typeArguments) ++ cls.typeParams.map(_.bounds))
+      .flatMap(tpe => Chunk.from(typeRefs(tpe)).flatMap(fullName(_).toChunk))
+      .filterNot(params.contains)
+      .distinct
+
+  /** How the inspected class, with `this` type `self`, sees each read ancestor's types in `linearization`, by its name.
+    * A wildcard argument leaves its parameter as it is; conflicting ones leave the ancestor's types as they are.
+    */
+  private def seenFrom(
+      merge: Merge,
+      linearization: Chunk[Ancestor],
+      self: Type
+  ): Map[String, PartialFunction[Type, Type]] =
+    linearization
+      .collect:
+        case read: Ancestor.Read =>
+          val replace = merge
+            .arguments(read)
+            .fold(PartialFunction.empty[Type, Type]): arguments =>
+              classParams(read, arguments).orElse:
+                case Type.This(cls) if fullName(cls) == Present(read.name) => self
+          read.name -> replace.orElse(merge.enclosingParams(read))
+      .toMap
+
+  /** Each ancestor's type arguments as class `cls`, named `inspected`, sees them: merged over the paths to it, by
+    * parameter and its variance, with subtyping told from names only.
+    */
+  private final class Merge(inspected: String, cls: Member.Class, ancestors: Map[String, Ancestor]):
+    private val read: Map[String, Ancestor.Read] = ancestors.values.collect { case found: Ancestor.Read =>
+      found.name -> found
+    }.toMap
+    private val derivedCache = mutable.Map.empty[String, Set[String]]
+    private val mergedCache = mutable.Map.empty[(String, String), Maybe[Chunk[Type]]]
+    private val enclosingCache = mutable.Map.empty[(String, String), Maybe[Chunk[Type]]]
+    private lazy val inspectedBases: Set[String] =
+      parentNames(cls).toSet.flatMap(parent => derived(realName(parent))) + inspected
+
+    /** `ancestor`'s type arguments in `cls`'s terms, its self type's view merged with its parents'; Absent when an
+      * invariant one's paths disagree.
+      */
+    def arguments(ancestor: Ancestor.Read): Maybe[Chunk[Type]] = view(cls, ancestor)
+
+    /** The type parameters of the class enclosing nested `ancestor`, as `cls` sees them: from the first class prefixing
+      * one of its parents that derives from it, e.g. `SortedMapOps.this.K` for `MapOps.this.K`.
+      */
+    def enclosingParams(ancestor: Ancestor.Read): PartialFunction[Type, Type] =
+      enclosingName(ancestor.name).fold(PartialFunction.empty): declaring =>
+        val outer = parents(cls)
+          .flatMap(prefixClass(_).toChunk)
+          .map(realName)
+          .find: outer =>
+            outer != declaring && derived(outer).contains(declaring)
+        Maybe.fromOption(outer).fold(PartialFunction.empty)(outerParams(_, declaring))
+
+    /** `ancestor`'s type arguments in `of`'s terms: its self type's view merged with its parents'. */
+    private def view(of: Member.Class, ancestor: Ancestor.Read): Maybe[Chunk[Type]] =
+      (merged(ancestor, selfParts(of)), merged(ancestor, parents(of))) match
+        case (Present(self), Present(parents)) => combined(ancestor.cls.typeParams, self, parents)
+        case (Absent, parents)                 => parents
+        case (self, _)                         => self
+
+    /** Replaces the type parameters of class `declaring` by its type arguments as class `outer` sees them. */
+    private def outerParams(outer: String, declaring: String): PartialFunction[Type, Type] =
+      (read.get(outer), read.get(declaring)) match
+        case (Some(outerClass), Some(declaringClass)) =>
+          enclosingCache
+            .getOrElseUpdate((outer, declaring), view(outerClass.cls, declaringClass))
+            .fold(PartialFunction.empty)(classParams(declaringClass, _))
+        case _ => PartialFunction.empty
+
+    /** `ancestor`'s type arguments in the terms of the class extending `parents`, merged left to right. */
+    private def merged(ancestor: Ancestor.Read, parents: Chunk[Type]): Maybe[Chunk[Type]] =
+      if ancestor.cls.typeParams.isEmpty then Present(Chunk.empty)
+      else
+        parents.foldLeft(Absent: Maybe[Chunk[Type]]): (merged, parent) =>
+          (merged, through(ancestor, parent)) match
+            case (Present(left), Present(right)) => combined(ancestor.cls.typeParams, left, right)
+            case (Absent, right)                 => right
+            case (left, _)                       => left
+
+    /** `ancestor`'s type arguments through `parent`, in its subclass's terms; Absent when it doesn't derive from it. A
+      * parent nested in another class than its prefix's sees that class's type parameters from its prefix.
+      */
+    private def through(ancestor: Ancestor.Read, parent: Type): Maybe[Chunk[Type]] =
+      fullName(parent).toOption.flatMap(ancestors.get) match
+        case Some(found: Ancestor.Read) =>
+          val supplied = found.arguments(typeArguments(parent))
+          if found.name == ancestor.name then Present(supplied)
+          else if derived(found.name).contains(ancestor.name) then
+            val outer = (prefixClass(parent).map(realName), enclosingName(found.name)) match
+              case (Present(outer), Present(declaring)) if outer != declaring => outerParams(outer, declaring)
+              case _                                                          => PartialFunction.empty[Type, Type]
+            val replace = classParams(found, supplied).orElse(outer)
+            mergedCache
+              .getOrElseUpdate((ancestor.name, found.name), merged(ancestor, parents(found.cls)))
+              .map(_.map(substitute(_, replace)))
+          else Absent
+        case _ => Absent
+
+    /** `left` and `right` merged by each of `params`' variance; Absent when an invariant one's differ. */
+    private def combined(params: Chunk[TypeParam], left: Chunk[Type], right: Chunk[Type]): Maybe[Chunk[Type]] =
+      val arguments = params
+        .zip(left)
+        .zip(right)
+        .map:
+          case ((param, first), second) =>
+            if param.modifiers.contains(Modifier.Covariant) then Present(meet(first, second))
+            else if param.modifiers.contains(Modifier.Contravariant) then Present(join(first, second))
+            else Maybe.when(sameArgument(first, second))(first)
+      Maybe.when(arguments.forall(_.nonEmpty))(arguments.flatMap(_.toChunk))
+
+    /** The narrower of `first` and `second`, else both; a wildcard's bounds narrowed. */
+    private def meet(first: Type, second: Type): Type = (first, second) match
+      case (first: Type.Bounds, second: Type.Bounds) => narrower(first, second)
+      case (wildcard: Type.Bounds, tpe)              => within(wildcard, tpe)
+      case (tpe, wildcard: Type.Bounds)              => within(wildcard, tpe)
+      case _                                         =>
+        if conforms(first, second) then first else if conforms(second, first) then second else Type.And(first, second)
+
+    /** The wider of `first` and `second`, else either; a wildcard's bounds widened. */
+    private def join(first: Type, second: Type): Type = (first, second) match
+      case (first: Type.Bounds, second: Type.Bounds) => wider(first, second)
+      case (wildcard: Type.Bounds, tpe)              => wider(wildcard, Type.Bounds(tpe, tpe))
+      case (tpe, wildcard: Type.Bounds)              => wider(wildcard, Type.Bounds(tpe, tpe))
+      case _                                         =>
+        if conforms(second, first) then first else if conforms(first, second) then second else Type.Or(first, second)
+
+    private def within(wildcard: Type.Bounds, tpe: Type): Type =
+      if contains(wildcard, Type.Bounds(tpe, tpe)) then tpe else narrower(wildcard, Type.Bounds(tpe, tpe))
+
+    private def narrower(first: Type.Bounds, second: Type.Bounds): Type.Bounds =
+      if contains(first, second) then second
+      else if contains(second, first) then first
+      else Type.Bounds(Type.Or(first.low, second.low), Type.And(first.high, second.high))
+
+    private def wider(first: Type.Bounds, second: Type.Bounds): Type.Bounds =
+      if contains(first, second) then first
+      else if contains(second, first) then second
+      else Type.Bounds(Type.And(first.low, second.low), Type.Or(first.high, second.high))
+
+    private def contains(outer: Type.Bounds, inner: Type.Bounds): Boolean =
+      conforms(outer.low, inner.low) && conforms(inner.high, outer.high)
+
+    private def sameArgument(first: Type, second: Type): Boolean = (first, second) match
+      case (first: Type.Bounds, second: Type.Bounds) => same(first.low, second.low) && same(first.high, second.high)
+      case (_: Type.Bounds, _) | (_, _: Type.Bounds) => false
+      case _                                         => same(first, second)
+
+    /** Whether `sub` is a subtype of `sup`, as far as their class names tell. */
+    private def conforms(sub: Type, sup: Type): Boolean = reducedConforms(etaReduced(sub), etaReduced(sup))
+
+    private def reducedConforms(sub: Type, sup: Type): Boolean =
+      def split: Boolean = sup match
+        case Type.And(left, right) => conforms(sub, left) && conforms(sub, right)
+        case Type.Or(left, right)  => conforms(sub, left) || conforms(sub, right)
+        case _                     => false
+      same(sub, sup) || fullName(sub) == Present("scala.Nothing") || fullName(sup) == Present("scala.Any") || split ||
+      ((sub, sup) match
+        case (Type.And(left, right), _)           => conforms(left, sup) || conforms(right, sup)
+        case (Type.Or(left, right), _)            => conforms(left, sup) && conforms(right, sup)
+        case (sub: Type.Lambda, sup: Type.Lambda) => aligned(sub, sup).exists(conforms(sub.result, _))
+        case _                                    => upperBound(sub).exists(conforms(_, sup)) || derives(sub, sup))
+
+    /** Whether the classes `sub` and `sup` apply are the same or the first derives from the second. */
+    private def derives(sub: Type, sup: Type): Boolean =
+      val bases =
+        if isInspected(sub) then inspectedBases else fullName(sub).fold(Set.empty)(name => derived(realName(name)))
+      fullName(sup).exists(name => bases.contains(realName(name)))
+
+    /** A class type parameter's upper bound, e.g. `Iterable[A]` for `C <: Iterable[A]`. */
+    private def upperBound(tpe: Type): Maybe[Type] = tpe match
+      case Type.Applied(constructor, _)          => upperBound(constructor)
+      case Type.TypeRef(Type.This(owner), param) =>
+        val declaring = if isInspected(owner) then Present(cls)
+        else fullName(owner).flatMap(name => Maybe.fromOption(read.get(realName(name)).map(_.cls)))
+        declaring
+          .flatMap(found => Maybe.fromOption(found.typeParams.find(_.name == param)))
+          .map(found => high(found.bounds))
+      case _ => Absent
+
+    private def high(bounds: Type): Type = bounds match
+      case Type.Bounds(_, upper)  => high(upper)
+      case Type.Lambda(_, result) => high(result)
+      case other                  => other
+
+    private def same(first: Type, second: Type): Boolean = (etaReduced(first), etaReduced(second)) match
+      case (Type.Applied(firstConstructor, firstArguments), Type.Applied(secondConstructor, secondArguments)) =>
+        same(firstConstructor, secondConstructor) && firstArguments.corresponds(secondArguments)(same)
+      case (first: Type.TypeRef, second: Type.TypeRef) =>
+        first == second || fullName(first).exists(name => fullName(second).exists(realName(_) == realName(name)))
+      case (first: Type.Lambda, second: Type.Lambda) => aligned(first, second).exists(same(first.result, _))
+      case (first, second)                           => first == second
+
+    /** `[A] =>> F[A]` as `F`. */
+    private def etaReduced(tpe: Type): Type = tpe match
+      case Type.Lambda(params, Type.Applied(constructor, arguments))
+          if arguments == params.map(param => Type.TypeRef(Type.NoPrefix, param.name)) &&
+            !names(constructor).exists(name => params.exists(_.name == name)) =>
+        constructor
+      case other => other
+
+    /** `second`'s result with its parameters renamed to `first`'s; Absent when they're not as many. */
+    private def aligned(first: Type.Lambda, second: Type.Lambda): Maybe[Type] =
+      Maybe.when(first.parameters.size == second.parameters.size):
+        val renamed = first.parameters.map(param => Type.TypeRef(Type.NoPrefix, param.name))
+        substitute(second.result, parameters(second.parameters, renamed))
+
+    /** Whether `tpe` applies `cls`, not its companion. */
+    private def isInspected(tpe: Type): Boolean =
+      fullName(tpe) == Present(inspected) && typeName(tpe) == Present(cls.name)
+
+    /** The classes the class `name` derives from, itself included, by real name. */
+    private def derived(name: String): Set[String] =
+      derivedCache.getOrElseUpdate(
+        name,
+        read
+          .get(name)
+          .fold(Set(name))(found => parentNames(found.cls).toSet.flatMap(parent => derived(realName(parent))) + name)
+      )
+
+    /** The class an ancestor's name names, through aliases. */
+    private def realName(name: String): String = ancestors.get(name).fold(name)(_.name)
+  end Merge
+
+  /** Replaces `ancestor`'s type parameters by `arguments`, but for wildcards. */
+  private def classParams(ancestor: Ancestor.Read, arguments: Chunk[Type]): PartialFunction[Type, Type] =
+    val substituted = ancestor.cls.typeParams
+      .map(_.name)
+      .zip(arguments)
+      .filter:
+        case (_, _: Type.Bounds) => false
+        case _                   => true
+    classParams(ancestor.name, substituted.toMap)
+
+  /** The class or package `name` is in, e.g. `scala.collection.MapOps` for `scala.collection.MapOps.GenKeySet`. */
+  private def enclosingName(name: String): Maybe[String] =
+    val dot = name.lastIndexOf('.')
+    Maybe.when(dot > 0)(name.take(dot))
+
+  /** Replaces class `owner`'s type parameters by `arguments`. */
+  private def classParams(owner: String, arguments: Map[Name, Type]): PartialFunction[Type, Type] =
+    case Type.TypeRef(Type.This(cls), name) if arguments.contains(name) && fullName(cls) == Present(owner) =>
+      arguments(name)
+
+  /** Replaces type lambda parameters `params` by `arguments`. */
+  private def parameters(params: Chunk[TypeParam], arguments: Chunk[Type]): PartialFunction[Type, Type] =
+    val byName = params.map(_.name).zip(arguments).toMap
+    { case Type.TypeRef(Type.NoPrefix, name) if byName.contains(name) => byName(name) }
+
+  /** `tpe` with what `replace` replaces, applied type lambdas reduced; parameters `bound` names are kept. */
+  private def substitute(tpe: Type, replace: PartialFunction[Type, Type], bound: Set[Name] = Set.empty): Type =
+    def inner(tpe: Type): Type = substitute(tpe, replace, bound)
+    tpe match
+      case Type.TypeRef(Type.NoPrefix, name) if bound.contains(name) => tpe
+      case _ if replace.isDefinedAt(tpe)                             => replace(tpe)
+      case Type.TypeRef(prefix, name)                                => Type.TypeRef(inner(prefix), name)
+      case Type.TermRef(prefix, name)                                => Type.TermRef(inner(prefix), name)
+      case Type.Applied(constructor, arguments) => applied(inner(constructor), arguments.map(inner))
+      case Type.Bounds(low, high)               => Type.Bounds(inner(low), inner(high))
+      case Type.Lambda(params, result)          =>
+        val (binding, substituted) = typeParams(params, replace, bound)
+        Type.Lambda(substituted, substitute(result, replace, binding))
+      case Type.And(left, right)             => Type.And(inner(left), inner(right))
+      case Type.Or(left, right)              => Type.Or(inner(left), inner(right))
+      case Type.ByName(result)               => Type.ByName(inner(result))
+      case Type.Repeated(element)            => Type.Repeated(inner(element))
+      case Type.Refined(parent, refinements) =>
+        Type.Refined(inner(parent), refinements.map(substitute(_, replace, bound)))
+      case Type.Match(scrutinee, cases) =>
+        Type.Match(
+          inner(scrutinee),
+          cases.map(matchCase => MatchCase(inner(matchCase.pattern), inner(matchCase.result)))
+        )
+      case Type.PackageRef(_) | Type.This(_) | Type.Literal(_) | Type.RecThis | Type.NoPrefix | Type.Unknown(_) => tpe
+    end match
+  end substitute
+
+  /** `member`'s types substituted; its type parameters are bound in what follows them. */
+  private def substitute(member: Member, replace: PartialFunction[Type, Type], bound: Set[Name]): Member =
+    member match
+      case Member.DefDef(name, modifiers, clauses, result, line) =>
+        val (binding, substituted) = clauses.foldLeft((bound, Chunk.empty[ParamClause])):
+          case ((bound, done), ParamClause.Types(params)) =>
+            val (binding, substituted) = typeParams(params, replace, bound)
+            (binding, done :+ ParamClause.Types(substituted))
+          case ((bound, done), ParamClause.Terms(params)) =>
+            val substituted = params.map(param => param.copy(tpe = substitute(param.tpe, replace, bound)))
+            (bound, done :+ ParamClause.Terms(substituted))
+        Member.DefDef(name, modifiers, substituted, substitute(result, replace, binding), line)
+      case Member.ValDef(name, modifiers, tpe, line) =>
+        Member.ValDef(name, modifiers, substitute(tpe, replace, bound), line)
+      case Member.TypeDef(name, modifiers, rhs, line) =>
+        Member.TypeDef(name, modifiers, substitute(rhs, replace, bound), line)
+      case cls: Member.Class =>
+        val (binding, substituted) = typeParams(cls.typeParams, replace, bound)
+        cls.copy(typeParams = substituted, parents = cls.parents.map(substitute(_, replace, binding)))
+
+  /** `member` with what `replace` replaces. A method's type parameter named like a type `replace` brings into it is
+    * renamed `<name><n>`, the smallest `n ≥ 1` that neither its types nor its type parameters use.
+    */
+  private def asSeen(member: Member, replace: PartialFunction[Type, Type]): Member =
+    val broughtIn = mutable.Set.empty[Name]
+    val recorded = replace.andThen: replacement =>
+      broughtIn ++= names(replacement)
+      replacement
+    val substituted = substitute(member, recorded, bound = Set.empty)
+    member match
+      case method: Member.DefDef =>
+        val own = method.paramClauses.flatMap:
+          case ParamClause.Types(params) => params.map(_.name)
+          case ParamClause.Terms(_)      => Chunk.empty
+        val captured = own.filter(broughtIn.contains)
+        if captured.isEmpty then substituted
+        else
+          val taken = types(substituted).flatMap(names(_)).toSet ++ own
+          val (_, renames) = captured.foldLeft((taken, Map.empty[Name, Name])):
+            case ((taken, renames), name) =>
+              val fresh = Iterator.from(1).map(number => Name.Simple(s"${name.show}$number")).filterNot(taken).next()
+              (taken + fresh, renames.updated(name, fresh))
+          substitute(renamed(method, renames), replace, bound = Set.empty)
+      case _ => substituted
+    end match
+  end asSeen
+
+  /** `method` with its type parameters renamed by `renames`. */
+  private def renamed(method: Member.DefDef, renames: Map[Name, Name]): Member.DefDef =
+    val rename: PartialFunction[Type, Type] =
+      case Type.TypeRef(Type.NoPrefix, name) if renames.contains(name) => Type.TypeRef(Type.NoPrefix, renames(name))
+    val clauses = method.paramClauses.map:
+      case ParamClause.Types(params) =>
+        ParamClause.Types(params.map: param =>
+          param.copy(name = renames.getOrElse(param.name, param.name), bounds = substitute(param.bounds, rename)))
+      case ParamClause.Terms(params) =>
+        ParamClause.Terms(params.map(param => param.copy(tpe = substitute(param.tpe, rename))))
+    method.copy(paramClauses = clauses, result = substitute(method.result, rename))
+
+  /** The types in `member`'s signature: its parameters', bounds, result, alias or parents. */
+  private def types(member: Member): Chunk[Type] = member match
+    case Member.DefDef(_, _, clauses, result, _) =>
+      clauses.flatMap {
+        case ParamClause.Types(params) => params.map(_.bounds)
+        case ParamClause.Terms(params) => params.map(_.tpe)
+      } :+ result
+    case Member.ValDef(_, _, tpe, _)  => Chunk(tpe)
+    case Member.TypeDef(_, _, rhs, _) => Chunk(rhs)
+    case cls: Member.Class            => cls.typeParams.map(_.bounds) ++ cls.parents
+
+  /** The names of the types `tpe` refers to, but for its type lambdas' parameters. */
+  private def names(tpe: Type): Set[Name] = typeRefs(tpe).map(_.name)
+
+  /** The types `tpe` refers to, but for its type lambdas' parameters and those `bound` names. */
+  private def typeRefs(tpe: Type, bound: Set[Name] = Set.empty): Set[Type.TypeRef] =
+    def inner(tpe: Type): Set[Type.TypeRef] = typeRefs(tpe, bound)
+    tpe match
+      case Type.TypeRef(Type.NoPrefix, name) if bound.contains(name) => Set.empty
+      case ref @ Type.TypeRef(prefix, _)                             => inner(prefix) + ref
+      case Type.TermRef(prefix, _)                                   => inner(prefix)
+      case Type.This(cls)                                            => inner(cls)
+      case Type.Applied(constructor, arguments)                      => inner(constructor) ++ arguments.flatMap(inner)
+      case Type.Bounds(low, high)                                    => inner(low) ++ inner(high)
+      case Type.Lambda(params, result)                               =>
+        val binding = bound ++ params.map(_.name)
+        params.flatMap(param => typeRefs(param.bounds, binding)).toSet ++ typeRefs(result, binding)
+      case Type.And(left, right)             => inner(left) ++ inner(right)
+      case Type.Or(left, right)              => inner(left) ++ inner(right)
+      case Type.ByName(result)               => inner(result)
+      case Type.Repeated(element)            => inner(element)
+      case Type.Refined(parent, refinements) => inner(parent) ++ refinements.flatMap(types).flatMap(inner)
+      case Type.Match(scrutinee, cases)      =>
+        inner(scrutinee) ++ cases.flatMap(matchCase => inner(matchCase.pattern) ++ inner(matchCase.result))
+      case Type.PackageRef(_) | Type.Literal(_) | Type.RecThis | Type.NoPrefix | Type.Unknown(_) => Set.empty
+    end match
+  end typeRefs
+
+  /** `params` substituted, with the names they bind, which their bounds may use, added to `bound`. */
+  private def typeParams(
+      params: Chunk[TypeParam],
+      replace: PartialFunction[Type, Type],
+      bound: Set[Name]
+  ): (Set[Name], Chunk[TypeParam]) =
+    val binding = bound ++ params.map(_.name)
+    (binding, params.map(param => param.copy(bounds = substitute(param.bounds, replace, binding))))
+
+  /** `constructor[arguments]`, a type lambda's parameters replaced by `arguments`. */
+  private def applied(constructor: Type, arguments: Chunk[Type]): Type = constructor match
+    case Type.Lambda(params, result) if params.size == arguments.size =>
+      substitute(result, parameters(params, arguments))
+    case _ => Type.Applied(constructor, arguments)
 
   /** The full name of the class or alias `tpe` applies, e.g. `scala.package.Seq` for `Seq[A]`; Absent if local. */
   private def fullName(tpe: Type): Maybe[String] = tpe match
     case Type.Applied(constructor, _) => fullName(constructor)
-    case Type.TypeRef(prefix, name)   => qualifier(prefix).map(path => (path :+ simpleName(name)).mkString("."))
+    case Type.TypeRef(prefix, name)   => qualifier(prefix).map(path => pure((path :+ simpleName(name)).mkString(".")))
     case _                            => Absent
+
+  /** Capture checking's aliases in `scala` without a .tasty file, e.g. `ImpureFunction1` for `Function1`. */
+  private val impure = """Impure((?:Context)?Function\d+)""".r
+
+  /** The class `name` names when it's an [[impure]] alias, with the same type parameters; else `name`. */
+  private def pure(name: String): String = name match
+    case s"scala.${impure(target)}" => s"scala.$target"
+    case other                      => other
 
   /** A prefix's segments, e.g. `scala.deriving.Mirror` for `Mirror.this`. */
   private def qualifier(prefix: Type): Maybe[Chunk[String]] = prefix match
@@ -258,51 +702,121 @@ object Members:
   private def capped(
       linearization: Chunk[Ancestor],
       cls: Member.Class,
-      seenFrom: Map[String, Map[Name, Type]],
+      seenFrom: Map[String, PartialFunction[Type, Type]],
       limit: Int
   ): Chunk[Inherited] =
-    val start = (cls.members.map(signature(_, Map.empty)), limit, Chunk.empty[Inherited])
+    val start = (nearer(Map.empty, cls.members), limit, Chunk.empty[Inherited])
     val (_, _, inherited) = linearization.foldLeft(start):
       case ((declared, remaining, inherited), Ancestor.Read(name, root, sourcePath, parent, shown, _)) =>
-        val arguments = seenFrom.getOrElse(name, Map.empty)
-        val fresh = shown.filterNot(member => declared.exists(signature(member, arguments).matches))
+        val replace = seenFrom.getOrElse(name, PartialFunction.empty)
+        def seen(member: Member): Member = asSeen(member, replace)
+        val fresh = shown
+          .map(seen)
+          .filterNot(member => declared.getOrElse(member.name.show, Chunk.empty).exists(hides(_, member)))
         val listed = fresh.take(remaining)
         val from =
           if fresh.isEmpty then Chunk.empty
           else Chunk(Inherited.From(name, root, sourcePath, listed, hidden = fresh.size - listed.size))
-        (declared ++ parent.members.map(signature(_, arguments)), remaining - listed.size, inherited ++ from)
+        (nearer(declared, parent.members.map(seen)), remaining - listed.size, inherited ++ from)
       case ((declared, remaining, inherited), Ancestor.NotRead(name)) =>
         (declared, remaining, inherited :+ Inherited.NotRead(name))
       case (state, Ancestor.Filtered(_)) => state
     inherited
   end capped
 
-  /** `member`'s signature with the type parameters `arguments` names replaced; an override's matches it. */
-  private def signature(member: Member, arguments: Map[Name, Type]): Signature =
-    val params = member match
-      case Member.DefDef(_, _, clauses, _, _) =>
-        clauses.collect:
-          case ParamClause.Terms(params) => params.map(param => erased(substitute(param.tpe, arguments)))
-      case _ => Chunk.empty
-    Signature(member.name.show, params)
+  /** `index` with `members` that may hide an inherited member, by name: all but `private` and `private[this]` ones. */
+  private def nearer(index: Map[String, Chunk[Member]], members: Chunk[Member]): Map[String, Chunk[Member]] =
+    members
+      .filterNot(member =>
+        member.modifiers.contains(Modifier.Private) && !member.modifiers.contains(Modifier.Qualified)
+      )
+      .foldLeft(index): (index, member) =>
+        index.updated(member.name.show, index.getOrElse(member.name.show, Chunk.empty) :+ member)
 
-  /** `tpe`'s class, `?` for a type parameter: an override may rename those. */
-  private def erased(tpe: Type): Erased = tpe match
-    case Type.Applied(constructor, _)                                                 => erased(constructor)
-    case Type.ByName(result)                                                          => erased(result).map("=> " + _)
-    case Type.Repeated(element)                                                       => erased(element).map(_ + "*")
-    case Type.Refined(parent, _)                                                      => erased(parent)
-    case Type.TypeRef(prefix @ Type.This(Type.TypeRef(_, _: Name.ObjectClass)), name) => named(prefix, name.show)
-    case Type.TypeRef(Type.NoPrefix | Type.This(_), _)                                => Erased("?", Absent)
-    // Capture checking's, e.g. `ImpureFunction1`, erase to `Function1`.
-    case Type.TypeRef(prefix @ Type.PackageRef(Name.Simple("scala")), Name.Simple(name)) =>
-      named(prefix, name.stripPrefix("Impure"))
-    case Type.TypeRef(prefix, name) => named(prefix, name.show)
-    case other                      => Erased(Printer.tpe(other), Absent)
+  /** Whether `near`, from a nearer class, hides `far`, both as the class sees them: a type hides a type with its name;
+    * a term hides a term with its name whose parameters match, results aside.
+    */
+  private def hides(near: Member, far: Member): Boolean =
+    near.name.show == far.name.show && ((near, far) match
+      case (_: (Member.Class | Member.TypeDef), _: (Member.Class | Member.TypeDef))          => true
+      case (_: (Member.Class | Member.TypeDef), _) | (_, _: (Member.Class | Member.TypeDef)) => false
+      case _ => matching(clauses(near), clauses(far), renames = Map.empty))
 
-  private def named(prefix: Type, name: String): Erased =
-    val path = qualifier(prefix).filter(segments => !segments.exists(isAliasHolder))
-    Erased(name, path.map(segments => (segments :+ name).mkString(".")))
+  private def clauses(member: Member): List[ParamClause] = member match
+    case method: Member.DefDef => method.paramClauses.toList
+    case _                     => Nil
+
+  /** Whether clauses `near` and `far` match, `far`'s type parameters renamed by `renames`: type clauses by size, term
+    * clauses by their parameters' types; past one side's last clause, the other's must be `()`.
+    */
+  private def matching(near: List[ParamClause], far: List[ParamClause], renames: Map[Name, Name]): Boolean =
+    (near, far) match
+      case (Nil, Nil)                                                                           => true
+      case (ParamClause.Types(nearParams) :: nearRest, ParamClause.Types(farParams) :: farRest) =>
+        nearParams.size == farParams.size &&
+        matching(nearRest, farRest, renames ++ farParams.map(_.name).zip(nearParams.map(_.name)))
+      case (ParamClause.Types(_) :: _, _) | (_, ParamClause.Types(_) :: _)                      => false
+      case (ParamClause.Terms(nearParams) :: nearRest, ParamClause.Terms(farParams) :: farRest) =>
+        nearParams.corresponds(farParams)((nearParam, farParam) => same(nearParam.tpe, farParam.tpe, renames)) &&
+        matching(nearRest, farRest, renames)
+      case (ParamClause.Terms(nearParams) :: nearRest, Nil) => nearParams.isEmpty && matching(nearRest, far, renames)
+      case (Nil, ParamClause.Terms(farParams) :: farRest)   => farParams.isEmpty && matching(near, farRest, renames)
+
+  /** Whether `near` and `far` are the same type, `far`'s type parameters renamed by `renames`. A prefix without a
+    * static path, or one that [[mayAlias]], matches any but none.
+    */
+  private def same(near: Type, far: Type, renames: Map[Name, Name]): Boolean =
+    def inner(near: Type, far: Type): Boolean = same(near, far, renames)
+    (near, far) match
+      case (Type.TypeRef(Type.NoPrefix, nearName), Type.TypeRef(Type.NoPrefix, farName)) =>
+        nearName == renames.getOrElse(farName, farName)
+      case (Type.TypeRef(nearPrefix, nearName), Type.TypeRef(farPrefix, farName)) =>
+        pure(nearName) == pure(farName) && samePrefix(nearPrefix, farPrefix)
+      case (Type.TermRef(nearPrefix, nearName), Type.TermRef(farPrefix, farName)) =>
+        nearName == farName && samePrefix(nearPrefix, farPrefix)
+      case (Type.This(nearClass), Type.This(farClass)) =>
+        typeName(nearClass).map(simpleName) == typeName(farClass).map(simpleName)
+      case (Type.Applied(nearConstructor, nearArguments), Type.Applied(farConstructor, farArguments)) =>
+        inner(nearConstructor, farConstructor) && nearArguments.corresponds(farArguments)(inner)
+      case (Type.Bounds(nearLow, nearHigh), Type.Bounds(farLow, farHigh)) =>
+        inner(nearLow, farLow) && inner(nearHigh, farHigh)
+      case (Type.Lambda(nearParams, nearResult), Type.Lambda(farParams, farResult)) =>
+        val binding = renames ++ farParams.map(_.name).zip(nearParams.map(_.name))
+        nearParams.corresponds(farParams)((nearParam, farParam) => same(nearParam.bounds, farParam.bounds, binding)) &&
+        same(nearResult, farResult, binding)
+      case (Type.And(nearLeft, nearRight), Type.And(farLeft, farRight)) =>
+        inner(nearLeft, farLeft) && inner(nearRight, farRight)
+      case (Type.Or(nearLeft, nearRight), Type.Or(farLeft, farRight)) =>
+        inner(nearLeft, farLeft) && inner(nearRight, farRight)
+      case (Type.ByName(nearResult), Type.ByName(farResult))       => inner(nearResult, farResult)
+      case (Type.Repeated(nearElement), Type.Repeated(farElement)) => inner(nearElement, farElement)
+      case (Type.Refined(nearParent, nearRefinements), Type.Refined(farParent, farRefinements)) =>
+        inner(nearParent, farParent) && nearRefinements.corresponds(farRefinements): (nearRefinement, farRefinement) =>
+          nearRefinement.name == farRefinement.name && types(nearRefinement).corresponds(types(farRefinement))(inner)
+      case (Type.Match(nearScrutinee, nearCases), Type.Match(farScrutinee, farCases)) =>
+        inner(nearScrutinee, farScrutinee) && nearCases.corresponds(farCases): (nearCase, farCase) =>
+          inner(nearCase.pattern, farCase.pattern) && inner(nearCase.result, farCase.result)
+      case _ => near == far
+    end match
+  end same
+
+  private def samePrefix(near: Type, far: Type): Boolean = (near, far) match
+    case (Type.NoPrefix, Type.NoPrefix)          => true
+    case (Type.NoPrefix, _) | (_, Type.NoPrefix) => false
+    case _                                       =>
+      (qualifier(near), qualifier(far)) match
+        case (Present(nearPath), Present(farPath)) if !mayAlias(nearPath) && !mayAlias(farPath) =>
+          nearPath.mkString(".") == farPath.mkString(".")
+        case _ => true
+
+  /** The class `name` names when it's an [[impure]] alias; else `name`. */
+  private def pure(name: Name): Name = name match
+    case Name.Simple(impure(target)) => Name.Simple(target)
+    case other                       => other
+
+  /** Whether a name under `path` may be an alias, e.g. `scala.IterableOnce` from `scala.package`. */
+  private def mayAlias(path: Chunk[String]): Boolean =
+    path.mkString(".") == "scala" || path.exists(isAliasHolder)
 
   /** Scala's default aliases live in `scala.Predef` and `scala.package`, top-level ones in `$package` objects. */
   private def isAliasHolder(segment: String): Boolean =
@@ -320,7 +834,7 @@ object Members:
     case ParamClause.Types(_)      => false
 
   /** An object's val is left out for its class. */
-  private def isShown(member: Member): Boolean =
+  private[tasty] def isShown(member: Member): Boolean =
     val hidden = member match
       case Member.ValDef(_, modifiers, _, _)                          => modifiers.contains(Modifier.Object)
       case Member.DefDef(name, _, _, _, _) if name == constructorName => true

@@ -162,7 +162,7 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       child <- own(fixtures, "kometa/tasty/fixture/Child.tasty", "kometa.tasty.fixture.Child")
-      inherited <- Members.inherited(child.owners.head, module, limit = 30)
+      inherited <- Members.inherited(child.owners.head, "kometa.tasty.fixture.Child", module, limit = 30)
     yield
       assert(
         listed(inherited) == Chunk(
@@ -183,12 +183,16 @@ class MembersTest extends Test[Any]:
       codec <- own(fixtures, "kometa/tasty/fixture/IntCodec.tasty", "kometa.tasty.fixture.IntCodec")
       timer <- own(fixtures, "kometa/tasty/fixture/JavaTimer.tasty", "kometa.tasty.fixture.JavaTimer")
       version <- own(fixtures, "kometa/tasty/fixture/Version.tasty", "kometa.tasty.fixture.Version")
-      fromCodec <- Members.inherited(codec.owners.head, module, limit = 30)
-      fromTimer <- Members.inherited(timer.owners.head, module, limit = 30)
-      fromVersion <- Members.inherited(version.owners.head, module, limit = 30)
+      fromCodec <- Members.inherited(codec.owners.head, "kometa.tasty.fixture.IntCodec", module, limit = 30)
+      fromTimer <- Members.inherited(timer.owners.head, "kometa.tasty.fixture.JavaTimer", module, limit = 30)
+      fromVersion <- Members.inherited(version.owners.head, "kometa.tasty.fixture.Version", module, limit = 30)
     yield
       assert(
-        listed(fromCodec) == Chunk("kometa.tasty.fixture.Encoder: def label(value: A): String"),
+        listed(fromCodec) == Chunk(
+          "kometa.tasty.fixture.Encoder: def label(value: Int): String; " +
+            "def widen[C >: Int](values: List[Int] | Option[Int & C]): IntCodec.this.type; " +
+            "def first(pair: Object { def first: Int }): Int match { case Int => Int }; type Pair[X] = (Int, X)"
+        ),
         listed(fromCodec).toString
       )
       assert(
@@ -203,8 +207,8 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       child <- own(fixtures, "kometa/tasty/fixture/Child.tasty", "kometa.tasty.fixture.Child")
-      three <- Members.inherited(child.owners.head, module, limit = 3)
-      one <- Members.inherited(child.owners.head, module, limit = 1)
+      three <- Members.inherited(child.owners.head, "kometa.tasty.fixture.Child", module, limit = 3)
+      one <- Members.inherited(child.owners.head, "kometa.tasty.fixture.Child", module, limit = 1)
     yield
       assert(
         listed(three) == Chunk(
@@ -228,8 +232,8 @@ class MembersTest extends Test[Any]:
       module <- classpath
       library <- testPath("KOMETA_SCALA_LIBRARY_JAR")
       chunk <- own("KOMETA_KYO_DATA_JAR", "kyo/Chunk.tasty", "kyo.Chunk")
-      capped <- Members.inherited(chunk.owners.head, module, limit = 30)
-      all <- Members.inherited(chunk.owners.head, module, limit = Int.MaxValue)
+      capped <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = 30)
+      all <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = Int.MaxValue)
     yield
       val parents = capped.map(parentName)
       assert(
@@ -256,6 +260,266 @@ class MembersTest extends Test[Any]:
       assert(owning(all, "andThen") == Chunk.fill(2)("scala.PartialFunction"), owning(all, "andThen").toString)
       assert(!listed(all).exists(_.contains("def super$")), listed(all).toString)
 
+  "inherited members read as the class sees them: its type arguments, type lambdas applied, and its `this`" in:
+    for
+      module <- classpath
+      chunk <- own("KOMETA_KYO_DATA_JAR", "kyo/Chunk.tasty", "kyo.Chunk")
+      fromClass <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = Int.MaxValue)
+      fromCompanion <- Members.inherited(chunk.owners.last, "kyo.Chunk", module, limit = Int.MaxValue)
+    yield
+      // Chunk declares `map` and `filter`; `flatMap` and `filterNot` are declared returning `CC[B]` and `C`.
+      val shown =
+        Chunk("flatMap", "filterNot", "sorted", "toSeq", "empty", "zipAll").flatMap(declarations(fromClass, _))
+      assert(
+        shown == Chunk(
+          "override def flatMap[B](f: A => IterableOnce[B]): Chunk[B]",
+          "override def filterNot(pred: A => Boolean): Chunk[A]",
+          "override def sorted[B >: A](implicit ord: Ordering[B]): Chunk[A]",
+          "override final def toSeq: Chunk.this.type",
+          // From `IterableFactoryDefaults`, also a parent of `Seq` and `Iterable` with `CC` as themselves.
+          "override def empty: Chunk[A]",
+          "def zipAll[A1 >: A, B](that: Iterable[B], thisElem: A1, thatElem: B): Chunk[(A1, B)]"
+        ),
+        shown.toString
+      )
+      val fills = declarations(fromCompanion, "fill")
+      assert(fills.headOption.contains("override def fill[A](n: Int)(elem: => A): Chunk[A]"), fills.toString)
+      assert(fills.contains("def fill[A](n1: Int, n2: Int)(elem: => A): Chunk[Chunk[A]]"), fills.toString)
+
+  "a method's type parameter named like a type substituted into it is renamed; one only shadowing stays" in:
+    for
+      module <- classpath
+      box <- own(fixtures, "kometa/tasty/fixture/Box.tasty", "kometa.tasty.fixture.Box")
+      inherited <- Members.inherited(box.owners.head, "kometa.tasty.fixture.Box", module, limit = 30)
+    yield
+      // `B1` is taken by `mapped`'s own parameter.
+      assert(
+        listed(inherited) == Chunk(
+          "kometa.tasty.fixture.Mapper: def mapped[B2, B1](f: Map[A, B] => B2, g: B2 => B1): List[B1]; " +
+            "def shadowed[A](value: A): A"
+        ),
+        listed(inherited).toString
+      )
+
+  "covariant type arguments merge across parents: the narrower one, else both" in:
+    for
+      module <- classpath
+      stack <- own(fixtures, "kometa/tasty/fixture/Stack.tasty", "kometa.tasty.fixture.Stack")
+      crate <- own(fixtures, "kometa/tasty/fixture/Crate.tasty", "kometa.tasty.fixture.Crate")
+      mixed <- own(fixtures, "kometa/tasty/fixture/Mixed.tasty", "kometa.tasty.fixture.Mixed")
+      fromStack <- Members.inherited(stack.owners.head, "kometa.tasty.fixture.Stack", module, limit = 30)
+      fromCrate <- Members.inherited(crate.owners.head, "kometa.tasty.fixture.Crate", module, limit = 30)
+      fromMixed <- Members.inherited(mixed.owners.head, "kometa.tasty.fixture.Mixed", module, limit = 30)
+    yield
+      val items = Chunk(fromStack, fromCrate, fromMixed).flatMap(declarations(_, "items"))
+      assert(
+        items == Chunk("def items: Stack[A]", "def items: Stack[Int]", "def items: Pile[Int] & Row[Int]"),
+        items.toString
+      )
+
+  "merging tells subtypes by the classes type arguments and bounds name, ancestors or not" in:
+    for
+      module <- classpath
+      bagOps <- own(fixtures, "kometa/tasty/fixture/BagOps.tasty", "kometa.tasty.fixture.BagOps")
+      toteOps <- own(fixtures, "kometa/tasty/fixture/ToteOps.tasty", "kometa.tasty.fixture.ToteOps")
+      fromBagOps <- Members.inherited(bagOps.owners.head, "kometa.tasty.fixture.BagOps", module, limit = 30)
+      fromToteOps <- Members.inherited(toteOps.owners.head, "kometa.tasty.fixture.ToteOps", module, limit = 30)
+    yield
+      val rebuilt = Chunk(fromBagOps, fromToteOps).flatMap(declarations(_, "rebuilt"))
+      assert(
+        rebuilt == Chunk("def rebuilt[B](f: A => B): Bag[B]", "def rebuilt[B](f: A => B): CC[B]"),
+        rebuilt.toString
+      )
+
+  "the class's self type merges into its ancestors' type arguments, first, without joining the linearization" in:
+    for
+      module <- classpath
+      tidy <- own(fixtures, "kometa/tasty/fixture/Tidy.tasty", "kometa.tasty.fixture.Tidy")
+      inherited <- Members.inherited(tidy.owners.head, "kometa.tasty.fixture.Tidy", module, limit = 30)
+    yield assert(
+      listed(inherited) == Chunk("kometa.tasty.fixture.Shelf: def items: Pile[A] & Coll[A]"),
+      listed(inherited).toString
+    )
+
+  "a type argument naming an alias with its target's full name, like a companion's class, doesn't loop" in:
+    for
+      module <- classpath
+      walker <- own(fixtures, "kometa/tasty/fixture/Tree.tasty", "kometa.tasty.fixture.Tree.Walker")
+      inherited <- Members.inherited(walker.owners.head, "kometa.tasty.fixture.Tree.Walker", module, limit = 30)
+    yield
+      val items = declarations(inherited, "items")
+      assert(items == Chunk("def items: Node"), items.toString)
+
+  "`toString()` hides `toString`, and a private class parameter hides nothing" in:
+    for
+      module <- classpath
+      sized <- own(fixtures, "kometa/tasty/fixture/Sized.tasty", "kometa.tasty.fixture.Sized")
+      inherited <- Members.inherited(sized.owners.head, "kometa.tasty.fixture.Sized", module, limit = 30)
+    yield assert(listed(inherited) == Chunk("kometa.tasty.fixture.Shown: def size: Int"), listed(inherited).toString)
+
+  "a method hides only one with as many type parameters: `MapOps.map[K2, V2]` keeps `IterableOps.map[B]`" in:
+    for
+      module <- classpath
+      map <- own("KOMETA_SCALA_LIBRARY_JAR", "scala/collection/AbstractMap.tasty", "scala.collection.AbstractMap")
+      inherited <- Members.inherited(map.owners.head, "scala.collection.AbstractMap", module, limit = Int.MaxValue)
+    yield assert(
+      owning(inherited, "map") == Chunk("scala.collection.MapOps", "scala.collection.IterableOps"),
+      owning(inherited, "map").toString
+    )
+
+  "a parameter type in package `scala` may be an alias: `scala.IterableOnce` is `scala.collection.IterableOnce`" in:
+    for
+      module <- classpath
+      bitSet <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/collection/immutable/BitSet.tasty",
+        "scala.collection.immutable.BitSet"
+      )
+      inherited <- Members.inherited(
+        bitSet.owners.head,
+        "scala.collection.immutable.BitSet",
+        module,
+        limit = Int.MaxValue
+      )
+    yield assert(
+      owning(inherited, "zip") == Chunk("scala.collection.StrictOptimizedIterableOps"),
+      owning(inherited, "zip").toString
+    )
+
+  "a package reads the same as a package path or a term path: `ListBuffer.patchInPlace` hides `Buffer`'s" in:
+    for
+      module <- classpath
+      buffer <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/collection/mutable/ListBuffer.tasty",
+        "scala.collection.mutable.ListBuffer"
+      )
+      inherited <- Members.inherited(
+        buffer.owners.head,
+        "scala.collection.mutable.ListBuffer",
+        module,
+        limit = Int.MaxValue
+      )
+    yield assert(owning(inherited, "patchInPlace").isEmpty, owning(inherited, "patchInPlace").toString)
+
+  "a class extending `A => B` under capture checking, `scala.ImpureFunction1`, inherits from `scala.Function1`" in:
+    for
+      module <- classpath
+      impure <- own(fixtures, "kometa/tasty/fixture/Impure.tasty", "kometa.tasty.fixture.Impure")
+      inherited <- Members.inherited(impure.owners.head, "kometa.tasty.fixture.Impure", module, limit = 30)
+    yield
+      assert(inherited.map(parentName) == Chunk("scala.Function1"), listed(inherited).toString)
+      assert(
+        declarations(inherited, "compose") == Chunk("def compose[A](g: A => Int): A => String"),
+        listed(inherited).toString
+      )
+
+  "a parent nested in an ancestor or in the self type reads under its real name" in:
+    for
+      module <- classpath
+      fromAncestor <- own(fixtures, "kometa/tasty/fixture/Sub.tasty", "kometa.tasty.fixture.Sub.FromAncestor")
+      fromSelf <- own(fixtures, "kometa/tasty/fixture/BuilderImpl.tasty", "kometa.tasty.fixture.BuilderImpl.FromSelf")
+      keySet <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/collection/SortedMapOps.tasty",
+        "scala.collection.SortedMapOps.KeySortedSet"
+      )
+      inheritedFromAncestor <- Members.inherited(
+        fromAncestor.owners.head,
+        "kometa.tasty.fixture.Sub.FromAncestor",
+        module,
+        limit = 30
+      )
+      inheritedFromSelf <- Members.inherited(
+        fromSelf.owners.head,
+        "kometa.tasty.fixture.BuilderImpl.FromSelf",
+        module,
+        limit = 30
+      )
+      inheritedKeySet <- Members.inherited(
+        keySet.owners.head,
+        "scala.collection.SortedMapOps.KeySortedSet",
+        module,
+        limit = Int.MaxValue
+      )
+    yield
+      assert(
+        listed(inheritedFromAncestor) == Chunk("kometa.tasty.fixture.Outer.Inner: def inner: Int"),
+        listed(inheritedFromAncestor).toString
+      )
+      assert(
+        listed(inheritedFromSelf) == Chunk("kometa.tasty.fixture.Builders.Source: def source: Int"),
+        listed(inheritedFromSelf).toString
+      )
+      val parents = inheritedKeySet.map(parentName)
+      assert(parents.contains("scala.collection.MapOps.GenKeySet"), listed(inheritedKeySet).toString)
+      val notRead = inheritedKeySet.collect { case Inherited.NotRead(parent) => parent }
+      assert(notRead.isEmpty, notRead.toString)
+
+  "a parent written as an applied type lambda, `([T] =>> NumericRange[T])[T]`, reads as the class it applies" in:
+    for
+      module <- classpath
+      exclusive <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/collection/immutable/NumericRange.tasty",
+        "scala.collection.immutable.NumericRange.Exclusive"
+      )
+      booleanProp <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/sys/BooleanProp.tasty",
+        "scala.sys.BooleanProp.BooleanPropImpl"
+      )
+      fromExclusive <- Members.inherited(
+        exclusive.owners.head,
+        "scala.collection.immutable.NumericRange.Exclusive",
+        module,
+        limit = Int.MaxValue
+      )
+      fromBooleanProp <- Members.inherited(
+        booleanProp.owners.head,
+        "scala.sys.BooleanProp.BooleanPropImpl",
+        module,
+        limit = Int.MaxValue
+      )
+    yield
+      assert(
+        fromExclusive.map(parentName).contains("scala.collection.immutable.NumericRange"),
+        listed(fromExclusive).toString
+      )
+      assert(fromBooleanProp.map(parentName).contains("scala.sys.PropImpl"), listed(fromBooleanProp).toString)
+
+  "a nested parent sees its outer type parameters from its prefix: `SortedMapOps.this.K` for `MapOps.this.K`" in:
+    for
+      module <- classpath
+      lazySet <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/collection/immutable/SortedMapOps.tasty",
+        "scala.collection.immutable.SortedMapOps.LazyImmutableKeySortedSet"
+      )
+      keySet <- own(
+        "KOMETA_SCALA_LIBRARY_JAR",
+        "scala/collection/SortedMapOps.tasty",
+        "scala.collection.SortedMapOps.KeySortedSet"
+      )
+      fromLazySet <- Members.inherited(
+        lazySet.owners.head,
+        "scala.collection.immutable.SortedMapOps.LazyImmutableKeySortedSet",
+        module,
+        limit = Int.MaxValue
+      )
+      fromKeySet <- Members.inherited(
+        keySet.owners.head,
+        "scala.collection.SortedMapOps.KeySortedSet",
+        module,
+        limit = Int.MaxValue
+      )
+    yield
+      assert(declarations(fromLazySet, "head") == Chunk("def head: K"), declarations(fromLazySet, "head").toString)
+      assert(
+        owning(fromKeySet, "contains") == Chunk("scala.collection.MapOps.GenKeySet"),
+        owning(fromKeySet, "contains").toString
+      )
+
   "Java ancestors are named as not read" in:
     for
       module <- classpath
@@ -264,7 +528,7 @@ class MembersTest extends Test[Any]:
         "scala/collection/mutable/StringBuilder.tasty",
         "scala.collection.mutable.StringBuilder"
       )
-      inherited <- Members.inherited(builder.owners.head, module, limit = 30)
+      inherited <- Members.inherited(builder.owners.head, "scala.collection.mutable.StringBuilder", module, limit = 30)
     yield
       val notRead = inherited.collect { case Inherited.NotRead(parent) => parent }
       assert(notRead == Chunk("java.lang.CharSequence", "java.lang.Cloneable"), notRead.toString)
@@ -281,10 +545,17 @@ class MembersTest extends Test[Any]:
         "scala/concurrent/duration/package.tasty",
         "scala.concurrent.duration.DurationInt"
       )
-      owners = located.owners ++ single.owners ++ meters.owners
-      inherited <- Kyo.foreach(owners)(Members.inherited(_, module, limit = 30))
-      fromOption <- Members.inherited(option.owners.head, module, limit = 30)
-      fromDurationInt <- Members.inherited(durationInt.owners.head, module, limit = 30)
+      owners = located.owners.map(_ -> "kometa.tasty.fixture.Located") ++
+        single.owners.map(_ -> "kometa.tasty.fixture.Single") ++
+        meters.owners.map(_ -> "kometa.tasty.fixture.Meters")
+      inherited <- Kyo.foreach(owners)((owner, name) => Members.inherited(owner, name, module, limit = 30))
+      fromOption <- Members.inherited(option.owners.head, "scala.Option", module, limit = 30)
+      fromDurationInt <- Members.inherited(
+        durationInt.owners.head,
+        "scala.concurrent.duration.DurationInt",
+        module,
+        limit = 30
+      )
     yield
       assert(owners.size == 5 && inherited.forall(_.isEmpty), inherited.toString)
       assert(fromOption.map(parentName) == Chunk("scala.collection.IterableOnce"), listed(fromOption).toString)
@@ -346,6 +617,12 @@ class MembersTest extends Test[Any]:
   private def isFrom(root: Path)(inherited: Inherited): Boolean = inherited match
     case Inherited.From(_, from, sourcePath, _, _) => from == root && sourcePath.exists(_.startsWith("library/src/"))
     case Inherited.NotRead(_)                      => false
+
+  /** The inherited members named `name`, printed. */
+  private def declarations(inherited: Chunk[Inherited], name: String): Chunk[String] =
+    inherited.flatMap:
+      case Inherited.From(_, _, _, members, _) => members.filter(_.name.show == name).map(Printer.member)
+      case Inherited.NotRead(_)                => Chunk.empty
 
   /** The ancestors listing a member named `name`, once per member. */
   private def owning(inherited: Chunk[Inherited], name: String): Chunk[String] =
