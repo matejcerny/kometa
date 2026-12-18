@@ -35,10 +35,12 @@ class IntCodec extends Codec[Int]:
 trait Timer:
   def sleep(duration: scala.concurrent.duration.Duration): Unit = ()
   def rename(to: String): Unit = ()
+  def schedule(task: Object { type A = Int; type B = String }): Unit = ()
 
 class JavaTimer extends Timer:
   def sleep(duration: java.time.Duration): Unit = ()
   override def rename(to: java.lang.String): Unit = ()
+  override def schedule(task: Object { type B = String; type A = Int }): Unit = ()
 
 class Version(val number: Int) extends Ordered[Version]:
   def compare(that: Version): Int = number - that.number
@@ -46,6 +48,8 @@ class Version(val number: Int) extends Ordered[Version]:
 trait Mapper[A]:
   def mapped[B, B1](f: A => B, g: B => B1): List[B1] = Nil
   def shadowed[A](value: A): A = value
+  type Pair[B] = (A, B)
+  trait Paired[B] extends Mapper[(A, B)]
 
 class Box[A, B] extends Mapper[Map[A, B]]
 
@@ -57,6 +61,12 @@ class Sized(size: Int) extends Shown:
   override def toString(): String = size.toString
 
 case object Single
+
+trait Fluent:
+  def next: this.type = this
+
+object Item extends Fluent:
+  def self: this.type = this
 
 trait Outer:
   trait Inner:
@@ -72,3 +82,11 @@ object Builders extends BuilderImpl:
 trait BuilderImpl:
   self: Builders.type =>
   class FromSelf extends Source
+
+trait Nests:
+  trait Nested:
+    def nested: Int = 1
+
+object Companion extends Nests
+
+trait Companion extends Companion.Nested

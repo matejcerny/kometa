@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "kometa": {
-      "command": "~/dev/oss/kometa/target/out/jvm/scala-3.9.0/kometa-server/universal/stage/bin/kometa",
+      "command": "~/dev/oss/kometa/target/out/jvm/scala-3.10.1/kometa-server/universal/stage/bin/kometa",
       "args": ["--workspace", ".", "--lazy-sbt-start"],
       "env": {
         "JAVA_HOME": "/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home"

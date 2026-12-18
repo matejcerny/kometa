@@ -203,6 +203,15 @@ class MembersTest extends Test[Any]:
       assert(owning(fromVersion, "compare").isEmpty, listed(fromVersion).toString)
       assert(owning(fromVersion, "<") == Chunk("scala.math.Ordered"), listed(fromVersion).toString)
 
+  "an object's `this.type` prints as its singleton type, declared or inherited" in:
+    for
+      module <- classpath
+      item <- own(fixtures, "kometa/tasty/fixture/Item.tasty", "kometa.tasty.fixture.Item")
+      inherited <- Members.inherited(item.owners.head, "kometa.tasty.fixture.Item", module, limit = 30)
+    yield
+      assert(item.owners.map(shown) == Chunk(Chunk("def self: Item.type")), item.owners.map(shown).toString)
+      assert(listed(inherited) == Chunk("kometa.tasty.fixture.Fluent: def next: Item.type"), listed(inherited).toString)
+
   "the cap lists the nearest ancestors' members and counts the ones it cuts" in:
     for
       module <- classpath
@@ -286,7 +295,7 @@ class MembersTest extends Test[Any]:
       assert(fills.headOption.contains("override def fill[A](n: Int)(elem: => A): Chunk[A]"), fills.toString)
       assert(fills.contains("def fill[A](n1: Int, n2: Int)(elem: => A): Chunk[Chunk[A]]"), fills.toString)
 
-  "a method's type parameter named like a type substituted into it is renamed; one only shadowing stays" in:
+  "a type parameter named like a type substituted into it is renamed; one only shadowing stays" in:
     for
       module <- classpath
       box <- own(fixtures, "kometa/tasty/fixture/Box.tasty", "kometa.tasty.fixture.Box")
@@ -296,7 +305,8 @@ class MembersTest extends Test[Any]:
       assert(
         listed(inherited) == Chunk(
           "kometa.tasty.fixture.Mapper: def mapped[B2, B1](f: Map[A, B] => B2, g: B2 => B1): List[B1]; " +
-            "def shadowed[A](value: A): A"
+            "def shadowed[A](value: A): A; type Pair[B1] = (Map[A, B], B1); " +
+            "trait Paired[B1] extends Object, Mapper[(Map[A, B], B1)]"
         ),
         listed(inherited).toString
       )
@@ -310,10 +320,17 @@ class MembersTest extends Test[Any]:
       fromStack <- Members.inherited(stack.owners.head, "kometa.tasty.fixture.Stack", module, limit = 30)
       fromCrate <- Members.inherited(crate.owners.head, "kometa.tasty.fixture.Crate", module, limit = 30)
       fromMixed <- Members.inherited(mixed.owners.head, "kometa.tasty.fixture.Mixed", module, limit = 30)
+      lists <- own(fixtures, "kometa/tasty/fixture/Lists.tasty", "kometa.tasty.fixture.Lists")
+      fromLists <- Members.inherited(lists.owners.head, "kometa.tasty.fixture.Lists", module, limit = 30)
     yield
-      val items = Chunk(fromStack, fromCrate, fromMixed).flatMap(declarations(_, "items"))
+      val items = Chunk(fromStack, fromCrate, fromMixed, fromLists).flatMap(declarations(_, "items"))
       assert(
-        items == Chunk("def items: Stack[A]", "def items: Stack[Int]", "def items: Pile[Int] & Row[Int]"),
+        items == Chunk(
+          "def items: Stack[A]",
+          "def items: Stack[Int]",
+          "def items: Pile[Int] & Row[Int]",
+          "def items: List[String]"
+        ),
         items.toString
       )
 
@@ -455,6 +472,16 @@ class MembersTest extends Test[Any]:
       assert(parents.contains("scala.collection.MapOps.GenKeySet"), listed(inheritedKeySet).toString)
       val notRead = inheritedKeySet.collect { case Inherited.NotRead(parent) => parent }
       assert(notRead.isEmpty, notRead.toString)
+
+  "a parent nested in its companion's ancestor reads from the object: `trait Companion extends Companion.Nested`" in:
+    for
+      module <- classpath
+      companion <- own(fixtures, "kometa/tasty/fixture/Companion.tasty", "kometa.tasty.fixture.Companion")
+      inherited <- Members.inherited(companion.owners.head, "kometa.tasty.fixture.Companion", module, limit = 30)
+    yield assert(
+      listed(inherited) == Chunk("kometa.tasty.fixture.Nests.Nested: def nested: Int"),
+      listed(inherited).toString
+    )
 
   "a parent written as an applied type lambda, `([T] =>> NumericRange[T])[T]`, reads as the class it applies" in:
     for

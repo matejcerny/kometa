@@ -13,7 +13,13 @@ import tastyquery.Symbols.{
   TypeMemberSymbol,
   TypeParamSymbol
 }
-import tastyquery.{ Constants as QueryConstants, Names as QueryNames, Trees as QueryTrees, Types as QueryTypes }
+import tastyquery.{
+  ClassTypeParams,
+  Constants as QueryConstants,
+  Names as QueryNames,
+  Trees as QueryTrees,
+  Types as QueryTypes
+}
 
 /** Converts tasty-query's symbols and types to the tasty module's domain, as its reader would decode them. */
 object TastyQueryAdapter:
@@ -22,16 +28,7 @@ object TastyQueryAdapter:
   /** `symbol` with `seen` applied to its types; a class's members are as declared. */
   private def member(symbol: TermOrTypeSymbol, seen: QueryTypes.Type => QueryTypes.Type)(using Context): Member =
     symbol match
-      case cls: ClassSymbol =>
-        Member.Class(
-          name(cls.name),
-          modifiers(cls),
-          Chunk.from(cls.typeParams).map(typeParam(_, seen)),
-          Chunk.from(cls.parents).map(parent => tpe(seen(parent))),
-          Maybe.fromOption(cls.givenSelfType).map(self => tpe(seen(self))),
-          Chunk.from(cls.declarations).map(member),
-          line = Absent
-        )
+      case cls: ClassSymbol             => classMember(cls, seen)
       case typeMember: TypeMemberSymbol =>
         val rhs = typeMember.tree.fold(bounds(typeMember.declaredBounds, seen))(tree => definition(tree.rhs, seen))
         Member.TypeDef(name(typeMember.name), modifiers(typeMember), rhs, line = Absent)
@@ -40,8 +37,19 @@ object TastyQueryAdapter:
       case typeParam: TypeParamSymbol =>
         Member.TypeDef(name(typeParam.name), Set.empty, Type.Unknown(0), line = Absent)
 
-  /** `symbol` as its subclass `site` sees it, with `site`'s type arguments; a term's method type parameters named like
-    * a type they bring in are renamed to the first free `<name><n>`, `n` from 1.
+  private def classMember(cls: ClassSymbol, seen: QueryTypes.Type => QueryTypes.Type)(using Context): Member.Class =
+    Member.Class(
+      name(cls.name),
+      modifiers(cls),
+      Chunk.from(cls.typeParams).map(typeParam(_, seen)),
+      Chunk.from(cls.parents).map(parent => tpe(seen(parent))),
+      Maybe.fromOption(cls.givenSelfType).map(self => tpe(seen(self))),
+      Chunk.from(cls.declarations).map(member),
+      line = Absent
+    )
+
+  /** `symbol` as its subclass `site` sees it, with `site`'s type arguments; a term's method type parameters or a
+    * class's type parameters named like a type they bring in are renamed to the first free `<name><n>`, `n` from 1.
     */
   def seenFrom(symbol: TermOrTypeSymbol, site: ClassSymbol)(using Context): Member = symbol match
     case term: TermSymbol =>
@@ -49,7 +57,28 @@ object TastyQueryAdapter:
       val seenMember = termMember(term, seen)
       val broughtIn = prefixedNames(seenMember) -- prefixedNames(termMember(term, term.declaredType))
       if broughtIn.isEmpty then seenMember else termMember(term, uncaptured(seen, broughtIn, typeNames(seenMember)))
-    case other => member(other, _.asSeenFrom(site.thisType, other.owner))
+    case cls: ClassSymbol => seenClass(cls, site)
+    case other            => member(other, _.asSeenFrom(site.thisType, other.owner))
+
+  private def seenClass(cls: ClassSymbol, site: ClassSymbol)(using Context): Member.Class =
+    def seen(tpe: QueryTypes.Type): QueryTypes.Type = tpe.asSeenFrom(site.thisType, cls.owner)
+    val params = cls.typeParams
+    def renamed(paramNames: List[QueryNames.TypeName], seen: QueryTypes.Type => QueryTypes.Type): Member.Class =
+      val refs = paramNames.map(QueryTypes.TypeRef(cls.thisType, _))
+      val renamedClass = classMember(cls, tpe => seen(ClassTypeParams.substitute(tpe, params, refs)))
+      val renamedParams =
+        renamedClass.typeParams.zip(paramNames).map((param, paramName) => param.copy(name = name(paramName)))
+      renamedClass.copy(typeParams = renamedParams)
+    // Placeholders tell its own type parameters from same-named ones `site` brings in.
+    val placeholders = params.map(param => QueryNames.typeName(s"<${param.name}>"))
+    val seenPlaceholders = renamed(placeholders, seen)
+    val broughtIn = typeNames(seenPlaceholders) -- typeNames(renamed(placeholders, identity))
+    val own = params.map(param => name(param.name))
+    if !own.exists(broughtIn.contains) then classMember(cls, seen)
+    else
+      val (paramNames, _) = freshNames(params.map(_.name), broughtIn, used = typeNames(seenPlaceholders) ++ own)
+      renamed(paramNames, seen)
+  end seenClass
 
   /** A class parameter's alias is a method too, but its tree is a val's. */
   private def termMember(term: TermSymbol, methodic: QueryTypes.TypeOrMethodic): Member =
@@ -72,20 +101,30 @@ object TastyQueryAdapter:
         renamed => uncaptured(method.instantiate(renamed.paramRefs), broughtIn, used)
       )
     case poly: QueryTypes.PolyType =>
-      val (paramNames, taken) = poly.paramNames.foldLeft((List.empty[QueryNames.TypeName], used)):
-        case ((paramNames, taken), paramName) if broughtIn.contains(name(paramName)) =>
-          val fresh = Iterator
-            .from(1)
-            .map(number => s"${name(paramName).show}$number")
-            .filterNot(candidate => taken.contains(Name.Simple(candidate)))
-            .next()
-          (paramNames :+ QueryNames.typeName(fresh), taken + Name.Simple(fresh))
-        case ((paramNames, taken), paramName) => (paramNames :+ paramName, taken)
+      val (paramNames, taken) = freshNames(poly.paramNames, broughtIn, used)
       QueryTypes.PolyType(paramNames)(
         renamed => poly.instantiateParamTypeBounds(renamed.paramRefs),
         renamed => uncaptured(poly.instantiate(renamed.paramRefs), broughtIn, taken)
       )
     case value: QueryTypes.Type => value
+
+  /** `paramNames`, those in `broughtIn` renamed to the first `<name><n>` not in `used`, `n` from 1; with `used` and the
+    * new names.
+    */
+  private def freshNames(
+      paramNames: List[QueryNames.TypeName],
+      broughtIn: Set[Name],
+      used: Set[Name]
+  ): (List[QueryNames.TypeName], Set[Name]) =
+    paramNames.foldLeft((List.empty[QueryNames.TypeName], used)):
+      case ((paramNames, taken), paramName) if broughtIn.contains(name(paramName)) =>
+        val fresh = Iterator
+          .from(1)
+          .map(number => s"${name(paramName).show}$number")
+          .filterNot(candidate => taken.contains(Name.Simple(candidate)))
+          .next()
+        (paramNames :+ QueryNames.typeName(fresh), taken + Name.Simple(fresh))
+      case ((paramNames, taken), paramName) => (paramNames :+ paramName, taken)
 
   /** The types `member` refers to through a prefix, by name. */
   private def prefixedNames(member: Member): Set[Name] =
@@ -113,7 +152,7 @@ object TastyQueryAdapter:
         case ParamClause.Terms(_)      => Chunk.empty
     case _ => Chunk.empty
 
-  /** The types a refinement's or a term's declaration holds. */
+  /** The types a refinement's, a term's or a class's declaration holds. */
   private def memberTypes(member: Member): Chunk[Type] = member match
     case Member.DefDef(_, _, clauses, result, _) =>
       clauses.flatMap {
@@ -122,7 +161,7 @@ object TastyQueryAdapter:
       } :+ result
     case Member.ValDef(_, _, valueType, _) => Chunk(valueType)
     case Member.TypeDef(_, _, rhs, _)      => Chunk(rhs)
-    case _: Member.Class                   => Chunk.empty
+    case cls: Member.Class                 => cls.typeParams.map(_.bounds) ++ cls.parents
 
   /** `tpe` and the types in it, except in prefixes. */
   private def parts(tpe: Type): Chunk[Type] =

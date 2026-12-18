@@ -17,6 +17,13 @@ class Crate extends Stack[Int]
 
 class Mixed extends Pile[Int], Row[Int]
 
+trait Wide extends Shelf[Int, List[Any]]
+
+trait Narrow extends Shelf[Int, List[String]]
+
+// The same class with a narrower type argument is the narrower view.
+class Lists extends Wide, Narrow
+
 trait Coll[+A]
 
 trait Bag[+A] extends Coll[A]

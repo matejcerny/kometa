@@ -70,10 +70,11 @@ object Printer:
     case Type.TypeRef(Type.TermRef(Type.NoPrefix, term), name) => s"${term.show}.${name.show}"
     case Type.TypeRef(prefix @ (Type.Applied(_, _) | Type.Refined(_, _)), name) =>
       s"${within(prefix, Precedence.Simple)}#${name.show}"
-    case Type.TypeRef(_, name)                => name.show
-    case Type.TermRef(_, name)                => s"${name.show}.type"
-    case Type.This(cls)                       => s"${this.tpe(cls)}.this.type"
-    case Type.Applied(constructor, arguments) =>
+    case Type.TypeRef(_, name)                              => name.show
+    case Type.TermRef(_, name)                              => s"${name.show}.type"
+    case Type.This(Type.TypeRef(_, name: Name.ObjectClass)) => s"${name.underlying.show}.type"
+    case Type.This(cls)                                     => s"${this.tpe(cls)}.this.type"
+    case Type.Applied(constructor, arguments)               =>
       s"${within(constructor, Precedence.Simple)}[${arguments.map(this.tpe).mkString(", ")}]"
     case Type.Bounds(low, high)            => s"?${bounds(low, high)}"
     case Type.Lambda(parameters, result)   => s"${typeParams(parameters)} =>> ${this.tpe(result)}"

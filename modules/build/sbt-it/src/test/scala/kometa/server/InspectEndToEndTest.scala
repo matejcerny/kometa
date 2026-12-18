@@ -156,11 +156,11 @@ abstract class InspectEndToEndTest(sbtVersion: String) extends Test[Any]:
         // 3.10's Ordered.scala has one more line above compareTo.
         val compareToLine = if scalaVersion == "3.9.0" then 103 else 104
         s"""  Inherited from scala.math.Ordered  // scala-library:$scalaVersion scala/math/Ordered.scala:62
-           |    def <(that: A): Boolean  // line 85
-           |    def >(that: A): Boolean  // line 91
-           |    def <=(that: A): Boolean  // line 94
-           |    def >=(that: A): Boolean  // line 97
-           |    def compareTo(that: A): Int  // line $compareToLine
+           |    def <(that: Version): Boolean  // line 85
+           |    def >(that: Version): Boolean  // line 91
+           |    def <=(that: Version): Boolean  // line 94
+           |    def >=(that: Version): Boolean  // line 97
+           |    def compareTo(that: Version): Int  // line $compareToLine
            |  Not read, no .tasty file: java.lang.Comparable""".stripMargin
     s"""$packageName.Version from .tasty, module $packageName.
        |class Version extends Object, Ordered[Version]  // $path:3
