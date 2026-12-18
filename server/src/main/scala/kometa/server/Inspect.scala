@@ -33,7 +33,7 @@ private[server] object Inspect:
     McpHandler.toolRaw[Input](
       name = "inspect",
       description =
-        "Shows what a class, trait, object, enum or type declares and inherits, with signatures and lines: constructors, every overload, the companion's members, an opaque type's extensions. Reads the .tasty files of the last compile; without them, lists the definitions in its sources and says what's missing.",
+        "Show type signatures, inherited and companion members. Falls back to source without compiled metadata.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       Kyo

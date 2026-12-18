@@ -11,11 +11,7 @@ private[server] object Format:
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
       name = "format",
-      description = "Formats files with the build's sbt-scalafmt, in one sbt run per innermost workspace holding " +
-        "them (scope files), or a workspace's root project, the projects it aggregates and the sbt build files " +
-        "(scope all). Lists the files it changed: re-read them before editing. Files .scalafmt.conf excludes stay " +
-        "as they are. " +
-        Compile.startsSbt,
+      description = "Run Scalafmt. Re-read changed files before editing.",
       annotations = Compile.annotations
     ): input =>
       target(input) match

@@ -14,14 +14,10 @@ private[server] object Compile:
   private[server] val annotations =
     ToolAnnotations(readOnlyHint = Present(false), destructiveHint = Present(false), idempotentHint = Present(true))
 
-  private[server] val startsSbt = "Starts the workspace's sbt when it isn't running."
-
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
       name = "compile",
-      description = "Compiles the module holding a file, in the innermost workspace holding it (scope file), " +
-        "one module (scope module), or every module of a workspace but the sbt build (scope all); " +
-        s"platform narrows each. $startsSbt",
+      description = "Compile selected modules, excluding the sbt build itself. Starts sbt if needed.",
       annotations = annotations
     ): input =>
       BuildTool.request(input) match

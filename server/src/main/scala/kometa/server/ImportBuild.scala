@@ -9,8 +9,7 @@ private[server] object ImportBuild:
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
       name = "import-build",
-      description =
-        "Reloads a workspace's sbt build, e.g. after a change to build.sbt or project/. Starts the workspace's sbt when it isn't running.",
+      description = "Reload the sbt build after build changes.",
       annotations =
         ToolAnnotations(readOnlyHint = Present(false), destructiveHint = Present(false), idempotentHint = Present(true))
     ): input =>

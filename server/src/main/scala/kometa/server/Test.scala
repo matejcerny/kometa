@@ -31,9 +31,7 @@ private[server] object Test:
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
       name = "test",
-      description = "Compiles, then runs the tests of a file (scope file), one module (scope module), or every " +
-        "module of a workspace (scope all), in test modules only; platform narrows each. Reruns every test, " +
-        s"passed before or not. ${Compile.startsSbt}",
+      description = "Compile and rerun tests. Use test modules, e.g. `server-test`. Starts sbt if needed.",
       annotations = Compile.annotations
     ): input =>
       BuildTool.request(input) match

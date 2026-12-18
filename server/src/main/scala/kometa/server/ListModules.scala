@@ -10,8 +10,7 @@ private[server] object ListModules:
   def handler(workspaces: Workspaces)(using Frame): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
       name = "list-modules",
-      description =
-        "Lists a workspace's modules (build targets) and their platforms. Starts the workspace's sbt when it isn't running.",
+      description = "List workspace modules and platforms.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       BuildTool.withBuild(workspaces, input.workspace)((workspace, _) => workspace.listing.modules.map(reply))

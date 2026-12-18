@@ -7,19 +7,11 @@ private[server] object BuildToolInput:
   val DefaultLimit = 10
 
 private[server] final case class BuildToolInput(
-    @doc("file: the module holding path. module: one module. all: every module of a workspace.")
-    scope: String,
-    @doc("For scope file. Absolute, or relative to Kometa's working folder.") path: Maybe[String] = Absent,
-    @doc("For scopes module and all. Name or path of the workspace; omit when there is only one.")
-    workspace: Maybe[String] = Absent,
-    @doc(
-      "For scope module. Module name, as list-modules shows it. With platform, a name without a platform suffix " +
-        "is a base name: core with JS is coreJS."
-    ) module: Maybe[String] = Absent,
-    @doc(
-      "For every scope. Only the modules of this platform: JVM, JS or Native. Without it, a file shared across " +
-        "platforms uses its JVM module."
-    ) platform: Maybe[String] = Absent,
-    @doc("For every scope. Most messages to show, errors first.") limit: Int = BuildToolInput.DefaultLimit,
-    @doc("For every scope. Show messages in full instead of cut at 2,000 characters.") fullMessages: Boolean = false
+    @doc("`file`: module containing `path`; `module`: one module; `all`: workspace modules.") scope: String,
+    @doc("For `file`. Absolute or relative to Kometa's working directory.") path: Maybe[String] = Absent,
+    @doc("For `module` or `all`. Name or path; omit if only one.") workspace: Maybe[String] = Absent,
+    @doc("For `module`. Use a listed name or base name with `platform`.") module: Maybe[String] = Absent,
+    @doc("JVM, JS, or Native. Shared files default to JVM.") platform: Maybe[String] = Absent,
+    @doc("Max messages, errors first.") limit: Int = BuildToolInput.DefaultLimit,
+    @doc("Disable 2,000-character truncation.") fullMessages: Boolean = false
 ) derives Schema
