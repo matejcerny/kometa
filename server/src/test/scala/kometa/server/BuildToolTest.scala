@@ -2,7 +2,7 @@ package kometa.server
 
 import kometa.domain.{ Module as Listed, ModuleId, ModuleName, Platform, ScalaVersion }
 import kometa.sbt.domain.{ BuildTargetId, Target }
-import kometa.server.domain.{ BuildToolInput, Request, Target as ToolTarget, WorkspaceName }
+import kometa.server.domain.{ BuildToolInput, Request, Target as ToolTarget }
 import kyo.*
 import kyo.test.*
 
@@ -32,24 +32,18 @@ class BuildToolTest extends Test[Any]:
     val named = BuildTool.request(
       BuildToolInput(scope = "module", workspace = Present("work"), module = Present("core"), platform = Present("js"))
     )
-    val all =
-      BuildTool.request(BuildToolInput(scope = "all", workspace = Present("work"), platform = Present("NATIVE")))
+    val all = BuildTool.request(BuildToolInput(scope = "all", platform = Present("NATIVE")))
     assert(
       file == Right(Request(ToolTarget.File("A.scala"), platform = Absent)) &&
-        named == Right(Request(ToolTarget.Named(WorkspaceName("work"), ModuleName("core")), Present(Platform.Js))) &&
-        all == Right(Request(ToolTarget.All(WorkspaceName("work")), Present(Platform.Native))),
+        named == Right(Request(ToolTarget.Named(Present("work"), ModuleName("core")), Present(Platform.Js))) &&
+        all == Right(Request(ToolTarget.All(workspace = Absent), Present(Platform.Native))),
       s"$file\n$named\n$all"
     )
 
   "a field the scope needs but is missing is an error naming it" in:
     val file = BuildTool.request(BuildToolInput(scope = "file"))
-    val named = BuildTool.request(BuildToolInput(scope = "module", workspace = Present("work")))
-    val all = BuildTool.request(BuildToolInput(scope = "all"))
-    assert(
-      file == Left("Scope file needs path.") && named == Left("Scope module needs module.") &&
-        all == Left("Scope all needs workspace."),
-      s"$file\n$named\n$all"
-    )
+    val named = BuildTool.request(BuildToolInput(scope = "module"))
+    assert(file == Left("Scope file needs path.") && named == Left("Scope module needs module."), s"$file\n$named")
 
   "a field the scope doesn't take is an error naming it" in:
     val file = BuildTool.request(BuildToolInput(scope = "file", path = Present("A.scala"), module = Present("core")))

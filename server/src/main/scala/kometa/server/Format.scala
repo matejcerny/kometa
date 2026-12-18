@@ -15,7 +15,7 @@ private[server] object Format:
         "them (scope files), or a workspace's root project, the projects it aggregates and the sbt build files " +
         "(scope all). Lists the files it changed: re-read them before editing. Files .scalafmt.conf excludes stay " +
         "as they are. " +
-        s"${Compile.startsSbt}\n${workspaces.listing}",
+        Compile.startsSbt,
       annotations = Compile.annotations
     ): input =>
       target(input) match
@@ -39,10 +39,7 @@ private[server] object Format:
           _ <- Either.cond(input.workspace.isEmpty, (), "Scope files takes no workspace.")
         yield FormatTarget.Files(input.paths)
       case "all" =>
-        for
-          workspace <- input.workspace.toOption.toRight("Scope all needs workspace.")
-          _ <- Either.cond(input.paths.isEmpty, (), "Scope all takes no paths.")
-        yield FormatTarget.All(workspace)
+        Either.cond(input.paths.isEmpty, FormatTarget.All(input.workspace), "Scope all takes no paths.")
       case other => Left(s"Unknown scope: $other. Known: files, all.")
 
   /** The files that changed, then what went wrong in each workspace; an error when no workspace's format ran. */

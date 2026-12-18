@@ -33,7 +33,7 @@ private[server] object Test:
       name = "test",
       description = "Compiles, then runs the tests of a file (scope file), one module (scope module), or every " +
         "module of a workspace (scope all), in test modules only; platform narrows each. Reruns every test, " +
-        s"passed before or not. ${Compile.startsSbt}\n${workspaces.listing}",
+        s"passed before or not. ${Compile.startsSbt}",
       annotations = Compile.annotations
     ): input =>
       BuildTool.request(input) match
@@ -50,7 +50,7 @@ private[server] object Test:
                 case Present(owner) => ToolOutcome.error(s"$file is in ${owner.name}, not a test module.")
                 case Absent         => ToolOutcome.error(BuildTool.noModule(workspace, file, platform))
         case Right(Request(Target.Named(name, module), platform)) =>
-          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val testing = workspace.testing
             testing.modules.map: modules =>
               val selected = BuildTool
@@ -66,7 +66,7 @@ private[server] object Test:
                   )
               testOrFail(testing, progress, selected.map(everyTest), input)
         case Right(Request(Target.All(name), platform)) =>
-          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val testing = workspace.testing
             testing.modules.map: modules =>
               val selected = testModules(modules, platform)

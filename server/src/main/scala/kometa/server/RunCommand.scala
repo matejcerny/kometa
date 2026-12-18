@@ -14,7 +14,7 @@ private[server] object RunCommand:
       description = "Runs an sbt command line in a workspace, as typed at sbt's prompt, and shows whether it " +
         "worked, the errors sbt logged and the compile diagnostics. Use compile and test to compile and test. " +
         "Refuses exit, shutdown, reboot, set, session, reload and watch mode (~). A command reading keyboard " +
-        s"input waits until the call is cancelled. ${Compile.startsSbt}\n${workspaces.listing}",
+        s"input waits until the call is cancelled. ${Compile.startsSbt}",
       annotations =
         ToolAnnotations(readOnlyHint = Present(false), destructiveHint = Present(true), idempotentHint = Present(false))
     ): input =>

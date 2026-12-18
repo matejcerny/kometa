@@ -11,7 +11,7 @@ private[server] object ListModules:
     McpHandler.toolRaw[Input](
       name = "list-modules",
       description =
-        s"Lists a workspace's modules (build targets) and their platforms. Starts the workspace's sbt when it isn't running.\n${workspaces.listing}",
+        "Lists a workspace's modules (build targets) and their platforms. Starts the workspace's sbt when it isn't running.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       BuildTool.withBuild(workspaces, input.workspace)((workspace, _) => workspace.listing.modules.map(reply))

@@ -20,7 +20,7 @@ private[server] object FindSymbol:
     McpHandler.toolRaw[Input](
       name = "find-symbol",
       description =
-        s"Finds definitions in the workspaces by name. Works before the build is loaded, also searching the dependencies' sources jars saved by the last launch; once it is loaded, also searches generated sources and the current sources jars, and skips Scala 2 modules. Jars still indexing are counted, not waited for.\n${workspaces.listing}",
+        "Finds definitions in the workspaces by name. Works before the build is loaded, also searching the dependencies' sources jars saved by the last launch; once it is loaded, also searches generated sources and the current sources jars, and skips Scala 2 modules. Jars still indexing are counted, not waited for.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       Kyo

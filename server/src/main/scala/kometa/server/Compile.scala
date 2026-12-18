@@ -21,7 +21,7 @@ private[server] object Compile:
       name = "compile",
       description = "Compiles the module holding a file, in the innermost workspace holding it (scope file), " +
         "one module (scope module), or every module of a workspace but the sbt build (scope all); " +
-        s"platform narrows each. $startsSbt\n${workspaces.listing}",
+        s"platform narrows each. $startsSbt",
       annotations = annotations
     ): input =>
       BuildTool.request(input) match
@@ -35,13 +35,13 @@ private[server] object Compile:
                 val selected = owner.map(Chunk(_)).toOption.toRight(BuildTool.noModule(workspace, file, platform))
                 compileOrFail(compilation, progress, selected, input)
         case Right(Request(Target.Named(name, module), platform)) =>
-          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val compilation = workspace.compilation
             compilation.modules.map(all =>
               compileOrFail(compilation, progress, BuildTool.named(all, module, platform), input)
             )
         case Right(Request(Target.All(name), platform)) =>
-          BuildTool.withBuild(workspaces, name.value): (workspace, progress) =>
+          BuildTool.withBuild(workspaces, name): (workspace, progress) =>
             val compilation = workspace.compilation
             compilation.modules.map(all =>
               compileOrFail(compilation, progress, BuildTool.ofPlatform(all, platform), input)

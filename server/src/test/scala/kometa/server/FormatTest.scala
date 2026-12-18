@@ -20,15 +20,15 @@ class FormatTest extends Test[Any]:
     )
     assert(targets == expected, targets.toString)
 
-  "scope all takes a workspace and no paths" in:
+  "scope all takes an optional workspace and no paths" in:
     val targets = Chunk(
       FormatInput(scope = "all", workspace = Present("kometa")),
       FormatInput(scope = "all"),
       FormatInput(scope = "all", paths = Chunk("A.scala"), workspace = Present("kometa"))
     ).map(Format.target)
     val expected = Chunk(
-      Right(FormatTarget.All("kometa")),
-      Left("Scope all needs workspace."),
+      Right(FormatTarget.All(Present("kometa"))),
+      Right(FormatTarget.All(workspace = Absent)),
       Left("Scope all takes no paths.")
     )
     assert(targets == expected, targets.toString)

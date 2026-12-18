@@ -1,22 +1,21 @@
 package kometa.server
 
 import kometa.domain.{ BuildFailure, Module, ModuleName, Named, Platform }
-import kometa.server.domain.{ BuildToolInput as Input, Request, Target, Workspace, WorkspaceName }
+import kometa.server.domain.{ BuildToolInput as Input, Request, Target, Workspace }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 
 /** Shared by the tools that talk to a workspace's sbt. */
 private[server] object BuildTool:
 
-  /** Runs `use` on the workspace named or at `nameOrPath`, reporting progress; build failures become tool errors. */
-  def withBuild(workspaces: Workspaces, nameOrPath: String)(
+  def withBuild(workspaces: Workspaces, nameOrPath: Maybe[String])(
       use: (Workspace, Progress) => ToolOutcome < (Async & Abort[BuildFailure])
   )(using Frame): ToolOutcome < Async =
     workspaces
-      .find(nameOrPath)
+      .select(nameOrPath)
       .map:
-        case Present(workspace) => building(workspace)(use(workspace, _))
-        case Absent             => ToolOutcome.error(workspaces.unknown(Chunk(nameOrPath)))
+        case Right(workspace) => building(workspace)(use(workspace, _))
+        case Left(problem)    => ToolOutcome.error(problem)
 
   /** Like `withBuild`, in the innermost workspace holding the file at `path`, given its real path. */
   def withBuildOf(workspaces: Workspaces, path: String)(
@@ -52,15 +51,11 @@ private[server] object BuildTool:
         yield Target.File(path)
       case "module" =>
         for
-          workspace <- needs("workspace", input.workspace)
           module <- needs("module", input.module)
           _ <- takesNo("path" -> input.path)
-        yield Target.Named(WorkspaceName(workspace), ModuleName(module))
+        yield Target.Named(input.workspace, ModuleName(module))
       case "all" =>
-        for
-          workspace <- needs("workspace", input.workspace)
-          _ <- takesNo("path" -> input.path, "module" -> input.module)
-        yield Target.All(WorkspaceName(workspace))
+        takesNo("path" -> input.path, "module" -> input.module).map(_ => Target.All(input.workspace))
       case other => Left(s"Unknown scope: $other. Known: file, module, all.")
     for
       selected <- target

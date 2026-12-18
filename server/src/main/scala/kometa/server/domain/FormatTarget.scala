@@ -4,4 +4,4 @@ import kyo.*
 
 private[server] enum FormatTarget derives CanEqual:
   case Files(paths: Chunk[String])
-  case All(workspace: String)
+  case All(workspace: Maybe[String])

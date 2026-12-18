@@ -1,8 +1,9 @@
 package kometa.server.domain
 
 import kometa.domain.ModuleName
+import kyo.Maybe
 
 private[server] enum Target:
   case File(path: String)
-  case Named(workspace: WorkspaceName, module: ModuleName)
-  case All(workspace: WorkspaceName)
+  case Named(workspace: Maybe[String], module: ModuleName)
+  case All(workspace: Maybe[String])

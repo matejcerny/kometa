@@ -10,7 +10,8 @@ private[server] final case class BuildToolInput(
     @doc("file: the module holding path. module: one module. all: every module of a workspace.")
     scope: String,
     @doc("For scope file. Absolute, or relative to Kometa's working folder.") path: Maybe[String] = Absent,
-    @doc("For scopes module and all. Name or path of the workspace.") workspace: Maybe[String] = Absent,
+    @doc("For scopes module and all. Name or path of the workspace; omit when there is only one.")
+    workspace: Maybe[String] = Absent,
     @doc(
       "For scope module. Module name, as list-modules shows it. With platform, a name without a platform suffix " +
         "is a base name: core with JS is coreJS."

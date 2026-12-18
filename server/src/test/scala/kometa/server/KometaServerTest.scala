@@ -96,21 +96,21 @@ class KometaServerTest extends Test[Any]:
         ),
         ListedTool(
           name = "list-modules",
-          inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
+          inputSchema = InputSchema(Map("workspace" -> optionalString), required = Chunk.empty),
           annotations = Annotations(readOnlyHint = true)
         ),
         ListedTool(name = "compile", inputSchema = scopedSchema, annotations = compileAnnotations),
         ListedTool(name = "test", inputSchema = scopedSchema, annotations = compileAnnotations),
         ListedTool(
           name = "import-build",
-          inputSchema = InputSchema(Map("workspace" -> Property("string")), required = Chunk("workspace")),
+          inputSchema = InputSchema(Map("workspace" -> optionalString), required = Chunk.empty),
           annotations = compileAnnotations
         ),
         ListedTool(
           name = "run-command",
           inputSchema = InputSchema(
-            Map("workspace" -> Property("string"), "command" -> Property("string")) ++ outputArguments,
-            required = Chunk("workspace", "command")
+            Map("workspace" -> optionalString, "command" -> Property("string")) ++ outputArguments,
+            required = Chunk("command")
           ),
           annotations =
             Annotations(readOnlyHint = false, destructiveHint = Present(true), idempotentHint = Present(false))
@@ -127,7 +127,7 @@ class KometaServerTest extends Test[Any]:
       assert(tools == Result.succeed(expected), s"$tools\n$output")
     end for
 
-  "every tool's description ends with every workspace's name and path" in:
+  "server instructions and tool descriptions do not list workspaces" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       first <- gitRepository
@@ -135,9 +135,47 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(first, second))))
     yield
       val descriptions = Json.decode[DescribedToolsReply](secondReply(output)).map(_.result.tools.map(_.description))
-      val listing = s"\nWorkspaces: ${first.name.getOrElse("")} ($first), ${second.name.getOrElse("")} ($second)."
-      val listed = descriptions.exists(all => all.nonEmpty && all.forall(_.endsWith(listing)))
-      assert(listed, s"$descriptions\n$output")
+      val workspaceNames = Chunk(first, second).map(path => path.name.getOrElse(path.toString))
+      assert(descriptions.exists(_.nonEmpty) && !workspaceNames.exists(output.stdOut.contains), output.toString)
+
+  private val callsWithoutWorkspace = Chunk(
+    ("list-modules", "{}"),
+    ("import-build", "{}"),
+    ("run-command", """{"command":"help"}"""),
+    ("compile", """{"scope":"module","module":"core"}"""),
+    ("compile", """{"scope":"all"}"""),
+    ("test", """{"scope":"module","module":"core"}"""),
+    ("test", """{"scope":"all"}"""),
+    ("format", """{"scope":"all"}""")
+  )
+
+  "tools use the only workspace when none is specified" in:
+    for
+      repository <- gitRepository.map(real)
+      message = s"Could not start sbt in $repository"
+      start: Workspaces.Start = path => Abort.fail(ConnectionFailed(s"Could not start sbt in $path"))
+      results <- Kyo.foreach(callsWithoutWorkspace): (tool, arguments) =>
+        Console
+          .withOut(Console.withIn(toolCall(tool, arguments))(serve(Chunk(repository), start)))
+          .map: (output, _) =>
+            val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+            val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
+            (tool, result, result == Result.succeed(expected))
+    yield assert(results.forall((_, _, matches) => matches), results.toString)
+
+  "tools list workspace names when there are several and none is specified" in:
+    for
+      first <- gitRepository
+      second <- gitRepository
+      listing = s"Workspaces: ${first.name.getOrElse("")}, ${second.name.getOrElse("")}."
+      results <- Kyo.foreach(callsWithoutWorkspace): (tool, arguments) =>
+        Console
+          .withOut(Console.withIn(toolCall(tool, arguments))(serve(Chunk(first, second))))
+          .map: (output, _) =>
+            val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+            val expected = ToolResult(Chunk(TextContent("text", s"Workspace is required. $listing")), isError = true)
+            (tool, result, result == Result.succeed(expected))
+    yield assert(results.forall((_, _, matches) => matches), results.toString)
 
   "find-symbol finds definitions in the workspace, by absolute path" in:
     for
@@ -319,7 +357,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", "Compiled: 0 errors, 0 warnings")), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "compile answers a file outside every workspace with the workspaces and their paths" in:
+  "compile answers a file outside every workspace with the workspace names" in:
     for
       repository <- gitRepository.map(real)
       outside <- Path.run(Path.tempDir("kometa-outside")).map(real)
@@ -330,7 +368,7 @@ class KometaServerTest extends Test[Any]:
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       val message =
-        s"$outside/A.scala is outside every workspace. Workspaces: ${repository.name.getOrElse("")} ($repository)."
+        s"$outside/A.scala is outside every workspace. Workspaces: ${repository.name.getOrElse("")}."
       val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
@@ -1234,7 +1272,8 @@ final private case class TextContent(`type`: String, text: String) derives Schem
 final private case class ToolsReply(result: ToolList) derives Schema
 final private case class ToolList(tools: Chunk[ListedTool]) derives Schema
 final private case class ListedTool(name: String, inputSchema: InputSchema, annotations: Annotations) derives Schema
-final private case class InputSchema(properties: Map[String, Property], required: Chunk[String]) derives Schema
+final private case class InputSchema(properties: Map[String, Property], required: Chunk[String] = Chunk.empty)
+    derives Schema
 final private case class Property(`type`: Maybe[String] = Absent, oneOf: Chunk[PropertyType] = Chunk.empty)
     derives Schema
 private object Property:

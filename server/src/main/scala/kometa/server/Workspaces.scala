@@ -26,13 +26,19 @@ final class Workspaces private (val all: Chunk[Workspace]):
           RealPath.of(Path(nameOrPath)).map(real => Maybe.fromOption(all.find(_.path == real)))
         )
 
+  private[server] def select(nameOrPath: Maybe[String])(using Frame): Either[String, Workspace] < Sync =
+    nameOrPath match
+      case Present(name) => find(name).map(_.toRight(unknown(Chunk(name))))
+      case Absent        =>
+        if all.size == 1 then Right(all.head)
+        else Left(s"Workspace is required. $listing")
+
   /** The error for names `find` doesn't know. */
   def unknown(namesOrPaths: Chunk[String]): String =
     s"Unknown workspaces: ${namesOrPaths.mkString(", ")}. Known: ${all.map(_.name).mkString(", ")}."
 
-  /** The line every tool description ends with. */
   def listing: String =
-    s"Workspaces: ${all.map(workspace => s"${workspace.name} (${workspace.path})").mkString(", ")}."
+    s"Workspaces: ${all.map(_.name).mkString(", ")}."
 end Workspaces
 
 object Workspaces:
