@@ -13,7 +13,7 @@ object FakeSbtServer:
   /** What it does for a command line: run `arrived`, push `notifications` (method, JSON params), wait `hold`, run
     * `beforeReply`, then reply with JSON, or with an error's code and message. `after` follows the reply in the same
     * write, as sbt 1 sends the next command's. With `untilCancelled`, runs as sbt's task, replying only once a
-    * `sbt/cancelRequest` cancels it.
+    * `sbt/cancelRequest` cancels it, which runs `onCancel` before answering.
     */
   final case class Run(
       notifications: Chunk[(String, String)],
@@ -22,7 +22,8 @@ object FakeSbtServer:
       after: Chunk[(String, String)] = Chunk.empty,
       beforeReply: Unit < Async = Kyo.unit,
       arrived: Unit < Async = Kyo.unit,
-      untilCancelled: Boolean = false
+      untilCancelled: Boolean = false,
+      onCancel: Unit < Async = Kyo.unit
   )
 
   /** A reply without notifications. */
@@ -83,8 +84,8 @@ object FakeSbtServer:
           )(listener => Sync.Unsafe.defer(listener.close()))
           .map(_.port)
 
-  /** sbt's running task: its request's connection and ID, and the latch its cancellation releases. */
-  private type Running = (Connection, JsonRpcId, Latch)
+  /** sbt's running task: its request's connection and ID, and what cancels it. */
+  private type Running = (Connection, JsonRpcId, Unit < Async)
 
   /** Points `workspace`'s `project/target/active.json` at `socket`. */
   def activeJson(workspace: Path, socket: Path)(using Frame): Unit < (Sync & Abort[BuildFailure]) =
@@ -142,8 +143,9 @@ object FakeSbtServer:
             cancelled <- Latch.init(if run.untilCancelled then 1 else 0)
             // Registered before `arrived`, which may prompt the cancellation.
             _ <- context.requestId match
-              case Present(id) if run.untilCancelled => running.set(Present((connection, id, cancelled)))
-              case _                                 => Kyo.unit
+              case Present(id) if run.untilCancelled =>
+                running.set(Present((connection, id, run.onCancel.andThen(cancelled.release))))
+              case _ => Kyo.unit
             _ <- run.arrived
             server <- handler.get
             _ <- Kyo.foreachDiscard(run.notifications): (method, params) =>
@@ -168,9 +170,9 @@ object FakeSbtServer:
   ): JsonRpcRoute[?, ?, ?] =
     JsonRpcRoute.request[CancelRequestParams, Structure.Value]("sbt/cancelRequest"): (params, _) =>
       running.get.map:
-        case Present((owner, id, cancelled))
+        case Present((owner, id, cancelTask))
             if id == JsonRpcId(params.id) || (params.id == "__CancelAll" && owner == connection) =>
-          cancelled.release.andThen(json("""{"status":"Task cancelled"}"""))
+          cancelTask.andThen(json("""{"status":"Task cancelled"}"""))
         case _ => Abort.fail(JsonRpcCustomError(-32800, "Task ID not matched"))
 
   /** Releases `closed` when the client closes the connection, and writes a reply together with `trailing`. */

@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scalafmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sbt --server 'scalafmtSbtCheck; scalafmtCheckAll'
+
+  test-jvm:
+    needs: scalafmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - name: Memory log
+        run: (while sleep 30; do free -m | awk 'NR==2 {print strftime("%T"), $3 "M used of", $2 "M"}'; done) > /tmp/memory.log &
+      - name: Unit tests
+        timeout-minutes: 20
+        run: >-
+          sbt --server 'core/test;
+          langScala3/test;
+          tasty/test;
+          tastyOracle/test;
+          buildApi/test;
+          buildSbt/test;
+          server/test'
+      # A separate sbt, which frees the unit tests' heap before the tests boot sbt servers.
+      - name: End-to-end tests
+        timeout-minutes: 30
+        run: sbt --server buildSbtIt/test
+      - name: Diagnostics
+        if: failure()
+        run: tail -n 40 /tmp/memory.log; ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-200
+
+  test-native-unit:
+    needs: scalafmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev libunwind-dev libssl-dev
+      - name: Memory log
+        run: (while sleep 30; do free -m | awk 'NR==2 {print strftime("%T"), $3 "M used of", $2 "M"}'; done) > /tmp/memory.log &
+      - name: Unit tests
+        timeout-minutes: 30
+        run: >-
+          sbt --server -J-Xmx6G 'coreNative/test;
+          langScala3Native/test;
+          tastyNative/test;
+          buildApiNative/test;
+          buildSbtNative/test;
+          serverNative/test'
+      - name: Diagnostics
+        if: failure() || cancelled()
+        run: tail -n 40 /tmp/memory.log; ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-200
+
+  test-native-e2e:
+    needs: scalafmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev libunwind-dev libssl-dev
+      - name: End-to-end tests
+        timeout-minutes: 40
+        env:
+          # The Native test binary grew past 11 GB; the cap forces it to collect.
+          GC_MAXIMUM_HEAP_SIZE: 8g
+        # One test process per suite: the second inspect suite in one process ran out of heap.
+        # The memory log is in the step so it streams live; the runner may die before Diagnostics.
+        run: |
+          (while sleep 15; do free -m | awk 'NR==2 {print strftime("%T"), $3 "M used of", $2 "M"}'; ps -eo rss,args --sort=-rss | head -n 4 | cut -c 1-150; done) &
+          sbt --server -J-Xmx3G 'testEachSuite buildSbtItNative'
+      - name: Diagnostics
+        if: failure() || cancelled()
+        run: ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-200

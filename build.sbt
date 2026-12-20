@@ -30,12 +30,17 @@ lazy val nativeSettings = Seq(
 Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
 
 addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll")
-addCommandAlias("testAll", "test; buildSbtIt/test; buildSbtItNative/test")
+addCommandAlias("testAll", "test; buildSbtIt/test; testEachSuite buildSbtItNative")
+
+// Scala Native runs every suite of a project in one process, so one suite's heap is not freed for the next.
+commands += Command.single("testEachSuite"): (state, projectId) =>
+  val (stateAfter, suiteNames) = Project.extract(state).runTask(LocalProject(projectId) / Test / definedTestNames, state)
+  suiteNames.toList.sorted.map(suiteName => s"$projectId/testOnly $suiteName") ::: stateAfter
 
 lazy val root = project
   .in(file("."))
   .aggregate(
-    (Seq(core, langScala3, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) :+ LocalProject(tastyOracle.id))*
+    (Seq(core, langScala3, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) :+ LocalProject(tastyOracle.id)) *
   )
   .settings(name := "kometa", publish / skip := true)
 
@@ -133,7 +138,8 @@ lazy val buildSbtIt = (projectMatrix in file("modules/build/sbt-it"))
     libraryDependencies ++= Seq(kyoTestApi, kyoTestRunner)
   )
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
-  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
+  // Each suite boots sbt servers; run them one at a time to limit memory.
+  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings :+ (Test / parallelExecution := false))
 
 lazy val server = (projectMatrix in file("server"))
   .dependsOn(

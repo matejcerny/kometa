@@ -480,8 +480,9 @@ final class SbtServerBuild(
           case _                                            => ()
       case JsonRpcNotification("build/logMessage", Present(params), _) =>
         Structure.decode[LogMessageParams](params) match
-          case Result.Success(LogMessageParams(1, message)) if !message.contains('\n') && !tally.matches(message) =>
-            loggedErrors.updateAndGet(_.append(message)).unit
+          case Result.Success(LogMessageParams(1, message)) if !message.contains('\n') =>
+            val plain = Colors.strip(message)
+            if tally.matches(plain) then Kyo.unit else loggedErrors.updateAndGet(_.append(plain)).unit
           case _ => ()
       case _ => store.record(envelope)
 

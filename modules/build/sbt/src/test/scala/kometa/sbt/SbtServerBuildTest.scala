@@ -283,8 +283,9 @@ class SbtServerBuildTest extends Test[Any]:
         )
         assert(result == Result.succeed(expected) && messages == Chunk("Compiling lib"), s"$result $messages")
 
-  "a failed task fails the command with sbt's message, which isn't also a logged error".ignoredOnNativeMac in:
-    val run = Run(Chunk(log(failure), log("Own error")), reply = Left(-32603 -> failure))
+  "a failed task fails the command with sbt's message, which isn't also a logged error, even colored".ignoredOnNativeMac in:
+    val colored = "(lib / Compile / \\u001b[31mcompileIncremental\\u001b[0m) Compilation failed"
+    val run = Run(Chunk(log(colored), log("Own error")), reply = Left(-32603 -> failure))
     withSbt(Map("lib/compile" -> run)): workspace =>
       Abort
         .run[BuildFailure](build(workspace).runCommand("lib/compile", onProgress = _ => ()))
@@ -307,9 +308,9 @@ class SbtServerBuildTest extends Test[Any]:
       run = Run(
         Chunk.empty,
         reply = Left(-32603 -> "Task cancelled"),
-        beforeReply = cancelled.release,
         arrived = arrived.release,
-        untilCancelled = true
+        untilCancelled = true,
+        onCancel = cancelled.release
       )
       result <- withSbt(Map("lib/ask" -> run)): workspace =>
         Scope.run:
@@ -329,9 +330,9 @@ class SbtServerBuildTest extends Test[Any]:
       running = Run(
         Chunk.empty,
         reply = Right(done),
-        beforeReply = cancelled.release,
         arrived = started.release,
-        untilCancelled = true
+        untilCancelled = true,
+        onCancel = cancelled.release
       )
       waiting = Run(Chunk.empty, reply = Right(done), hold = 1.minute, arrived = queued.release)
       result <- withSbt(Map("lib/run" -> running, "lib/ask" -> waiting)): workspace =>

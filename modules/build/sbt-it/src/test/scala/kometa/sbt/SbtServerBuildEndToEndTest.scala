@@ -37,8 +37,8 @@ class Sbt2ServerBuildEndToEndTest
   * reload's message.
   */
 abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String) extends Test[Any]:
-  // Each test boots its own sbt server.
-  override def config: RunConfig = super.config.sequential
+  // Each test boots its own sbt server; booting several at once overloads the CI runner.
+  override def config: RunConfig = super.config.sequential.globallySequential(true)
 
   private val buildSbt =
     "ThisBuild / scalaVersion := \"3.9.0\"\n\nlazy val lib = project\n\n" +
