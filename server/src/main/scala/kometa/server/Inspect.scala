@@ -1,8 +1,18 @@
 package kometa.server
 
-import kometa.domain.{ Definition, Kind, Location, ModuleClasspath, ModuleName, ParseError, Platform, SourceLine }
+import kometa.domain.{
+  Definition,
+  DefinitionName,
+  Kind,
+  Location,
+  ModuleClasspath,
+  ModuleName,
+  ParseError,
+  Platform,
+  SourceLine
+}
 import kometa.server.domain.{ DependencyMatches, Indexed, InspectInput as Input, Workspace }
-import kometa.tasty.domain.{ Inherited, Member, Modifier, OwnMembers }
+import kometa.tasty.domain.{ Inherited, Member, Modifier, OwnMembers, Owner }
 import kometa.tasty.{ Lookup, Members, Printer }
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
@@ -22,6 +32,23 @@ private[server] object Inspect:
   /** What `candidate`'s `.tasty` file declares, as `module` compiles against it. */
   final private case class Compiled(module: ModuleClasspath, candidate: Candidate, own: OwnMembers)
 
+  /** The type `typeName` names, whole or only its members named `member`. */
+  private enum Query:
+    def typeName: String
+
+    case WholeType(typeName: String)
+    case OneMember(typeName: String, member: String)
+
+  /** An owner, and what it inherits or why that could not be read. */
+  private type Listed = (Owner, Either[String, Chunk[Inherited]])
+
+  /** An owner's definition in one source file, and the definitions nested directly in it there. */
+  final private case class SourceOwner(
+      definition: Definition,
+      constructors: Chunk[Definition],
+      members: Chunk[Definition]
+  )
+
   /** Why an answer comes from sources. */
   private enum Fallback:
     case NotLoaded, NotCompiled
@@ -33,7 +60,8 @@ private[server] object Inspect:
     McpHandler.toolRaw[Input](
       name = "inspect",
       description =
-        "Show type signatures, inherited and companion members. Falls back to source without compiled metadata.",
+        "Show type signatures, inherited and companion members, or one member's, e.g. kyo.Chunk.map. Falls back " +
+          "to source without compiled metadata.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
       Kyo
@@ -72,15 +100,20 @@ private[server] object Inspect:
       case _ => Chunk.empty
     val pool = workspaceCandidates ++ dependencies.definitions.map(Candidate(_, modules))
     val definitions = pool.map(_.definition)
-    val names = Lookup
-      .named(definitions.filter(definition => inspectedKinds.contains(definition.kind)), input.name)
-      .map(_.name)
-      .distinct
+    val types = definitions.filter(definition => inspectedKinds.contains(definition.kind))
+    def typesNamed(name: String): Chunk[DefinitionName] = Lookup.named(types, name).map(_.name).distinct
+    val (query, names) =
+      val asType = typesNamed(input.name)
+      val dot = input.name.lastIndexOf('.')
+      if asType.nonEmpty || dot < 0 then (Query.WholeType(input.name), asType)
+      else
+        val owner = input.name.take(dot)
+        val member = input.name.drop(dot + 1)
+        (Query.OneMember(owner, member), if member.isEmpty then Chunk.empty else typesNamed(owner))
     if skipped.nonEmpty && skipped.size == searched.size then ToolOutcome.error(skipped.mkString("\n"))
     else if names.isEmpty then
-      ToolOutcome.error(
-        (s"""No class, trait, object, enum or type is named "${input.name}".""" +: notes).mkString("\n")
-      )
+      val missing = s"""No class, trait, object, enum or type, nor a member of one, is named "${input.name}"."""
+      ToolOutcome.error((missing +: notes).mkString("\n"))
     else if names.size > 1 then
       val listed = definitions
         .filter(definition => inspectedKinds.contains(definition.kind) && names.contains(definition.name))
@@ -88,7 +121,7 @@ private[server] object Inspect:
         .map: definition =>
           val shown = FindSymbol.place(definition.location, definition.line, copies = Chunk.empty)
           s"${FindSymbol.kindName(definition.kind)}  ${definition.name}  $shown"
-      val header = s""""${input.name}" names several definitions; call inspect with a full name:"""
+      val header = s""""${query.typeName}" names several definitions; call inspect with a full name:"""
       ToolOutcome.error(((header +: listed) ++ notes).mkString("\n"))
     else
       val fullName = names.head
@@ -97,22 +130,37 @@ private[server] object Inspect:
           inspectedKinds.contains(candidate.definition.kind) && candidate.definition.name == fullName
         )
         .distinctBy(_.definition)
+      // A requested member may be private or compiler-generated, e.g. a case class's `copy`.
+      val (limit, includeHidden) = query match
+        case Query.WholeType(_) => (input.limit, false)
+        case _: Query.OneMember => (Int.MaxValue, true)
       ordered(modules, input.module) match
         case Left(problem) => ToolOutcome.error(problem)
         case Right(order)  =>
           def fallback(reason: Fallback): ToolOutcome =
-            val lines = fromSources(fullName.value, candidates, definitions, reason, input.module)
-            ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
-          recovered(compiled(order, candidates, fullName.value)).map:
+            val owners = fromSources(fullName.value, candidates, definitions, includeHidden)
+            val header = because(reason, candidates.head.definition.location, input.module)
+            answerFromSources(query, fullName.value, owners, header, notes)
+          recovered(compiled(order, candidates, fullName.value, includeHidden)).map:
             case Left(message)    => fallback(Fallback.Unreadable(message))
             case Right(maybeRead) =>
               maybeRead.fold[ToolOutcome < Sync](
                 fallback(if candidates.head.modules.isEmpty then Fallback.NotLoaded else Fallback.NotCompiled)
               ): found =>
-                inherited(found, fullName.value, input.limit).map: groups =>
-                  val located = parentLocations(groups, definitions)
-                  val lines = fromTasty(fullName.value, found, groups, located)
-                  ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
+                def shown(name: String, owners: Chunk[Listed]): ToolOutcome =
+                  val located = parentLocations(owners.map(_._2), definitions)
+                  ToolOutcome.ok(McpContent.Text((fromTasty(name, found, owners, located) ++ notes).mkString("\n")))
+                inherited(found, fullName.value, limit, includeHidden).map: groups =>
+                  val owners = found.own.owners.zip(groups)
+                  query match
+                    case Query.WholeType(_)         => shown(fullName.value, owners)
+                    case Query.OneMember(_, member) =>
+                      val matched = matching(owners, member)
+                      val kept = matched.filter((owner, inherited) =>
+                        owner.members.nonEmpty || inherited.fold(_ => true, _.nonEmpty)
+                      )
+                      if matched.exists(hasMatch) then shown(s"${fullName.value}.$member", kept)
+                      else ToolOutcome.error((noMember(fullName.value, member, owners) ++ notes).mkString("\n"))
       end match
     end if
   end reply
@@ -128,31 +176,47 @@ private[server] object Inspect:
         Right(modules.sortBy(classpath => classpath.module.platform != Platform.Jvm || classpath.module.isTest))
 
   /** The first module, in `order`, with a `.tasty` file declaring `fullName` for one of `candidates`, paired with the
-    * candidate in the file it was compiled from when there is one.
+    * candidate in the file it was compiled from when there is one; the module compiling that file instead when it's in
+    * `order`.
     */
-  private def compiled(order: Chunk[ModuleClasspath], candidates: Chunk[Candidate], fullName: String)(using
-      Frame
-  ): Maybe[Compiled] < (Sync & Abort[FileSystemException | ParseError]) =
+  private def compiled(
+      order: Chunk[ModuleClasspath],
+      candidates: Chunk[Candidate],
+      fullName: String,
+      includeHidden: Boolean
+  )(using Frame): Maybe[Compiled] < (Sync & Abort[FileSystemException | ParseError]) =
     Kyo.findFirst(order): module =>
       val held = candidates.filter(_.modules.contains(module))
       Kyo
-        .findFirst(held)(read(module, _, fullName).map(_.filter(found => compiledFrom(found.candidate, found.own))))
+        .findFirst(held)(
+          read(order, module, _, fullName, includeHidden).map(
+            _.filter(found => compiledFrom(found.candidate, found.own))
+          )
+        )
         .map:
-          case Absent  => Kyo.findFirst(held)(read(module, _, fullName))
+          case Absent  => Kyo.findFirst(held)(read(order, module, _, fullName, includeHidden))
           case matched => matched
 
-  /** What `candidate`'s `.tasty` file in `module` declares, when it declares `fullName`. */
-  private def read(module: ModuleClasspath, candidate: Candidate, fullName: String)(using
-      Frame
-  ): Maybe[Compiled] < (Sync & Abort[FileSystemException | ParseError]) =
+  /** What `candidate`'s `.tasty` file in `module` declares, when it declares `fullName`, from the module in `order`
+    * whose class folder holds the file, else from `module`.
+    */
+  private def read(
+      order: Chunk[ModuleClasspath],
+      module: ModuleClasspath,
+      candidate: Candidate,
+      fullName: String,
+      includeHidden: Boolean
+  )(using Frame): Maybe[Compiled] < (Sync & Abort[FileSystemException | ParseError]) =
     Lookup
       .file(candidate.definition, module)
       .map:
         case Absent         => Absent
         case Present(found) =>
           Abort
-            .get(Members.own(found.file, fullName))
-            .map(own => Maybe.when(own.owners.nonEmpty)(Compiled(module, candidate, own)))
+            .get(Members.own(found.file, fullName, includeHidden))
+            .map: own =>
+              val compiling = order.find(_.classFolder == found.root).getOrElse(module)
+              Maybe.when(own.owners.nonEmpty)(Compiled(compiling, candidate, own))
 
   private def compiledFrom(candidate: Candidate, own: OwnMembers): Boolean =
     sameFile(candidate.definition.location, own.sourcePath)
@@ -164,10 +228,12 @@ private[server] object Inspect:
     case _: Location.Dependency => true
 
   /** Each owner's inherited members, or why they could not be read; `fullName` names them. */
-  private def inherited(found: Compiled, fullName: String, limit: Int)(using
+  private def inherited(found: Compiled, fullName: String, limit: Int, includeHidden: Boolean)(using
       Frame
   ): Chunk[Either[String, Chunk[Inherited]]] < Sync =
-    Kyo.foreach(found.own.owners)(owner => recovered(Members.inherited(owner, fullName, found.module, limit)))
+    Kyo.foreach(found.own.owners)(owner =>
+      recovered(Members.inherited(owner, fullName, found.module, limit, includeHidden))
+    )
 
   private def recovered[A](read: A < (Sync & Abort[FileSystemException | ParseError]))(using
       Frame
@@ -176,6 +242,59 @@ private[server] object Inspect:
       case error: ParseError          => Left(error.message)
       case error: FileSystemException => Left(error.getMessage)
     Abort.recover[FileSystemException | ParseError](failed)(read.map(Right(_)))
+
+  /** `owners` with only their own and inherited members named `name`, their constructors left out. */
+  private def matching(owners: Chunk[Listed], name: String): Chunk[Listed] =
+    owners.map: (owner, inherited) =>
+      val groups = inherited.map(_.flatMap:
+        case from: Inherited.From =>
+          Chunk(from.copy(members = from.members.filter(named(_, name)))).filter(_.members.nonEmpty)
+        case notRead: Inherited.NotRead => Chunk(notRead))
+      (owner.copy(constructors = Chunk.empty, members = owner.members.filter(named(_, name))), groups)
+
+  private def named(member: Member, name: String): Boolean = Printer.simpleName(member.name) == name
+
+  private def hasMatch(listed: Listed): Boolean =
+    val (owner, inherited) = listed
+    owner.members.nonEmpty || inherited.exists(_.exists:
+      case _: Inherited.From    => true
+      case _: Inherited.NotRead => false)
+
+  /** That `owner` has no member `name`, its members' names close to it, and the ancestors that weren't read. */
+  private def noMember(owner: String, name: String, owners: Chunk[Listed]): Chunk[String] =
+    val groups = owners.flatMap((_, inherited) => inherited.getOrElse(Chunk.empty))
+    val names = owners.flatMap((owner, _) => owner.members) ++ groups.flatMap:
+      case Inherited.From(_, _, _, members, _) => members
+      case Inherited.NotRead(_)                => Chunk.empty
+    val notRead = groups.collect { case Inherited.NotRead(parent) => parent }.distinct
+    val notReadLine =
+      if notRead.isEmpty then Chunk.empty else Chunk(s"Not read, no .tasty file: ${notRead.mkString(", ")}")
+    val failed = owners.flatMap((_, inherited) => inherited.left.toOption).distinct
+    (s"""$owner has no member named "$name".${closeNames(
+        name,
+        names.map(member => Printer.simpleName(member.name))
+      )}""" +: notReadLine) ++
+      failed.map(message => s"Could not read inherited members: $message")
+
+  /** A sentence naming `names` within a third of `name`'s length in edits, at least one, ignoring case. */
+  private def closeNames(name: String, names: Chunk[String]): String =
+    val allowed = (name.length / 3).max(1)
+    val suggested = names.distinct
+      .map(candidate => candidate -> distance(candidate.toLowerCase, name.toLowerCase))
+      .filter((_, edits) => edits <= allowed)
+      .sortBy((_, edits) => edits)
+      .map((candidate, _) => candidate)
+    if suggested.isEmpty then "" else s" Close names: ${suggested.mkString(", ")}."
+
+  /** The fewest insertions, deletions and substitutions turning `from` into `to`. */
+  private def distance(from: String, to: String): Int =
+    val last = from.zipWithIndex.foldLeft(Vector.range(0, to.length + 1)):
+      case (previous, (fromChar, row)) =>
+        to.zipWithIndex.foldLeft(Vector(row + 1)):
+          case (current, (toChar, column)) =>
+            val substitution = previous(column) + (if fromChar == toChar then 0 else 1)
+            current :+ substitution.min(previous(column + 1) + 1).min(current(column) + 1)
+    last(to.length)
 
   /** Where each read ancestor's source is, by name and root, from the index. */
   private def parentLocations(
@@ -211,14 +330,13 @@ private[server] object Inspect:
   end parentLocations
 
   private def fromTasty(
-      fullName: String,
+      name: String,
       found: Compiled,
-      groups: Chunk[Either[String, Chunk[Inherited]]],
+      owners: Chunk[Listed],
       located: Map[(String, Path), String]
   ): Chunk[String] =
-    val header = s"$fullName from .tasty, module ${found.module.module.name}."
-    val owners = found.own.owners
-      .zip(groups)
+    val header = s"$name from .tasty, module ${found.module.module.name}."
+    val lines = owners
       .flatMap: (owner, inherited) =>
         val definition = found.candidate.definition
         val line = owner.definition.line.getOrElse(definition.line)
@@ -226,7 +344,7 @@ private[server] object Inspect:
           s"${shown(owner.definition)}  // ${FindSymbol.place(definition.location, line, copies = Chunk.empty)}"
         head +: (section("Constructors:", owner.constructors) ++ section("Members:", owner.members) ++
           inheritedLines(inherited, located))
-    header +: owners
+    header +: lines
   end fromTasty
 
   private def inheritedLines(
@@ -255,49 +373,83 @@ private[server] object Inspect:
     val tag = if member.modifiers.contains(Modifier.Deprecated) then "@deprecated " else ""
     tag + Printer.member(member)
 
+  /** `query` answered from `owners`, the source definitions of `fullName`, read for the reason `header` gives. */
+  private def answerFromSources(
+      query: Query,
+      fullName: String,
+      owners: Chunk[SourceOwner],
+      header: String,
+      notes: Chunk[String]
+  ): ToolOutcome =
+    def shown(name: String, kept: Chunk[SourceOwner]): ToolOutcome =
+      val lines = s"$name from sources: $header" +: kept.flatMap(sourceLines)
+      ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
+    query match
+      case Query.WholeType(_)         => shown(fullName, owners)
+      case Query.OneMember(_, member) =>
+        val memberName = s"$fullName.$member"
+        val matched = owners
+          .map(owner =>
+            owner.copy(constructors = Chunk.empty, members = owner.members.filter(_.name.value == memberName))
+          )
+          .filter(_.members.nonEmpty)
+        if matched.nonEmpty then shown(memberName, matched)
+        else
+          val declared = owners.flatMap(_.members).map(_.name.value.stripPrefix(s"$fullName."))
+          val lines = Chunk(
+            s"""$fullName declares no member named "$member".${closeNames(member, declared)}""",
+            s"Searched sources only: $header"
+          )
+          ToolOutcome.error((lines ++ notes).mkString("\n"))
+    end match
+  end answerFromSources
+
   /** Every workspace file defining `fullName`, as the index doesn't know their modules; else the first candidate's. */
   private def fromSources(
       fullName: String,
       candidates: Chunk[Candidate],
       definitions: Chunk[Definition],
-      reason: Fallback,
-      module: Maybe[String]
-  ): Chunk[String] =
+      includeHidden: Boolean
+  ): Chunk[SourceOwner] =
     val first = candidates.head.definition.location
-    val locations = candidates
+    candidates
       .map(_.definition.location)
       .distinct
       .filter:
         case _: Location.Workspace => true
         case dependency            => dependency == first
-    val ownerLines = locations.flatMap(fileLines(fullName, _, candidates, definitions))
-    s"$fullName from sources: ${because(reason, first, module)}" +: ownerLines
-  end fromSources
+      .flatMap(fileOwners(fullName, _, candidates, definitions, includeHidden))
 
   /** The definitions in `location` nested directly in `fullName`, each under the nearest owner above it: the class's
-    * apart from its companion's.
+    * apart from its companion's; private ones only when `includeHidden`.
     */
-  private def fileLines(
+  private def fileOwners(
       fullName: String,
       location: Location,
       candidates: Chunk[Candidate],
-      definitions: Chunk[Definition]
-  ): Chunk[String] =
+      definitions: Chunk[Definition],
+      includeHidden: Boolean
+  ): Chunk[SourceOwner] =
     val owners = candidates.map(_.definition).filter(_.location == location).sortBy(_.line.value)
     val prefix = s"$fullName."
     val children = definitions
       .filter: definition =>
         val name = definition.name.value
         definition.location == location && name.startsWith(prefix) && !name.drop(prefix.length).contains('.') &&
-        privateModifier.findFirstIn(definition.signature.value).isEmpty
+        (includeHidden || privateModifier.findFirstIn(definition.signature.value).isEmpty)
       .distinct
     val byOwner =
       children.groupBy(child => owners.filter(_.line.value <= child.line.value).lastOption.getOrElse(owners.head))
-    owners.flatMap: owner =>
+    owners.map: owner =>
       val (constructors, members) = byOwner.getOrElse(owner, Chunk.empty).partition(_.name.value == s"${prefix}this")
-      val head = s"${owner.signature.value}  // ${FindSymbol.place(location, owner.line, copies = Chunk.empty)}"
-      head +: (sourceSection("Constructors:", constructors) ++ sourceSection("Members:", members))
-  end fileLines
+      SourceOwner(owner, constructors, members)
+  end fileOwners
+
+  private def sourceLines(owner: SourceOwner): Chunk[String] =
+    val definition = owner.definition
+    val place = FindSymbol.place(definition.location, definition.line, copies = Chunk.empty)
+    s"${definition.signature.value}  // $place" +:
+      (sourceSection("Constructors:", owner.constructors) ++ sourceSection("Members:", owner.members))
 
   private def sourceSection(title: String, definitions: Chunk[Definition]): Chunk[String] =
     if definitions.isEmpty then Chunk.empty
@@ -307,17 +459,20 @@ private[server] object Inspect:
   private def because(reason: Fallback, location: Location, module: Maybe[String]): String =
     val compileFirst = location match
       case Location.Workspace(path) =>
-        module.fold(s"Compile the module holding $path")(name => s"Compile module $name") + ", then call inspect again."
-      case _: Location.Dependency => "Call list-modules on its workspace, then inspect again."
+        s"compile the module holding $path, then call inspect again."
+      case _: Location.Dependency => "call list-modules on its workspace, then inspect again."
     reason match
-      case Fallback.NotLoaded   => s"the build's classpaths aren't loaded yet. $missing $compileFirst"
+      case Fallback.NotLoaded   => s"the build's classpaths aren't loaded yet. $missing ${compileFirst.capitalize}"
       case Fallback.NotCompiled =>
         val where = module.fold("no module's classpath holds")(name => s"module $name's classpath doesn't hold")
         location match
-          case _: Location.Workspace  => s"$where its .tasty file yet. $missing $compileFirst"
+          case _: Location.Workspace =>
+            module.fold(s"$where its .tasty file yet. $missing ${compileFirst.capitalize}"): _ =>
+              s"$where its .tasty file. $missing Retry without the module filter. If needed, $compileFirst"
           case _: Location.Dependency =>
             s"$where its .tasty file, as Java and Scala 2 jars have none. $missing There's no fuller answer."
       case Fallback.Unreadable(message) => s"its .tasty file could not be read: $message. $missing"
+  end because
 
   private def pendingLine(pendingJars: Int): Chunk[String] =
     if pendingJars == 0 then Chunk.empty

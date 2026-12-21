@@ -16,3 +16,11 @@ class Inspected(val size: Int) extends Named:
 
 object Inspected:
   def empty: Inspected = Inspected(0)
+
+/** Has compiler-generated members. */
+final case class Entry(key: String)
+
+trait Parent:
+  object Nested
+
+class Child extends Parent

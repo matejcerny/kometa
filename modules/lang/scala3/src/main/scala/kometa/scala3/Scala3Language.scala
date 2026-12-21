@@ -84,6 +84,32 @@ object Scala3Language extends LanguageModule:
     def withMembers(name: Name, kind: Kind, header: Tree, template: Template): List[Definition] =
       define(name, kind, header) :: members(name.value, template)
 
+    /** Like `withMembers`, with the constructor's fields: its `val`s, `var`s and a case class's first clause. */
+    def withFields(
+        name: Name,
+        kind: Kind,
+        header: Tree,
+        constructor: Ctor.Primary,
+        isCase: Boolean,
+        template: Template
+    ): List[Definition] =
+      val fields = constructor.paramClauses.toList.zipWithIndex.flatMap: (clause, index) =>
+        clause.values.flatMap: param =>
+          val mods = plain(param.mods)
+          val declared = mods.exists(mod => mod.is[Mod.ValParam] || mod.is[Mod.VarParam])
+          Option.when(declared || isCase && index == 0):
+            val kind = if mods.exists(_.is[Mod.VarParam]) then Kind.Var else Kind.Val
+            val header = param.copy(mods = if declared then mods else mods :+ Mod.ValParam(), default = None)
+            Definition(
+              DefinitionName(qualify(qualify(owner, name.value), param.name.value)),
+              kind,
+              location,
+              SourceLine(param.name.pos.startLine + 1),
+              Signature(signature(header))
+            )
+      define(name, kind, header) :: fields ++ members(name.value, template)
+    end withFields
+
     stat match
       case packageClause: Pkg =>
         packageClause.body.stats.flatMap(definitions(location, qualify(owner, packageName(packageClause.ref)), _))
@@ -96,14 +122,22 @@ object Scala3Language extends LanguageModule:
       case classDefinition: Defn.Class =>
         val header =
           classDefinition.copy(mods = plain(classDefinition.mods), templ = this.header(classDefinition.templ))
-        withMembers(classDefinition.name, Kind.Class, header, classDefinition.templ)
+        val isCase = classDefinition.mods.exists(_.is[Mod.Case])
+        withFields(classDefinition.name, Kind.Class, header, classDefinition.ctor, isCase, classDefinition.templ)
       case traitDefinition: Defn.Trait =>
         val header =
           traitDefinition.copy(mods = plain(traitDefinition.mods), templ = this.header(traitDefinition.templ))
-        withMembers(traitDefinition.name, Kind.Trait, header, traitDefinition.templ)
+        withFields(
+          traitDefinition.name,
+          Kind.Trait,
+          header,
+          traitDefinition.ctor,
+          isCase = false,
+          traitDefinition.templ
+        )
       case enumDefinition: Defn.Enum =>
         val header = enumDefinition.copy(mods = plain(enumDefinition.mods), templ = this.header(enumDefinition.templ))
-        withMembers(enumDefinition.name, Kind.Enum, header, enumDefinition.templ)
+        withFields(enumDefinition.name, Kind.Enum, header, enumDefinition.ctor, isCase = false, enumDefinition.templ)
       case enumCase: Defn.EnumCase =>
         val header = enumCase.copy(mods = plain(enumCase.mods), inits = enumCase.inits.map(withoutArguments))
         List(define(enumCase.name, Kind.EnumCase, header))

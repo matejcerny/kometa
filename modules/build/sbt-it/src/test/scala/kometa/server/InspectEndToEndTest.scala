@@ -181,6 +181,7 @@ abstract class InspectEndToEndTest(sbtVersion: String) extends Test[Any]:
     s"""uncompiled.Draft from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
        |class Draft(val title: String)  // $path:3
        |  Members:
+       |    val title: String  // line 3
        |    def words  // line 4
        |    def shout: String  // line 5""".stripMargin
 

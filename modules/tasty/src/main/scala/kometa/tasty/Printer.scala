@@ -271,7 +271,8 @@ object Printer:
     case Type.TypeRef(_, typeName) => typeName.show == name
     case _                         => false
 
-  private def simpleName(name: Name): String = name match
+  /** `name` as declarations show it: an object's without the trailing `$`. */
+  def simpleName(name: Name): String = name match
     case Name.ObjectClass(underlying) => underlying.show
     case other                        => other.show
 end Printer

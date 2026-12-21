@@ -162,7 +162,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       child <- own(fixtures, "kometa/tasty/fixture/Child.tasty", "kometa.tasty.fixture.Child")
-      inherited <- Members.inherited(child.owners.head, "kometa.tasty.fixture.Child", module, limit = 30)
+      inherited <- Members.inherited(
+        child.owners.head,
+        "kometa.tasty.fixture.Child",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       assert(
         listed(inherited) == Chunk(
@@ -183,9 +189,27 @@ class MembersTest extends Test[Any]:
       codec <- own(fixtures, "kometa/tasty/fixture/IntCodec.tasty", "kometa.tasty.fixture.IntCodec")
       timer <- own(fixtures, "kometa/tasty/fixture/JavaTimer.tasty", "kometa.tasty.fixture.JavaTimer")
       version <- own(fixtures, "kometa/tasty/fixture/Version.tasty", "kometa.tasty.fixture.Version")
-      fromCodec <- Members.inherited(codec.owners.head, "kometa.tasty.fixture.IntCodec", module, limit = 30)
-      fromTimer <- Members.inherited(timer.owners.head, "kometa.tasty.fixture.JavaTimer", module, limit = 30)
-      fromVersion <- Members.inherited(version.owners.head, "kometa.tasty.fixture.Version", module, limit = 30)
+      fromCodec <- Members.inherited(
+        codec.owners.head,
+        "kometa.tasty.fixture.IntCodec",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
+      fromTimer <- Members.inherited(
+        timer.owners.head,
+        "kometa.tasty.fixture.JavaTimer",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
+      fromVersion <- Members.inherited(
+        version.owners.head,
+        "kometa.tasty.fixture.Version",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       assert(
         listed(fromCodec) == Chunk(
@@ -207,7 +231,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       item <- own(fixtures, "kometa/tasty/fixture/Item.tasty", "kometa.tasty.fixture.Item")
-      inherited <- Members.inherited(item.owners.head, "kometa.tasty.fixture.Item", module, limit = 30)
+      inherited <- Members.inherited(
+        item.owners.head,
+        "kometa.tasty.fixture.Item",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       assert(item.owners.map(shown) == Chunk(Chunk("def self: Item.type")), item.owners.map(shown).toString)
       assert(listed(inherited) == Chunk("kometa.tasty.fixture.Fluent: def next: Item.type"), listed(inherited).toString)
@@ -216,8 +246,20 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       child <- own(fixtures, "kometa/tasty/fixture/Child.tasty", "kometa.tasty.fixture.Child")
-      three <- Members.inherited(child.owners.head, "kometa.tasty.fixture.Child", module, limit = 3)
-      one <- Members.inherited(child.owners.head, "kometa.tasty.fixture.Child", module, limit = 1)
+      three <- Members.inherited(
+        child.owners.head,
+        "kometa.tasty.fixture.Child",
+        module,
+        limit = 3,
+        includeHidden = false
+      )
+      one <- Members.inherited(
+        child.owners.head,
+        "kometa.tasty.fixture.Child",
+        module,
+        limit = 1,
+        includeHidden = false
+      )
     yield
       assert(
         listed(three) == Chunk(
@@ -241,8 +283,8 @@ class MembersTest extends Test[Any]:
       module <- classpath
       library <- testPath("KOMETA_SCALA_LIBRARY_JAR")
       chunk <- own("KOMETA_KYO_DATA_JAR", "kyo/Chunk.tasty", "kyo.Chunk")
-      capped <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = 30)
-      all <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = Int.MaxValue)
+      capped <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = 30, includeHidden = false)
+      all <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = Int.MaxValue, includeHidden = false)
     yield
       val parents = capped.map(parentName)
       assert(
@@ -273,8 +315,20 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       chunk <- own("KOMETA_KYO_DATA_JAR", "kyo/Chunk.tasty", "kyo.Chunk")
-      fromClass <- Members.inherited(chunk.owners.head, "kyo.Chunk", module, limit = Int.MaxValue)
-      fromCompanion <- Members.inherited(chunk.owners.last, "kyo.Chunk", module, limit = Int.MaxValue)
+      fromClass <- Members.inherited(
+        chunk.owners.head,
+        "kyo.Chunk",
+        module,
+        limit = Int.MaxValue,
+        includeHidden = false
+      )
+      fromCompanion <- Members.inherited(
+        chunk.owners.last,
+        "kyo.Chunk",
+        module,
+        limit = Int.MaxValue,
+        includeHidden = false
+      )
     yield
       // Chunk declares `map` and `filter`; `flatMap` and `filterNot` are declared returning `CC[B]` and `C`.
       val shown =
@@ -299,7 +353,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       box <- own(fixtures, "kometa/tasty/fixture/Box.tasty", "kometa.tasty.fixture.Box")
-      inherited <- Members.inherited(box.owners.head, "kometa.tasty.fixture.Box", module, limit = 30)
+      inherited <- Members.inherited(
+        box.owners.head,
+        "kometa.tasty.fixture.Box",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       // `B1` is taken by `mapped`'s own parameter.
       assert(
@@ -317,11 +377,35 @@ class MembersTest extends Test[Any]:
       stack <- own(fixtures, "kometa/tasty/fixture/Stack.tasty", "kometa.tasty.fixture.Stack")
       crate <- own(fixtures, "kometa/tasty/fixture/Crate.tasty", "kometa.tasty.fixture.Crate")
       mixed <- own(fixtures, "kometa/tasty/fixture/Mixed.tasty", "kometa.tasty.fixture.Mixed")
-      fromStack <- Members.inherited(stack.owners.head, "kometa.tasty.fixture.Stack", module, limit = 30)
-      fromCrate <- Members.inherited(crate.owners.head, "kometa.tasty.fixture.Crate", module, limit = 30)
-      fromMixed <- Members.inherited(mixed.owners.head, "kometa.tasty.fixture.Mixed", module, limit = 30)
+      fromStack <- Members.inherited(
+        stack.owners.head,
+        "kometa.tasty.fixture.Stack",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
+      fromCrate <- Members.inherited(
+        crate.owners.head,
+        "kometa.tasty.fixture.Crate",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
+      fromMixed <- Members.inherited(
+        mixed.owners.head,
+        "kometa.tasty.fixture.Mixed",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
       lists <- own(fixtures, "kometa/tasty/fixture/Lists.tasty", "kometa.tasty.fixture.Lists")
-      fromLists <- Members.inherited(lists.owners.head, "kometa.tasty.fixture.Lists", module, limit = 30)
+      fromLists <- Members.inherited(
+        lists.owners.head,
+        "kometa.tasty.fixture.Lists",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       val items = Chunk(fromStack, fromCrate, fromMixed, fromLists).flatMap(declarations(_, "items"))
       assert(
@@ -339,8 +423,20 @@ class MembersTest extends Test[Any]:
       module <- classpath
       bagOps <- own(fixtures, "kometa/tasty/fixture/BagOps.tasty", "kometa.tasty.fixture.BagOps")
       toteOps <- own(fixtures, "kometa/tasty/fixture/ToteOps.tasty", "kometa.tasty.fixture.ToteOps")
-      fromBagOps <- Members.inherited(bagOps.owners.head, "kometa.tasty.fixture.BagOps", module, limit = 30)
-      fromToteOps <- Members.inherited(toteOps.owners.head, "kometa.tasty.fixture.ToteOps", module, limit = 30)
+      fromBagOps <- Members.inherited(
+        bagOps.owners.head,
+        "kometa.tasty.fixture.BagOps",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
+      fromToteOps <- Members.inherited(
+        toteOps.owners.head,
+        "kometa.tasty.fixture.ToteOps",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       val rebuilt = Chunk(fromBagOps, fromToteOps).flatMap(declarations(_, "rebuilt"))
       assert(
@@ -352,7 +448,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       tidy <- own(fixtures, "kometa/tasty/fixture/Tidy.tasty", "kometa.tasty.fixture.Tidy")
-      inherited <- Members.inherited(tidy.owners.head, "kometa.tasty.fixture.Tidy", module, limit = 30)
+      inherited <- Members.inherited(
+        tidy.owners.head,
+        "kometa.tasty.fixture.Tidy",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield assert(
       listed(inherited) == Chunk("kometa.tasty.fixture.Shelf: def items: Pile[A] & Coll[A]"),
       listed(inherited).toString
@@ -362,7 +464,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       walker <- own(fixtures, "kometa/tasty/fixture/Tree.tasty", "kometa.tasty.fixture.Tree.Walker")
-      inherited <- Members.inherited(walker.owners.head, "kometa.tasty.fixture.Tree.Walker", module, limit = 30)
+      inherited <- Members.inherited(
+        walker.owners.head,
+        "kometa.tasty.fixture.Tree.Walker",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       val items = declarations(inherited, "items")
       assert(items == Chunk("def items: Node"), items.toString)
@@ -371,14 +479,26 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       sized <- own(fixtures, "kometa/tasty/fixture/Sized.tasty", "kometa.tasty.fixture.Sized")
-      inherited <- Members.inherited(sized.owners.head, "kometa.tasty.fixture.Sized", module, limit = 30)
+      inherited <- Members.inherited(
+        sized.owners.head,
+        "kometa.tasty.fixture.Sized",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield assert(listed(inherited) == Chunk("kometa.tasty.fixture.Shown: def size: Int"), listed(inherited).toString)
 
   "a method hides only one with as many type parameters: `MapOps.map[K2, V2]` keeps `IterableOps.map[B]`" in:
     for
       module <- classpath
       map <- own("KOMETA_SCALA_LIBRARY_JAR", "scala/collection/AbstractMap.tasty", "scala.collection.AbstractMap")
-      inherited <- Members.inherited(map.owners.head, "scala.collection.AbstractMap", module, limit = Int.MaxValue)
+      inherited <- Members.inherited(
+        map.owners.head,
+        "scala.collection.AbstractMap",
+        module,
+        limit = Int.MaxValue,
+        includeHidden = false
+      )
     yield assert(
       owning(inherited, "map") == Chunk("scala.collection.MapOps", "scala.collection.IterableOps"),
       owning(inherited, "map").toString
@@ -396,7 +516,8 @@ class MembersTest extends Test[Any]:
         bitSet.owners.head,
         "scala.collection.immutable.BitSet",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
     yield assert(
       owning(inherited, "zip") == Chunk("scala.collection.StrictOptimizedIterableOps"),
@@ -415,7 +536,8 @@ class MembersTest extends Test[Any]:
         buffer.owners.head,
         "scala.collection.mutable.ListBuffer",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
     yield assert(owning(inherited, "patchInPlace").isEmpty, owning(inherited, "patchInPlace").toString)
 
@@ -423,7 +545,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       impure <- own(fixtures, "kometa/tasty/fixture/Impure.tasty", "kometa.tasty.fixture.Impure")
-      inherited <- Members.inherited(impure.owners.head, "kometa.tasty.fixture.Impure", module, limit = 30)
+      inherited <- Members.inherited(
+        impure.owners.head,
+        "kometa.tasty.fixture.Impure",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       assert(inherited.map(parentName) == Chunk("scala.Function1"), listed(inherited).toString)
       assert(
@@ -445,19 +573,22 @@ class MembersTest extends Test[Any]:
         fromAncestor.owners.head,
         "kometa.tasty.fixture.Sub.FromAncestor",
         module,
-        limit = 30
+        limit = 30,
+        includeHidden = false
       )
       inheritedFromSelf <- Members.inherited(
         fromSelf.owners.head,
         "kometa.tasty.fixture.BuilderImpl.FromSelf",
         module,
-        limit = 30
+        limit = 30,
+        includeHidden = false
       )
       inheritedKeySet <- Members.inherited(
         keySet.owners.head,
         "scala.collection.SortedMapOps.KeySortedSet",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
     yield
       assert(
@@ -477,7 +608,13 @@ class MembersTest extends Test[Any]:
     for
       module <- classpath
       companion <- own(fixtures, "kometa/tasty/fixture/Companion.tasty", "kometa.tasty.fixture.Companion")
-      inherited <- Members.inherited(companion.owners.head, "kometa.tasty.fixture.Companion", module, limit = 30)
+      inherited <- Members.inherited(
+        companion.owners.head,
+        "kometa.tasty.fixture.Companion",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield assert(
       listed(inherited) == Chunk("kometa.tasty.fixture.Nests.Nested: def nested: Int"),
       listed(inherited).toString
@@ -500,13 +637,15 @@ class MembersTest extends Test[Any]:
         exclusive.owners.head,
         "scala.collection.immutable.NumericRange.Exclusive",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
       fromBooleanProp <- Members.inherited(
         booleanProp.owners.head,
         "scala.sys.BooleanProp.BooleanPropImpl",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
     yield
       assert(
@@ -532,13 +671,15 @@ class MembersTest extends Test[Any]:
         lazySet.owners.head,
         "scala.collection.immutable.SortedMapOps.LazyImmutableKeySortedSet",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
       fromKeySet <- Members.inherited(
         keySet.owners.head,
         "scala.collection.SortedMapOps.KeySortedSet",
         module,
-        limit = Int.MaxValue
+        limit = Int.MaxValue,
+        includeHidden = false
       )
     yield
       assert(declarations(fromLazySet, "head") == Chunk("def head: K"), declarations(fromLazySet, "head").toString)
@@ -555,7 +696,13 @@ class MembersTest extends Test[Any]:
         "scala/collection/mutable/StringBuilder.tasty",
         "scala.collection.mutable.StringBuilder"
       )
-      inherited <- Members.inherited(builder.owners.head, "scala.collection.mutable.StringBuilder", module, limit = 30)
+      inherited <- Members.inherited(
+        builder.owners.head,
+        "scala.collection.mutable.StringBuilder",
+        module,
+        limit = 30,
+        includeHidden = false
+      )
     yield
       val notRead = inherited.collect { case Inherited.NotRead(parent) => parent }
       assert(notRead == Chunk("java.lang.CharSequence", "java.lang.Cloneable"), notRead.toString)
@@ -575,13 +722,16 @@ class MembersTest extends Test[Any]:
       owners = located.owners.map(_ -> "kometa.tasty.fixture.Located") ++
         single.owners.map(_ -> "kometa.tasty.fixture.Single") ++
         meters.owners.map(_ -> "kometa.tasty.fixture.Meters")
-      inherited <- Kyo.foreach(owners)((owner, name) => Members.inherited(owner, name, module, limit = 30))
-      fromOption <- Members.inherited(option.owners.head, "scala.Option", module, limit = 30)
+      inherited <- Kyo.foreach(owners)((owner, name) =>
+        Members.inherited(owner, name, module, limit = 30, includeHidden = false)
+      )
+      fromOption <- Members.inherited(option.owners.head, "scala.Option", module, limit = 30, includeHidden = false)
       fromDurationInt <- Members.inherited(
         durationInt.owners.head,
         "scala.concurrent.duration.DurationInt",
         module,
-        limit = 30
+        limit = 30,
+        includeHidden = false
       )
     yield
       assert(owners.size == 5 && inherited.forall(_.isEmpty), inherited.toString)
@@ -598,7 +748,7 @@ class MembersTest extends Test[Any]:
     for
       root <- testPath(variable)
       file <- Tasty.read(root, entry)
-      own <- Abort.get(Members.own(file.getOrElse(fail(s"$entry is missing")), name))
+      own <- Abort.get(Members.own(file.getOrElse(fail(s"$entry is missing")), name, includeHidden = false))
     yield own
 
   private def shown(owner: Owner): Chunk[String] = owner.members.map(Printer.member)

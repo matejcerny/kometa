@@ -47,7 +47,7 @@ object DependencyIndex:
   final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]])
 
   /** Bump when an unchanged jar's outline changes. */
-  private val outlineVersion = OutlineVersion(2)
+  private val outlineVersion = OutlineVersion(3)
 
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")

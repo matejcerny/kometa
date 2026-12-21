@@ -47,9 +47,23 @@ class InspectTest extends Test[Any]:
       |
       |object Inspected:
       |  def empty: Inspected = Inspected(0)
+      |
+      |/** Has compiler-generated members. */
+      |final case class Entry(key: String)
+      |
+      |trait Parent:
+      |  object Nested
+      |
+      |class Child extends Parent
       |""".stripMargin
 
   private val noDependencies = DependencyMatches(Chunk.empty, pending = 0)
+
+  private val inheritedGreeting =
+    """kometa.server.fixture.Inspected.greeting from .tasty, module server-test.
+      |class Inspected extends Object, Named  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:8
+      |  Inherited from kometa.server.fixture.Named  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:4
+      |    def greeting: String  // line 6""".stripMargin
 
   "a compiled class shows its and its companion's members, then what it inherits, from .tasty" in:
     for
@@ -81,6 +95,113 @@ class InspectTest extends Test[Any]:
           |    def empty: Inspected  // line 18""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  "a member shows every overload under its owner" in:
+    compiledFixture("Inspected.add").map: outcome =>
+      val expected =
+        """kometa.server.fixture.Inspected.add from .tasty, module server-test.
+          |class Inspected extends Object, Named  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:8
+          |  Members:
+          |    def add(value: Int): Int  // line 12
+          |    def add(value: String): Int  // line 13""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "an inherited member shows under the ancestor declaring it" in:
+    compiledFixture("Inspected.greeting").map: outcome =>
+      assert(!outcome.isError && text(outcome) == inheritedGreeting, text(outcome))
+
+  "a companion's member shows under the object" in:
+    compiledFixture("Inspected.empty").map: outcome =>
+      val expected =
+        """kometa.server.fixture.Inspected.empty from .tasty, module server-test.
+          |object Inspected extends Object  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:17
+          |  Members:
+          |    def empty: Inspected  // line 18""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a compiler-generated member shows when asked for" in:
+    compiledFixture("Entry.copy").map: outcome =>
+      val expected =
+        """kometa.server.fixture.Entry.copy from .tasty, module server-test.
+          |final case class Entry extends Object, Product, Serializable  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:21
+          |  Members:
+          |    def copy(key: String = ...): Entry  // line 21""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a private member shows when asked for" in:
+    compiledFixture("Inspected.hidden").map: outcome =>
+      val expected =
+        """kometa.server.fixture.Inspected.hidden from .tasty, module server-test.
+          |class Inspected extends Object, Named  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:8
+          |  Members:
+          |    private val hidden: String  // line 15""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a class is read as the module compiling it, not one compiling against it" in:
+    for
+      definitions <- fixture
+      classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
+      dependent = ModuleClasspath(
+        Module(ModuleId("app"), ModuleName("app"), "app", Platform.Jvm, isSbtBuild = false, isTest = false),
+        Path("/repos/kometa/app/classes"),
+        Chunk(classes)
+      )
+      outcome <- Inspect.reply(
+        Chunk(searched(definitions, Chunk(dependent, classpath(classes, Chunk(classes))))),
+        noDependencies,
+        InspectInput("Inspected.name")
+      )
+    yield
+      val header = text(outcome).linesIterator.next()
+      assert(header == "kometa.server.fixture.Inspected.name from .tasty, module server-test.", text(outcome))
+
+  "an inherited object matches its name without the trailing $" in:
+    compiledFixture("Child.Nested").map: outcome =>
+      val expected =
+        """kometa.server.fixture.Child.Nested from .tasty, module server-test.
+          |class Child extends Object, Parent  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:26
+          |  Inherited from kometa.server.fixture.Parent  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:23
+          |    object Nested extends Object  // line 24""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "the limit doesn't cut a member's matches" in:
+    compiledFixture("Inspected.greeting", limit = 0).map: outcome =>
+      assert(!outcome.isError && text(outcome) == inheritedGreeting, text(outcome))
+
+  "an opaque type's member is its companion's extension" in:
+    inKyoData("kyo.Maybe.map", Chunk(("kyo.Maybe", Kind.Type), ("kyo.Maybe", Kind.Object))).map: outcome =>
+      val lines = text(outcome).linesIterator.toList
+      assert(
+        !outcome.isError && lines.head == "kyo.Maybe.map from .tasty, module server-test." &&
+          lines(1).startsWith("opaque type Maybe[+A]") && lines(2) == "  Members:" &&
+          lines.drop(3).nonEmpty &&
+          lines.drop(3).forall(line => line.startsWith("    extension ") && line.contains(" def map[")),
+        text(outcome)
+      )
+
+  "a nested type is inspected whole, not as its owner's member" in:
+    inKyoData("kyo.Chunk.Indexed", Chunk(("kyo.Chunk", Kind.Class), ("kyo.Chunk.Indexed", Kind.Class))).map: outcome =>
+      val lines = text(outcome).linesIterator.toList
+      assert(
+        !outcome.isError && lines.head == "kyo.Chunk.Indexed from .tasty, module server-test." &&
+          lines(1).startsWith("sealed abstract class Indexed[A]") && lines.exists(_.startsWith("object Indexed")),
+        text(outcome)
+      )
+
+  "a member the owner lacks is an error naming close ones" in:
+    compiledFixture("Inspected.ad").map: outcome =>
+      val expected = """kometa.server.fixture.Inspected has no member named "ad". Close names: add."""
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a name that is neither a type nor a type's member is an error" in:
+    compiledFixture("Missing.add").map: outcome =>
+      val expected = """No class, trait, object, enum or type, nor a member of one, is named "Missing.add"."""
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a name ending in a dot is an error" in:
+    compiledFixture("Inspected.").map: outcome =>
+      val expected = """No class, trait, object, enum or type, nor a member of one, is named "Inspected."."""
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
+
   "a class defined in several files is located in the one its .tasty file was compiled from" in:
     for
       copies <- Scala3Language.outline(Path("other/Inspected.scala"), fixtureText)
@@ -111,7 +232,7 @@ class InspectTest extends Test[Any]:
       val lines = text(outcome).linesIterator.toList
       val owners = lines.filter(line => line.startsWith("class ") || line.startsWith("object "))
       assert(
-        lines.head.endsWith("Compile module server-test, then call inspect again.") &&
+        lines.head.contains("Retry without the module filter.") &&
           owners.map(_.split("  // ").last) == List(
             "/repos/kometa/other/Inspected.scala:8",
             "/repos/kometa/other/Inspected.scala:17",
@@ -142,30 +263,89 @@ class InspectTest extends Test[Any]:
       )
 
   "an uncompiled class shows the definitions in its sources, what's missing and how to get the rest" in:
-    fixture.map: definitions =>
-      Inspect
-        .reply(
-          Chunk(searched(definitions, Chunk(classpath(Path("/repos/kometa/missing"), Chunk.empty)))),
-          noDependencies,
-          InspectInput("Inspected")
-        )
-        .map: outcome =>
-          val path = s"/repos/kometa/$source"
-          val expected =
-            s"""kometa.server.fixture.Inspected from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
-               |class Inspected(val size: Int) extends Named  // $path:8
-               |  Constructors:
-               |    def this(text: String)  // line 9
-               |  Members:
-               |    def name: String  // line 10
-               |    def twice  // line 11
-               |    def add(value: Int): Int  // line 12
-               |    def add(value: String): Int  // line 13
-               |    def plus(value: Int): Int  // line 14
-               |object Inspected  // $path:17
-               |  Members:
-               |    def empty: Inspected  // line 18""".stripMargin
-          assert(!outcome.isError && text(outcome) == expected, text(outcome))
+    uncompiledFixture("Inspected").map: outcome =>
+      val path = s"/repos/kometa/$source"
+      val expected =
+        s"""kometa.server.fixture.Inspected from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+           |class Inspected(val size: Int) extends Named  // $path:8
+           |  Constructors:
+           |    def this(text: String)  // line 9
+           |  Members:
+           |    val size: Int  // line 8
+           |    def name: String  // line 10
+           |    def twice  // line 11
+           |    def add(value: Int): Int  // line 12
+           |    def add(value: String): Int  // line 13
+           |    def plus(value: Int): Int  // line 14
+           |object Inspected  // $path:17
+           |  Members:
+           |    def empty: Inspected  // line 18""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a member outside the selected module suggests dropping the module filter" in:
+    for
+      definitions <- fixture
+      classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
+      testModule = classpath(classes, Chunk(classes))
+      mainModule = Module(
+        ModuleId("server"),
+        ModuleName("server"),
+        "server",
+        Platform.Jvm,
+        isSbtBuild = false,
+        isTest = false
+      )
+      mainClasspath = ModuleClasspath(mainModule, Path("/repos/kometa/main-classes"), Chunk.empty)
+      indexed = Chunk(searched(definitions, Chunk(mainClasspath, testModule)))
+      filtered <- Inspect.reply(indexed, noDependencies, InspectInput("Inspected.name", module = Present("server")))
+      unfiltered <- Inspect.reply(indexed, noDependencies, InspectInput("Inspected.name"))
+    yield
+      val header = text(filtered).linesIterator.next()
+      assert(
+        !filtered.isError && header.contains("module server's classpath doesn't hold its .tasty file.") &&
+          header.contains("Retry without the module filter.") && !header.contains("Compile module server") &&
+          text(unfiltered).startsWith("kometa.server.fixture.Inspected.name from .tasty, module server-test."),
+        s"${text(filtered)}\n${text(unfiltered)}"
+      )
+
+  "an uncompiled class's member shows every overload from sources" in:
+    uncompiledFixture("Inspected.add").map: outcome =>
+      val path = s"/repos/kometa/$source"
+      val expected =
+        s"""kometa.server.fixture.Inspected.add from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+           |class Inspected(val size: Int) extends Named  // $path:8
+           |  Members:
+           |    def add(value: Int): Int  // line 12
+           |    def add(value: String): Int  // line 13""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "an uncompiled class's constructor field is a member from sources" in:
+    uncompiledFixture("Inspected.size").map: outcome =>
+      val path = s"/repos/kometa/$source"
+      val expected =
+        s"""kometa.server.fixture.Inspected.size from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+           |class Inspected(val size: Int) extends Named  // $path:8
+           |  Members:
+           |    val size: Int  // line 8""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "an uncompiled class's private member shows from sources when asked for" in:
+    uncompiledFixture("Inspected.hidden").map: outcome =>
+      val path = s"/repos/kometa/$source"
+      val expected =
+        s"""kometa.server.fixture.Inspected.hidden from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+           |class Inspected(val size: Int) extends Named  // $path:8
+           |  Members:
+           |    private val hidden  // line 15""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a member an uncompiled class doesn't declare is an error naming close ones and how to get the rest" in:
+    uncompiledFixture("Inspected.ad").map: outcome =>
+      val path = s"/repos/kometa/$source"
+      val expected =
+        s"""kometa.server.fixture.Inspected declares no member named "ad". Close names: add.
+           |Searched sources only: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.""".stripMargin
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
 
   "before the build's classpaths load, the answer comes from sources" in:
     fixture.map: definitions =>
@@ -240,6 +420,53 @@ class InspectTest extends Test[Any]:
       )
 
   private def fixture(using Frame): Chunk[Definition] < Abort[ParseError] = Scala3Language.outline(source, fixtureText)
+
+  /** Inspects `name` in the fixture, with no module's classpath holding its `.tasty` files. */
+  private def uncompiledFixture(name: String)(using Frame): ToolOutcome < (Sync & Abort[ParseError]) =
+    fixture.map: definitions =>
+      Inspect.reply(
+        Chunk(searched(definitions, Chunk(classpath(Path("/repos/kometa/missing"), Chunk.empty)))),
+        noDependencies,
+        InspectInput(name)
+      )
+
+  /** Inspects `name` in the compiled fixture. */
+  private def compiledFixture(name: String, limit: Int = 30)(using
+      Frame,
+      AssertScope
+  ): ToolOutcome < (Sync & Abort[ParseError]) =
+    for
+      definitions <- fixture
+      classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
+      outcome <- Inspect.reply(
+        Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
+        noDependencies,
+        InspectInput(name, limit = limit)
+      )
+    yield outcome
+
+  /** Inspects `name` in kyo-data's jar, among `declared` names and kinds from its sources jar. */
+  private def inKyoData(name: String, declared: Chunk[(String, Kind)])(using
+      Frame,
+      AssertScope
+  ): ToolOutcome < Sync =
+    testPath("KOMETA_KYO_DATA_JAR").map: kyoData =>
+      val binary = kyoData.name.getOrElse("kyo-data.jar").stripSuffix(".jar")
+      val definitions = declared.map: (declaredName, kind) =>
+        val entry = JarEntry(s"kyo/${declaredName.split('.')(1)}.scala")
+        val location =
+          Location.Dependency(
+            Path(s"/cache/$binary-sources.jar"),
+            Artifact("kyo-data_3"),
+            Present(Version("1.0")),
+            entry
+          )
+        Definition(DefinitionName(declaredName), kind, location, SourceLine(1), Signature(declaredName))
+      Inspect.reply(
+        Chunk(searched(Chunk.empty, Chunk(classpath(Path("/repos/kometa/classes"), Chunk(kyoData))))),
+        DependencyMatches(definitions, pending = 0),
+        InspectInput(name)
+      )
 
   private def definition(name: String, kind: Kind, line: Int): Definition =
     Definition(DefinitionName(name), kind, Location.Workspace(source), SourceLine(line), Signature(s"trait $name"))

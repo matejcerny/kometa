@@ -18,7 +18,7 @@ final case class OwnMembers(sourcePath: Maybe[String], owners: Chunk[Owner]) der
   * @param constructors
   *   none for an object, nor for a trait without parameters
   * @param members
-  *   every overload, without synthetic, artifact, private, constructor or `$default$` members; a type's are its
-  *   companion's extensions on it
+  *   every overload, without artifact, private, constructor or `$default$` members, nor synthetic ones unless asked; a
+  *   type's are its companion's extensions on it
   */
 final case class Owner(definition: Member, constructors: Chunk[Member.DefDef], members: Chunk[Member]) derives CanEqual
