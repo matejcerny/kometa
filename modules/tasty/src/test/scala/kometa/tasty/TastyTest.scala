@@ -17,7 +17,7 @@ class TastyTest extends Test[Any]:
       assert(read.header.major == 28 && read.header.experimental == 0, read.header.toString)
       assert(read.header.tooling.startsWith("Scala 3."), read.header.toString)
       assert(Chunk("kometa.domain", "Definition", "copy$default$1").forall(names.contains), names.mkString("\n"))
-      assert(!names.contains("copy$default$6"), names.mkString("\n"))
+      assert(!names.contains("copy$default$7"), names.mkString("\n"))
       assert(!read.names.exists(_.isInstanceOf[Name.Unknown]), names.mkString("\n"))
       assert(read.sections.map(_.name) == Chunk("ASTs", "Positions", "Comments", "Attributes"), read.sections.toString)
       assert(read.sections.forall(_.bytes.nonEmpty), read.sections.toString)

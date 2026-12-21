@@ -2,7 +2,7 @@ package kometa.server
 
 import java.util.Locale
 import kometa.Search
-import kometa.domain.{ Definition, FailedFile, GitFailed, Kind, Location, SourceLine }
+import kometa.domain.{ Definition, FailedFile, GitFailed, Kind, LineRange, Location, SourceLine }
 import kometa.server.domain.{ DependencyMatches, FindSymbolInput as Input, Indexed, Workspace }
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
@@ -112,7 +112,7 @@ private[server] object FindSymbol:
     // The n-th same-key definition in a jar pairs with the n-th in each other jar.
     val ordinals: Map[Definition, Int] = ranked
       .collect:
-        case definition @ Definition(_, _, Location.Dependency(jar, _, _, _), _, _) =>
+        case definition @ Definition(_, _, Location.Dependency(jar, _, _, _), _, _, _) =>
           (DependencyIndex.copyKey(definition), jar) -> definition
       .groupMap(_._1)(_._2)
       .values
@@ -126,15 +126,25 @@ private[server] object FindSymbol:
       .distinctBy(key)
       .map: first =>
         val copies =
-          byKey(key(first)).drop(1).collect { case Definition(_, _, copy: Location.Dependency, _, _) => copy }
+          byKey(key(first)).drop(1).collect { case Definition(_, _, copy: Location.Dependency, _, _, _) => copy }
         Hit(first, Chunk.from(copies))
   end collapsed
 
-  def place(location: Location, line: SourceLine, copies: Chunk[Location.Dependency]): String = location match
-    case Location.Workspace(path)   => s"$path:$line"
-    case shown: Location.Dependency =>
-      val also = if copies.isEmpty then "" else copies.map(copyName(shown, _)).mkString(" (also ", ", ", ")")
-      s"${coordinates(shown)} ${shown.entry}:$line$also"
+  def place(location: Location, line: SourceLine, copies: Chunk[Location.Dependency]): String =
+    placed(location, line.value.toString, copies)
+
+  /** Like the line's `place`, with `first-last` for several lines. */
+  def place(location: Location, lines: LineRange, copies: Chunk[Location.Dependency]): String =
+    val shown =
+      if lines.first == lines.last then lines.first.value.toString else s"${lines.first.value}-${lines.last.value}"
+    placed(location, shown, copies)
+
+  private def placed(location: Location, lines: String, copies: Chunk[Location.Dependency]): String =
+    location match
+      case Location.Workspace(path)   => s"$path:$lines"
+      case shown: Location.Dependency =>
+        val also = if copies.isEmpty then "" else copies.map(copyName(shown, _)).mkString(" (also ", ", ", ")")
+        s"${coordinates(shown)} ${shown.entry}:$lines$also"
 
   /** Only the version for another version of `shown`'s artifact. */
   private def copyName(shown: Location.Dependency, copy: Location.Dependency): String = copy.version match

@@ -7,6 +7,7 @@ import kometa.domain.{
   IndexSnapshot,
   JarEntry,
   Kind,
+  LineRange,
   Location,
   Module,
   ModuleClasspath,
@@ -400,6 +401,7 @@ class InspectTest extends Test[Any]:
           Kind.Class,
           Location.Dependency(sourcesJar, Artifact("kyo-data_3"), Present(Version("1.0")), JarEntry("kyo/Chunk.scala")),
           SourceLine(1),
+          LineRange(SourceLine(1), SourceLine(1)),
           Signature("sealed abstract class Chunk[+A]")
         )
         Inspect.reply(
@@ -461,7 +463,14 @@ class InspectTest extends Test[Any]:
             Present(Version("1.0")),
             entry
           )
-        Definition(DefinitionName(declaredName), kind, location, SourceLine(1), Signature(declaredName))
+        Definition(
+          DefinitionName(declaredName),
+          kind,
+          location,
+          SourceLine(1),
+          LineRange(SourceLine(1), SourceLine(1)),
+          Signature(declaredName)
+        )
       Inspect.reply(
         Chunk(searched(Chunk.empty, Chunk(classpath(Path("/repos/kometa/classes"), Chunk(kyoData))))),
         DependencyMatches(definitions, pending = 0),
@@ -469,7 +478,15 @@ class InspectTest extends Test[Any]:
       )
 
   private def definition(name: String, kind: Kind, line: Int): Definition =
-    Definition(DefinitionName(name), kind, Location.Workspace(source), SourceLine(line), Signature(s"trait $name"))
+    val lines = LineRange(SourceLine(line), SourceLine(line))
+    Definition(
+      DefinitionName(name),
+      kind,
+      Location.Workspace(source),
+      SourceLine(line),
+      lines,
+      Signature(s"trait $name")
+    )
 
   private def searched(definitions: Chunk[Definition], classpaths: Chunk[ModuleClasspath]): Inspect.Searched =
     val snapshot = IndexSnapshot(definitions, failedFiles = Chunk.empty)

@@ -202,7 +202,7 @@ private[server] object Test:
       workspace.index.refresh.map: snapshot =>
         val classes = snapshot.definitions
           .collect:
-            case Definition(name, Kind.Class | Kind.Object, Location.Workspace(path), _, _)
+            case Definition(name, Kind.Class | Kind.Object, Location.Workspace(path), _, _, _)
                 if workspace.path / path == file =>
               ClassName(name.value)
           .distinct

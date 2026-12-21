@@ -52,12 +52,16 @@ object Lookup:
     val (roots, sourceFile) = definition.location match
       case Location.Workspace(path) => ((module.classFolder +: module.classpath.filterNot(isJar)).distinct, path.name)
       case Location.Dependency(jar, _, _, entry) =>
-        val binary = jar.name.map(_.stripSuffix(sourcesSuffix) + ".jar")
-        (module.classpath.filter(root => jarName(root).exists(binary.contains)), Present(entry.value.split('/').last))
+        (module.classpath.filter(isBinary(jar, _)), Present(entry.value.split('/').last))
     find(
       roots,
       entries(definition.name.value, ownFileKinds.contains(definition.kind), sourceFile.map(withoutExtension))
     )
+
+  /** Whether `root` is sources jar `jar`'s binary: `X.jar` for `X-sources.jar`. */
+  def isBinary(jar: Path, root: Path): Boolean =
+    val binary = jar.name.map(_.stripSuffix(sourcesSuffix) + ".jar")
+    jarName(root).exists(binary.contains)
 
   /** `root`'s file name as its sources jar names it. sbt 2 puts its boot folder's unversioned
     * `scala-3.9.0/lib/scala-library.jar` on classpaths; since Scala 3.8, the library's version is Scala's.

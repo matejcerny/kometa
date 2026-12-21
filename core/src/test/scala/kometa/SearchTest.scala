@@ -1,6 +1,17 @@
 package kometa
 
-import kometa.domain.{ Artifact, Definition, DefinitionName, JarEntry, Kind, Location, Signature, SourceLine, Version }
+import kometa.domain.{
+  Artifact,
+  Definition,
+  DefinitionName,
+  JarEntry,
+  Kind,
+  LineRange,
+  Location,
+  Signature,
+  SourceLine,
+  Version
+}
 import kyo.*
 import kyo.test.*
 
@@ -77,7 +88,15 @@ class SearchTest extends Test[Any]:
         Present(Version("3.7.1")),
         JarEntry("IO.scala")
       )
-    Definition(DefinitionName(name), Kind.Class, location, line = SourceLine(1), signature = Signature(name))
+    Definition(
+      DefinitionName(name),
+      Kind.Class,
+      location,
+      line = SourceLine(1),
+      LineRange(SourceLine(1), SourceLine(1)),
+      signature = Signature(name)
+    )
+  end dependency
 
   private def definition(name: String, kind: Kind, path: String = "src/A.scala"): Definition =
     Definition(
@@ -85,6 +104,7 @@ class SearchTest extends Test[Any]:
       kind,
       Location.Workspace(Path(path)),
       line = SourceLine(1),
+      LineRange(SourceLine(1), SourceLine(1)),
       signature = Signature(name)
     )
 end SearchTest

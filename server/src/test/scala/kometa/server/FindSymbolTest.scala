@@ -10,6 +10,7 @@ import kometa.domain.{
   IndexSnapshot,
   JarEntry,
   Kind,
+  LineRange,
   Location,
   ParseError,
   Signature,
@@ -28,6 +29,7 @@ class FindSymbolTest extends Test[Any]:
     kind = Kind.Method,
     location = Location.Workspace(Path("core/src/main/scala/cats/effect/IO.scala")),
     line = SourceLine(120),
+    lines = LineRange(SourceLine(120), SourceLine(120)),
     signature = Signature("def flatMap[B](f: A => IO[B]): IO[B]")
   )
   private val io = Definition(
@@ -35,6 +37,7 @@ class FindSymbolTest extends Test[Any]:
     kind = Kind.Class,
     location = Location.Workspace(Path("core/src/main/scala/cats/effect/IO.scala")),
     line = SourceLine(10),
+    lines = LineRange(SourceLine(10), SourceLine(10)),
     signature = Signature("sealed abstract class IO[+A]")
   )
   private val catsEffect = indexed("cats-effect", IndexSnapshot(Chunk(flatMap, io), failedFiles = Chunk.empty))

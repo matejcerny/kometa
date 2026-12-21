@@ -57,7 +57,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(repository))))
     yield assert(output.stdOut.linesIterator.exists(_.contains(""""id":2""")), output.toString)
 
-  "lists the tools with their arguments, find-symbol, inspect and list-modules as read-only" in:
+  "lists the tools with their arguments, find-symbol, inspect, get-source and list-modules as read-only" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       repository <- gitRepository
@@ -89,6 +89,20 @@ class KometaServerTest extends Test[Any]:
               "module" -> optionalString,
               "limit" -> Property("integer"),
               "workspaces" -> Property("array")
+            ),
+            required = Chunk("name")
+          ),
+          annotations = Annotations(readOnlyHint = true)
+        ),
+        ListedTool(
+          name = "get-source",
+          inputSchema = InputSchema(
+            Map(
+              "name" -> Property("string"),
+              "module" -> optionalString,
+              "limit" -> Property("integer"),
+              "workspaces" -> Property("array"),
+              "docs" -> Property("boolean")
             ),
             required = Chunk("name")
           ),
@@ -212,6 +226,21 @@ class KometaServerTest extends Test[Any]:
                |    def beta(x: Int): Int  // line 2""".stripMargin
           )
         ),
+        isError = false
+      )
+      assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "get-source shows a workspace definition's lines" in:
+    for
+      repository <- gitRepository
+      _ <- write(repository, "src/Alpha.scala", text = "object Alpha:\n  def beta(x: Int): Int =\n    x\n")
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("get-source", """{"name":"Alpha.beta"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val expected = ToolResult(
+        Chunk(TextContent("text", s"$repository/src/Alpha.scala:2-3\ndef beta(x: Int): Int =\n  x")),
         isError = false
       )
       assert(result == Result.succeed(expected), s"$result\n$output")
