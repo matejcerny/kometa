@@ -14,6 +14,9 @@ class Sbt2InspectEndToEndTest extends InspectEndToEndTest("2.1.0")
 abstract class InspectEndToEndTest(sbtVersion: String) extends Test[Any]:
   override protected def timeout: Duration = 15.minutes
 
+  // Each test boots its own sbt server; booting several at once overloads the CI runner.
+  override def config: RunConfig = super.config.sequential.globallySequential(true)
+
   /** Modules compiling the same sources, each in a package of its name, with their Scala versions. */
   private val compiledModules = Chunk("scala33" -> "3.3.7", "scala39" -> "3.9.0", "scala310" -> "3.10.0")
 

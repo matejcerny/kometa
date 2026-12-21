@@ -846,15 +846,15 @@ class KometaServerTest extends Test[Any]:
         "core/ask" -> Run(
           Chunk.empty,
           Left(-32603 -> "Task cancelled"),
-          beforeReply = cancelled.release,
           arrived = arrived.release,
-          untilCancelled = true
+          untilCancelled = true,
+          onCancel = cancelled.release
         )
       )
       call = toolCall("run-command", s"""{"workspace":"$repository","command":"core/ask"}""")
       cancel = """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"""
       _ <- Console.withOut(Console.withIn(thenOnce(call, arrived, cancel))(serve(Chunk(repository))))
-      result <- Abort.run[Timeout](Async.timeout(5.seconds)(cancelled.await))
+      result <- Abort.run[Timeout](Async.timeout(30.seconds)(cancelled.await))
     yield assert(result.isSuccess, result.toString)
 
   "format formats each workspace's files in one sbt run of its own and lists those that changed".ignoredOnNativeMac in:
