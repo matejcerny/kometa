@@ -40,6 +40,7 @@ class Scala3LanguageTest extends Test[Any]:
       .map: definitions =>
         val expected = Chunk(
           ("kometa.Version", Kind.Class, "final case class Version(major: Int) derives CanEqual"),
+          ("kometa.Version.major", Kind.Val, "val major: Int"),
           ("kometa.Shape", Kind.Trait, "sealed trait Shape[A] extends Product"),
           ("kometa.Shape.area", Kind.Method, "def area(scale: Double): Double"),
           ("kometa.Shape.sides", Kind.Val, "val sides: Int"),
@@ -124,6 +125,32 @@ class Scala3LanguageTest extends Test[Any]:
         )
         assert(actual == expected, actual.mkString("\n"))
 
+  "constructor fields are members on their own line, without defaults or annotations" in:
+    val text =
+      """case class Entry(key: String, @deprecated("old", "1.0") var count: Int = 0)(extra: Int)
+        |class Sized(
+        |    plain: Int,
+        |    private val hidden: Int,
+        |    val size: Int
+        |)(using val order: Ordering[Int])
+        |trait Named(val name: String)
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions
+          .filter(definition => definition.kind == Kind.Val || definition.kind == Kind.Var)
+          .map(definition => (definition.name, definition.kind, definition.line, definition.signature))
+        val expected = Chunk(
+          (DefinitionName("Entry.key"), Kind.Val, SourceLine(1), Signature("val key: String")),
+          (DefinitionName("Entry.count"), Kind.Var, SourceLine(1), Signature("var count: Int")),
+          (DefinitionName("Sized.hidden"), Kind.Val, SourceLine(4), Signature("private val hidden: Int")),
+          (DefinitionName("Sized.size"), Kind.Val, SourceLine(5), Signature("val size: Int")),
+          (DefinitionName("Sized.order"), Kind.Val, SourceLine(6), Signature("val order: Ordering[Int]")),
+          (DefinitionName("Named.name"), Kind.Val, SourceLine(7), Signature("val name: String"))
+        )
+        assert(actual == expected, actual.mkString("\n"))
+
   "a match type is joined onto one line" in:
     val text =
       """type Elem[X] = X match
@@ -162,7 +189,9 @@ class Scala3LanguageTest extends Test[Any]:
         val expected = Chunk(
           "object Spec extends Suite with Shared[Repository]",
           "final case class SweepFailed(count: Int) extends RuntimeException",
+          "val count: Int",
           "enum Failure(val message: String)",
+          "val message: String",
           "case Missing(id: Int) extends Failure",
           "given base: Base",
           "def size: Int"

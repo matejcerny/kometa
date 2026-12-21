@@ -171,7 +171,10 @@ class OracleTest extends Test[Any]:
       Frame
   ): Either[String, Chunk[Entry]] < Sync =
     Abort
-      .run(Members.inherited(Owner(cls, Chunk.empty, Chunk.empty), name, module, limit = Int.MaxValue))
+      .run(
+        Members
+          .inherited(Owner(cls, Chunk.empty, Chunk.empty), name, module, limit = Int.MaxValue, includeHidden = false)
+      )
       .map: result =>
         result.fold(
           inherited =>
@@ -197,7 +200,7 @@ class OracleTest extends Test[Any]:
           val nearer = cls +: linearization.take(index).filter(reached)
           body(ancestor)
             .filter: symbol =>
-              Members.isShown(TastyQueryAdapter.member(symbol)) &&
+              Members.isShown(TastyQueryAdapter.member(symbol), includeHidden = false) &&
                 nearer.forall(near => symbol.matchingSymbol(near, cls).isEmpty)
             .map: symbol =>
               val seen = TastyQueryAdapter.seenFrom(symbol, cls)

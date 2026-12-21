@@ -29,8 +29,7 @@ object Members:
     "scala.deriving.Mirror.Singleton"
   )
 
-  /** An artifact is compiler-generated, e.g. a super accessor. */
-  private val hiddenModifiers: Set[Modifier] = Set(Modifier.Synthetic, Modifier.Artifact, Modifier.Private)
+  private val hiddenModifiers: Set[Modifier] = Set(Modifier.Private, Modifier.Synthetic)
 
   /** A class's ancestor, as its module's classpath holds it. */
   private enum Ancestor:
@@ -39,9 +38,7 @@ object Members:
     case Filtered(name: String)
     case NotRead(name: String)
 
-    /** @param shown
-      *   its members as [[own]] lists them
-      * @param arguments
+    /** @param arguments
       *   its type arguments from those given to the name its subclasses use, e.g. through an alias
       */
     case Read(
@@ -49,17 +46,18 @@ object Members:
         root: Path,
         sourcePath: Maybe[String],
         cls: Member.Class,
-        shown: Chunk[Member],
         arguments: Chunk[Type] => Chunk[Type]
     )
   end Ancestor
 
-  /** The class, trait, object or type with full name `name` in `file`, e.g. `kyo.Chunk.Indexed`, with its companion. */
-  def own(file: TastyFile, name: String): Either[ParseError, OwnMembers] =
+  /** The class, trait, object or type with full name `name` in `file`, e.g. `kyo.Chunk.Indexed`, with its companion;
+    * with private and compiler-generated members, e.g. a case class's `copy`, when `includeHidden`.
+    */
+  def own(file: TastyFile, name: String, includeHidden: Boolean): Either[ParseError, OwnMembers] =
     for
       packages <- Definitions.read(file)
       sourcePath <- Definitions.sourcePath(file)
-    yield OwnMembers(sourcePath, owners(packages.flatMap(named(_, name))))
+    yield OwnMembers(sourcePath, owners(packages.flatMap(named(_, name)), includeHidden))
 
   /** The classes and types in `pkg` with full name `name`, top-level ones included; for `pkg`'s name, its package
     * object.
@@ -96,13 +94,13 @@ object Members:
       member.name == Name.Simple(name) || member.name == Name.ObjectClass(Name.Simple(name))
     case _ => false
 
-  private def owners(found: Chunk[Member]): Chunk[Owner] =
+  private def owners(found: Chunk[Member], includeHidden: Boolean): Chunk[Owner] =
     val companion = found.collect { case cls: Member.Class if isObject(cls) => cls }.take(1)
-    val companionMembers = companion.flatMap(_.members.filter(isShown))
+    val companionMembers = companion.flatMap(_.members.filter(isShown(_, includeHidden)))
     val (main, companionRest) = found
       .collectFirst:
         case cls: Member.Class if !isObject(cls) =>
-          (Chunk(Owner(cls, constructors(cls), cls.members.filter(isShown))), companionMembers)
+          (Chunk(Owner(cls, constructors(cls), cls.members.filter(isShown(_, includeHidden)))), companionMembers)
         case tpe: Member.TypeDef =>
           val (extensions, rest) = companionMembers.partition(extendsType(_, tpe.name))
           (Chunk(Owner(tpe, Chunk.empty, extensions)), rest)
@@ -112,10 +110,10 @@ object Members:
   private def isObject(cls: Member.Class): Boolean = cls.modifiers.contains(Modifier.Object)
 
   /** What `owner`, with full name `name`, inherits, by ancestor in Scala's linearization order, nearest first, at most
-    * `limit` members in all, each as `owner` sees it. A member is left out when a nearer class declares one that
-    * [[hides]] it.
+    * `limit` members in all, each as `owner` sees it, `private[x]` and compiler-generated ones when `includeHidden`. A
+    * member is left out when a nearer class declares one that [[hides]] it.
     */
-  def inherited(owner: Owner, name: String, module: ModuleClasspath, limit: Int)(using
+  def inherited(owner: Owner, name: String, module: ModuleClasspath, limit: Int, includeHidden: Boolean)(using
       Frame
   ): Chunk[Inherited] < (Sync & Abort[FileSystemException | ParseError]) =
     owner.definition match
@@ -128,7 +126,7 @@ object Members:
             // Merging tells subtypes by the classes type arguments and bounds name too.
             ancestors(referenced(name, cls, withEnclosing), module, withEnclosing).map: known =>
               val linearized = linearization(parents, known)
-              capped(linearized, cls, seenFrom(Merge(name, cls, known), linearized, self), limit)
+              capped(linearized, cls, seenFrom(Merge(name, cls, known), linearized, self), limit, includeHidden)
       case _ => Chunk.empty
 
   /** `known` with the classes `classes` name and their ancestors, each by the name its subclasses give it. */
@@ -142,8 +140,8 @@ object Members:
         case name :: rest                        =>
           ancestor(name, module).map: found =>
             val parents = found match
-              case Ancestor.Read(_, _, _, cls, _, _) => parentNames(cls).toList
-              case _                                 => Nil
+              case Ancestor.Read(_, _, _, cls, _) => parentNames(cls).toList
+              case _                              => Nil
             Loop.continue(parents ++ rest, read.updated(name, found))
 
   /** The class `name` names, through type aliases, e.g. `scala.collection.immutable.Seq` for `scala.package.Seq`, and
@@ -169,11 +167,11 @@ object Members:
           case Absent         => Ancestor.NotRead(name)
           case Present(found) =>
             Abort
-              .get(own(found.file, name))
+              .get(own(found.file, name, includeHidden = false))
               .map: members =>
                 members.owners.headOption match
-                  case Some(Owner(cls: Member.Class, _, shown)) if !isObject(cls) =>
-                    Ancestor.Read(name, found.root, members.sourcePath, cls, shown, arguments = identity)
+                  case Some(Owner(cls: Member.Class, _, _)) if !isObject(cls) =>
+                    Ancestor.Read(name, found.root, members.sourcePath, cls, arguments = identity)
                   case Some(Owner(Member.TypeDef(_, _, rhs, _), _, _)) =>
                     aliased(rhs) match
                       // An alias with its target's full name, e.g. a class's for its companion's class.
@@ -227,7 +225,7 @@ object Members:
         case Absent         => Absent
         case Present(found) =>
           Abort
-            .get(own(found.file, name))
+            .get(own(found.file, name, includeHidden = false))
             .map: members =>
               Maybe.fromOption(members.owners.collectFirst:
                 case Owner(cls: Member.Class, _, _) if isObject(cls) => cls)
@@ -806,14 +804,16 @@ object Members:
       linearization: Chunk[Ancestor],
       cls: Member.Class,
       seenFrom: Map[String, PartialFunction[Type, Type]],
-      limit: Int
+      limit: Int,
+      includeHidden: Boolean
   ): Chunk[Inherited] =
     val start = (nearer(Map.empty, cls.members), limit, Chunk.empty[Inherited])
     val (_, _, inherited) = linearization.foldLeft(start):
-      case ((declared, remaining, inherited), Ancestor.Read(name, root, sourcePath, parent, shown, _)) =>
+      case ((declared, remaining, inherited), Ancestor.Read(name, root, sourcePath, parent, _)) =>
         val replace = seenFrom.getOrElse(name, PartialFunction.empty)
         def seen(member: Member): Member = asSeen(member, replace)
-        val fresh = shown
+        val fresh = parent.members
+          .filter(member => isShown(member, includeHidden) && !isClassPrivate(member))
           .map(seen)
           .filterNot(member => declared.getOrElse(member.name.show, Chunk.empty).exists(hides(_, member)))
         val listed = fresh.take(remaining)
@@ -830,9 +830,7 @@ object Members:
   /** `index` with `members` that may hide an inherited member, by name: all but `private` and `private[this]` ones. */
   private def nearer(index: Map[String, Chunk[Member]], members: Chunk[Member]): Map[String, Chunk[Member]] =
     members
-      .filterNot(member =>
-        member.modifiers.contains(Modifier.Private) && !member.modifiers.contains(Modifier.Qualified)
-      )
+      .filterNot(isClassPrivate)
       .foldLeft(index): (index, member) =>
         index.updated(member.name.show, index.getOrElse(member.name.show, Chunk.empty) :+ member)
 
@@ -939,14 +937,21 @@ object Members:
     case ParamClause.Terms(params) => params.nonEmpty
     case ParamClause.Types(_)      => false
 
-  /** An object's val is left out for its class. */
-  private[tasty] def isShown(member: Member): Boolean =
+  /** `private` or `private[this]`, so not inherited. */
+  private def isClassPrivate(member: Member): Boolean =
+    member.modifiers.contains(Modifier.Private) && !member.modifiers.contains(Modifier.Qualified)
+
+  /** An object's val is left out for its class, an artifact always, e.g. a super accessor; a private or synthetic
+    * member unless `includeHidden`.
+    */
+  private[tasty] def isShown(member: Member, includeHidden: Boolean): Boolean =
     val hidden = member match
       case Member.ValDef(_, modifiers, _, _)                          => modifiers.contains(Modifier.Object)
       case Member.DefDef(name, _, _, _, _) if name == constructorName => true
       case Member.DefDef(Name.DefaultGetter(_, _), _, _, _, _)        => true
       case _                                                          => false
-    !hidden && member.modifiers.intersect(hiddenModifiers).isEmpty
+    !hidden && !member.modifiers.contains(Modifier.Artifact) &&
+    (includeHidden || member.modifiers.intersect(hiddenModifiers).isEmpty)
 
   /** Whether `member` is an extension method on type `name`, e.g. `extension [A](self: Maybe[A])` on `Maybe`. */
   private def extendsType(member: Member, name: Name): Boolean = member match
