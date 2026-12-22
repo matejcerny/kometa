@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  scalafmt:
+  # Downloads the dependencies once for all jobs, and saves them when they changed.
+  prefetch-deps:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -21,8 +22,40 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: sbt
       - uses: sbt/setup-sbt@v1
+        with:
+          # A sbt 2 disk cache hit would make `update` download nothing.
+          disk-cache: false
+      - uses: ./.github/actions/deps-cache
+      - name: Count cached files
+        id: before
+        run: echo "count=$(find ~/.cache/coursier -type f ! -name '*.lock' ! -name '*.part' 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+      - name: Download dependencies
+        # Other jobs download what is missing if this fails, e.g. when rate limited.
+        continue-on-error: true
+        timeout-minutes: 20
+        run: sbt --server 'update; buildSbtIt/update; buildSbtItNative/update'
+      - name: Count cached files
+        id: after
+        run: echo "count=$(find ~/.cache/coursier -type f ! -name '*.lock' ! -name '*.part' 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v6
+        if: steps.after.outputs.count != steps.before.outputs.count
+        continue-on-error: true
+        with:
+          path: ~/.cache/coursier
+          key: sbt-deps-${{ github.run_id }}-${{ github.run_attempt }}
+
+  scalafmt:
+    needs: prefetch-deps
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
       - run: sbt --server 'scalafmtSbtCheck; scalafmtCheckAll'
 
   test-jvm:
@@ -34,8 +67,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: sbt
       - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
       - name: Memory log
         run: (while sleep 30; do free -m | awk 'NR==2 {print strftime("%T"), $3 "M used of", $2 "M"}'; done) > /tmp/memory.log &
       - name: Unit tests
@@ -65,8 +98,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: sbt
       - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
       - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev libunwind-dev libssl-dev
       - name: Memory log
         run: (while sleep 30; do free -m | awk 'NR==2 {print strftime("%T"), $3 "M used of", $2 "M"}'; done) > /tmp/memory.log &
@@ -92,11 +125,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: sbt
       - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
       - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev libunwind-dev libssl-dev
       - name: End-to-end tests
-        timeout-minutes: 40
+        timeout-minutes: 20
         env:
           # The Native test binary grew past 11 GB; the cap forces it to collect.
           GC_MAXIMUM_HEAP_SIZE: 8g
@@ -107,4 +140,4 @@ jobs:
           sbt --server -J-Xmx3G 'testEachSuite buildSbtItNative'
       - name: Diagnostics
         if: failure() || cancelled()
-        run: ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-200
+        run: ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-1500

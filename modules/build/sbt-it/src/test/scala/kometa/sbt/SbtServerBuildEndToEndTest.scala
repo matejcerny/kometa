@@ -24,6 +24,7 @@ import kometa.sbt.domain.ConnectionFailed
 import kometa.server.JUnitReport
 import kometa.server.domain.FailedTest
 import kyo.*
+import kyo.internal.Platform as KyoPlatform
 import kyo.test.*
 
 class Sbt1ServerBuildEndToEndTest
@@ -39,6 +40,9 @@ class Sbt2ServerBuildEndToEndTest
 abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String) extends Test[Any]:
   // Each test boots its own sbt server; booting several at once overloads the CI runner.
   override def config: RunConfig = super.config.sequential.globallySequential(true)
+
+  // A hung sbt start on Native otherwise holds the CI job for the full limit.
+  private val testTimeout: Duration = if KyoPlatform.isNative then 3.minutes else 10.minutes
 
   private val buildSbt =
     "ThisBuild / scalaVersion := \"3.9.0\"\n\nlazy val lib = project\n\n" +
@@ -93,7 +97,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
     ("root-test", "root-test", Platform.Jvm, false)
   )
 
-  "a stopped sbt is started once, then lists the build's modules".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a stopped sbt is started once, then lists the build's modules".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       starts <- AtomicInt.init
@@ -106,7 +110,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(listed == listing, listed.toString)
       assert(folders.nonEmpty && folders.forall(_.parts.startsWith(workspace.parts)), folders.toString)
 
-  "a running sbt isn't started, and lists the build's modules".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a running sbt isn't started, and lists the build's modules".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       _ <- SbtLauncher.start(workspace)
@@ -118,7 +122,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(startCount == 0, startCount.toString)
       assert(listed == listing, listed.toString)
 
-  "over TCP, each connection authenticates and lists the modules".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "over TCP, each connection authenticates and lists the modules".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       _ <- write(workspace / "build.sbt", buildSbt + "\nGlobal / serverConnectionType := ConnectionType.Tcp\n")
@@ -134,7 +138,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(startCount == 1, startCount.toString)
       assert(first == listing && second == listing, s"$first\n$second")
 
-  "a file's module, its compile error, and a fix that clears it".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a file's module, its compile error, and a fix that clears it".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       file = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
@@ -154,7 +158,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       val fixedOutcome = fixed.map(outcome(workspace))
       assert(fixedOutcome == Chunk((true, Chunk.empty[String])), fixedOutcome.toString)
 
-  "compiling root skips the broken lib it aggregates".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "compiling root skips the broken lib it aggregates".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       _ <- write(workspace / "lib" / "src" / "main" / "scala" / "Lib.scala", brokenLib)
@@ -172,7 +176,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       val libOutcome = libCompiled.map(outcome(workspace))
       assert(libOutcome == Chunk((false, typeMismatch)), libOutcome.toString)
 
-  "a failing command, the same after the fix, and an unknown command".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a failing command, the same after the fix, and an unknown command".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       file = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
@@ -194,7 +198,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       )
       assert(outcomes == expected, outcomes.toString)
 
-  "an interrupted task reading input is cancelled, freeing sbt".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "an interrupted task reading input is cancelled, freeing sbt".slow.timeout(testTimeout).ignoredOnNativeMac in:
     // Transient, so sbt 2 doesn't cache it.
     val ask = "\n@transient lazy val ask = taskKey[Unit](\"ask\")\n" +
       "root / ask := { IO.touch(baseDirectory.value / \"asking\"); println(scala.io.StdIn.readLine()) }\n"
@@ -215,7 +219,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
         s"$interrupted $status $startCount"
       )
 
-  "a lib file and a build file format alone, then the whole workspace".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a lib file and a build file format alone, then the whole workspace".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- formattable
       lib = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
@@ -240,7 +244,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(afterBuildFile == Chunk(formattedExtra, unformattedOther), afterBuildFile.toString)
       assert(afterAll == Chunk(formattedLib, formattedOther), afterAll.toString)
 
-  "without sbt-scalafmt, formatting reports the plugin missing".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "without sbt-scalafmt, formatting reports the plugin missing".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       lib = workspace / "lib" / "src" / "main" / "scala" / "Lib.scala"
@@ -254,7 +258,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       val missing = Formatted(FormatStatus.PluginMissing, loggedErrors = Chunk.empty)
       assert(file == missing && all == missing && text == unformattedLib, s"$file $all $text")
 
-  "test runs, their logged errors, and their JUnit reports".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "test runs, their logged errors, and their JUnit reports".slow.timeout(testTimeout).ignoredOnNativeMac in:
     val classes = Chunk(Chunk(ClassName("PassingTest")), Chunk(ClassName("FailingTest")), Chunk(ClassName.All))
     for
       workspace <- project
@@ -282,7 +286,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(failures == Chunk(Chunk(FailedTest(ClassName("FailingTest"), "fails", message))), failures.toString)
     end for
 
-  "a reload, a broken build's error, the fix and the module sources".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a reload, a broken build's error, the fix and the module sources".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       starts <- AtomicInt.init
@@ -309,7 +313,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(fixed.isSuccess, fixed.toString)
 
   "the sources jars of the modules' dependencies, each once, without the sbt build's".slow
-    .timeout(10.minutes)
+    .timeout(testTimeout)
     .ignoredOnNativeMac in:
     for
       workspace <- project
@@ -323,7 +327,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(!jars.exists(_.artifact == Artifact("sbt")), jars.toString)
 
   "each module's class folder, holding its .tasty files, is on the classpath of the modules depending on it".slow
-    .timeout(10.minutes)
+    .timeout(testTimeout)
     .ignoredOnNativeMac in:
     for
       workspace <- project
@@ -347,7 +351,7 @@ abstract class SbtServerBuildEndToEndTest(sbtVersion: String, loadError: String)
       assert(libraries.contains("scala3-library_3-3.9.0.jar"), libraries.toString)
       assert(tasty == Chunk(true), lib.toString)
 
-  "a broken build fails to start, and a reload after the fix loads it".slow.timeout(10.minutes).ignoredOnNativeMac in:
+  "a broken build fails to start, and a reload after the fix loads it".slow.timeout(testTimeout).ignoredOnNativeMac in:
     for
       workspace <- project
       _ <- write(workspace / "build.sbt", brokenBuildSbt)
