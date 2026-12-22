@@ -15,10 +15,11 @@ import kometa.domain.{
   ParseError,
   Signature,
   SourceLine,
+  SourcesJar,
   Version
 }
 import kometa.sbt.{ FakeSbtServer, ignoredOnNativeMac }
-import kometa.server.domain.{ DependencyMatches, FindSymbolInput, Indexed, SbtStart, WorkspaceName }
+import kometa.server.domain.{ DependencyMatches, FetchFailed, FindSymbolInput, Indexed, SbtStart, WorkspaceName }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -222,6 +223,45 @@ class FindSymbolTest extends Test[Any]:
     yield
       val expected = "class  cats.effect.IO  cats-effect_3:3.7.1 cats/effect/IO.scala:3\n        class IO"
       assert(found == expected, found)
+
+  "an artifact's sources jar is searched" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / "cats-core_3-2.10.0-sources.jar", Artifact("cats-core_3"), Present(Version("2.10.0")))
+      _ <- TestJar.write(jar.path, "cats/Functor.scala" -> "package cats\n\ntrait Functor\n")
+      outcome <- inArtifact("org.typelevel::cats-core:2.10.0", Result.succeed(Present(jar)), FindSymbolInput("Functor"))
+    yield
+      val expected = "trait  cats.Functor  cats-core_3:2.10.0 cats/Functor.scala:3\n        trait Functor"
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "an artifact with workspaces is an error" in:
+    val input = FindSymbolInput("Functor", workspaces = Chunk("kometa"))
+    inArtifact("org.typelevel::cats-core:2.10.0", Result.fail(FetchFailed("cs ran")), input).map: outcome =>
+      assert(outcome.isError && text(outcome) == "artifact can't be combined with workspaces.", text(outcome))
+
+  "an artifact in a shape cs doesn't take is an error" in:
+    inArtifact("-x:y:1", Result.fail(FetchFailed("cs ran")), FindSymbolInput("Functor")).map: outcome =>
+      assert(outcome.isError && text(outcome).startsWith("Bad artifact: -x:y:1. It starts with `-`."), text(outcome))
+
+  "an artifact with no sources jar is an error naming its coordinates" in:
+    inArtifact("org.typelevel::cats-core", Result.succeed(Absent), FindSymbolInput("Functor")).map: outcome =>
+      val expected = "No sources jar is published for org.typelevel::cats-core:latest.release."
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a failed fetch is an error with cs's message" in:
+    val failed = FetchFailed("Resolution error: Error downloading no.such:thing:1.0")
+    inArtifact("no.such:thing:1.0", Result.fail(failed), FindSymbolInput("Functor")).map: outcome =>
+      assert(outcome.isError && text(outcome) == failed.message, text(outcome))
+
+  /** find-symbol's answer for `artifact`, whose sources jar fetches as `fetched`. */
+  private def inArtifact(artifact: String, fetched: Result[FetchFailed, Maybe[SourcesJar]], input: FindSymbolInput)(
+      using Frame
+  ): ToolOutcome < (Async & Scope & Abort[FileSystemException]) =
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      outcome <- FindSymbol.inArtifact(artifact, FakeFetcher(fetched), dependencies, input)
+    yield outcome
 
   /** Searches until `done` holds for the reply's text, for at most 5 seconds. */
   private def searchedUntil(workspaces: Workspaces, dependencies: DependencyIndex, input: FindSymbolInput)(

@@ -11,8 +11,10 @@ class DependencyIndexTest extends Test[Any]:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       jar <- write("cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
-      index <- DependencyIndex.init(cache)
-      first <- index.search(Chunk(jar), query = "IO", kinds = Set.empty, limit = Search.DefaultLimit)
+      parsing <- Meter.initSemaphore(1)
+      index <- DependencyIndex.init(cache, parsing)
+      // Holding the only permit keeps the jar indexing.
+      first <- parsing.run(index.search(Chunk(jar), query = "IO", kinds = Set.empty, limit = Search.DefaultLimit))
       found <- indexed(index, Chunk(jar), query = "IO")
     yield
       val location = Location.Dependency(jar.path, jar.artifact, jar.version, entry = JarEntry("cats/effect/IO.scala"))
@@ -100,7 +102,7 @@ class DependencyIndexTest extends Test[Any]:
       files <- cacheFiles(cache)
     yield assert(files.size == 1, files.toString)
 
-  "a jar the workspace stopped using leaves memory: searching it again starts indexing it" in:
+  "a jar the workspace stopped using leaves memory: searching it again indexes it again" in:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       jar <- write("cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
@@ -108,8 +110,12 @@ class DependencyIndexTest extends Test[Any]:
       _ <- index.use(workspace = Path("/a"), Chunk(jar))
       _ <- indexed(index, Chunk(jar), query = "IO")
       _ <- index.use(workspace = Path("/a"), jars = Chunk.empty)
-      again <- index.search(Chunk(jar), query = "IO", kinds = Set.empty, limit = Search.DefaultLimit)
-    yield assert(again.pending == 1, again.toString)
+      // Only indexing again writes the outline back.
+      outlines <- cacheFiles(cache)
+      _ <- Path.run(Kyo.foreachDiscard(outlines)(_.removeExisting))
+      _ <- indexed(index, Chunk(jar), query = "IO")
+      files <- Path.runReadOnly(cache.list)
+    yield assert(files == outlines, files.toString)
 
   "a jar another workspace still uses stays in memory" in:
     for
@@ -119,6 +125,26 @@ class DependencyIndexTest extends Test[Any]:
       _ <- index.use(workspace = Path("/a"), Chunk(jar))
       _ <- index.use(workspace = Path("/b"), Chunk(jar))
       _ <- indexed(index, Chunk(jar), query = "IO")
+      _ <- index.use(workspace = Path("/a"), jars = Chunk.empty)
+      again <- index.search(Chunk(jar), query = "IO", kinds = Set.empty, limit = Search.DefaultLimit)
+    yield assert(again.pending == 0, again.toString)
+
+  "`keep` waits for a jar's definitions" in:
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      jar <- write("cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\nclass IOApp\n")
+      index <- DependencyIndex.init(cache)
+      found <- index.keep(jar)
+    yield
+      val expected = Chunk("cats.effect.IO", "cats.effect.IOApp")
+      assert(found.map(_.name.value) == expected, found.toString)
+
+  "a kept jar stays in memory when no workspace uses it" in:
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      jar <- write("cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
+      index <- DependencyIndex.init(cache)
+      _ <- index.keep(jar)
       _ <- index.use(workspace = Path("/a"), jars = Chunk.empty)
       again <- index.search(Chunk(jar), query = "IO", kinds = Set.empty, limit = Search.DefaultLimit)
     yield assert(again.pending == 0, again.toString)

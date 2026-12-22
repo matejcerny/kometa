@@ -37,4 +37,8 @@
 | 16   | list-scalafix-rules | List Scalafix rules                      | ❌                              |
 | 16   | generate-scalafix-rule | Generate a Scalafix rule                | ❌                              |
 
+## Published libraries
+
+`find-symbol`, `inspect` and `get-source` take `artifact` to look up a published library that no workspace depends on, e.g. `org.typelevel::cats-core:2.10.0`. The version is optional. It needs Coursier's `cs` on `PATH`: <https://get-coursier.io/docs/cli-installation>.
+
 Kometa also has `run-command` for sbt commands; it has no direct Metals equivalent.

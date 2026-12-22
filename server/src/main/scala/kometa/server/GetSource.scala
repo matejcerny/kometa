@@ -18,7 +18,7 @@ private[server] object GetSource:
   /** Definitions to show, and the other jars holding copies of them. */
   final private case class Chosen(definitions: Chunk[Definition], copies: Chunk[Location.Dependency])
 
-  def handler(workspaces: Workspaces, dependencies: DependencyIndex)(using
+  def handler(workspaces: Workspaces, dependencies: DependencyIndex, fetcher: ArtifactFetcher)(using
       Frame
   ): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
@@ -26,14 +26,31 @@ private[server] object GetSource:
       description = "Show a definition's source by name, e.g. kyo.Chunk.map.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
-      Kyo
-        .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
-        .map: found =>
-          val (unknown, named) = found.partitionMap(identity)
-          if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
-          else
-            val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
-            Progress.run(s"Reading ${input.name}")(_ => search(covered, dependencies, input))
+      input.artifact match
+        case Present(artifact) =>
+          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, dependencies, input))
+        case Absent =>
+          Kyo
+            .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
+            .map: found =>
+              val (unknown, named) = found.partitionMap(identity)
+              if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
+              else
+                val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
+                Progress.run(s"Reading ${input.name}")(_ => search(covered, dependencies, input))
+
+  /** Reads only from `artifact`'s sources jar, waiting for its index. */
+  def inArtifact(artifact: String, fetcher: ArtifactFetcher, dependencies: DependencyIndex, input: Input)(using
+      Frame
+  ): ToolOutcome < Async =
+    val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
+      .collect { case (name, true) => name }
+    ArtifactSources
+      .definitions(artifact, combined, fetcher, dependencies)
+      .map:
+        case Left(problem)      => ToolOutcome.error(problem)
+        case Right(definitions) =>
+          reply(indexes = Chunk.empty, classpaths = Chunk.empty, DependencyMatches(definitions, pending = 0), input)
 
   /** Reads from `covered` and their sources jars, without waiting for jars still indexing. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using

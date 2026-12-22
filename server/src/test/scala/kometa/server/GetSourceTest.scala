@@ -12,10 +12,11 @@ import kometa.domain.{
   ModuleName,
   ParseError,
   Platform,
+  SourcesJar,
   Version
 }
 import kometa.scala3.{ JarOutliner, Scala3Language }
-import kometa.server.domain.{ DependencyMatches, GetSourceInput, Indexed, WorkspaceName }
+import kometa.server.domain.{ DependencyMatches, FetchFailed, GetSourceInput, Indexed, WorkspaceName }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -301,6 +302,50 @@ class GetSourceTest extends Test[Any]:
       .reply(Chunk(failed), classpaths = Chunk.empty, noDependencies, GetSourceInput("Square"))
       .map: outcome =>
         assert(outcome.isError && text(outcome) == "Skipped metals: boom", text(outcome))
+
+  "an artifact's definition shows its sources jar entry's lines" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / "cats-effect_3-3.7.1-sources.jar", Artifact("cats-effect_3"), Present(Version("3.7.1")))
+      _ <- TestJar.write(jar.path, "cats/effect/IO.scala" -> ioText("3.7.1"))
+      outcome <- inArtifact(Result.succeed(Present(jar)), GetSourceInput("cats.effect.IO.flatMap"))
+    yield
+      val expected =
+        """cats-effect_3:3.7.1 cats/effect/IO.scala:4-5
+          |def flatMap[B](f: A => IO[B]): IO[B] =
+          |  IO.FlatMap(this, f)""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "an artifact with a module or workspaces is an error" in:
+    val notFetched = Result.fail(FetchFailed("cs ran"))
+    for
+      module <- inArtifact(notFetched, GetSourceInput("IO", module = Present("core")))
+      both <- inArtifact(notFetched, GetSourceInput("IO", module = Present("core"), workspaces = Chunk("kometa")))
+    yield assert(
+      module.isError && text(module) == "artifact can't be combined with module." &&
+        both.isError && text(both) == "artifact can't be combined with module or workspaces.",
+      s"${text(module)}\n${text(both)}"
+    )
+
+  "an artifact with no sources jar is an error naming its coordinates" in:
+    inArtifact(Result.succeed(Absent), GetSourceInput("IO")).map: outcome =>
+      val expected = "No sources jar is published for org.typelevel::cats-effect:3.7.1."
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a failed fetch is an error with cs's message" in:
+    val failed = FetchFailed("Resolution error: Error downloading org.typelevel:cats-effect_3:3.7.1")
+    inArtifact(Result.fail(failed), GetSourceInput("IO")).map: outcome =>
+      assert(outcome.isError && text(outcome) == failed.message, text(outcome))
+
+  /** get-source's answer for cats-effect, whose sources jar fetches as `fetched`. */
+  private def inArtifact(fetched: Result[FetchFailed, Maybe[SourcesJar]], input: GetSourceInput)(using
+      Frame
+  ): ToolOutcome < (Async & Scope & Abort[FileSystemException]) =
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      outcome <- GetSource.inArtifact("org.typelevel::cats-effect:3.7.1", FakeFetcher(fetched), dependencies, input)
+    yield outcome
 
   /** The source of `name` in `module`, with no workspace definitions and cats-effect_3's sources jar in each of
     * `versions`.

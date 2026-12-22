@@ -73,7 +73,8 @@ class KometaServerTest extends Test[Any]:
         "query" -> Property("string"),
         "kinds" -> Property("array"),
         "limit" -> Property("integer"),
-        "workspaces" -> Property("array")
+        "workspaces" -> Property("array"),
+        "artifact" -> optionalString
       )
       val expected = Chunk(
         ListedTool(
@@ -88,7 +89,8 @@ class KometaServerTest extends Test[Any]:
               "name" -> Property("string"),
               "module" -> optionalString,
               "limit" -> Property("integer"),
-              "workspaces" -> Property("array")
+              "workspaces" -> Property("array"),
+              "artifact" -> optionalString
             ),
             required = Chunk("name")
           ),
@@ -102,7 +104,8 @@ class KometaServerTest extends Test[Any]:
               "module" -> optionalString,
               "limit" -> Property("integer"),
               "workspaces" -> Property("array"),
-              "docs" -> Property("boolean")
+              "docs" -> Property("boolean"),
+              "artifact" -> optionalString
             ),
             required = Chunk("name")
           ),
@@ -244,6 +247,23 @@ class KometaServerTest extends Test[Any]:
         isError = false
       )
       assert(result == Result.succeed(expected), s"$result\n$output")
+
+  "find-symbol, inspect and get-source answer an artifact with workspaces with an error" in:
+    val calls = Chunk(
+      ("find-symbol", """{"query":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}"""),
+      ("inspect", """{"name":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}"""),
+      ("get-source", """{"name":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}""")
+    )
+    for
+      repository <- gitRepository
+      results <- Kyo.foreach(calls): (tool, arguments) =>
+        Console
+          .withOut(Console.withIn(toolCall(tool, arguments))(serve(Chunk(repository))))
+          .map((output, _) => Json.decode[ToolReply](secondReply(output)).map(_.result))
+    yield
+      val expected =
+        ToolResult(Chunk(TextContent("text", "artifact can't be combined with workspaces.")), isError = true)
+      assert(results.forall(_ == Result.succeed(expected)), results.toString)
 
   "find-symbol searches every workspace by default" in:
     for

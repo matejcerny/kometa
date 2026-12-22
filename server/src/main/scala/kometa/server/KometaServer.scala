@@ -48,10 +48,11 @@ object KometaServer:
       workspaces <- Workspaces.init(folders, dependencies, cacheFolder, sbtStart, start, shutdown)
       stdio <- JsonRpcTransport.stdio()
       transport <- DrainingTransport.init(stdio)
+      fetcher = ArtifactFetcher.coursier("cs")
       _ <- McpServer.init(transport, config)(
-        FindSymbol.handler(workspaces, dependencies),
-        Inspect.handler(workspaces, dependencies),
-        GetSource.handler(workspaces, dependencies),
+        FindSymbol.handler(workspaces, dependencies, fetcher),
+        Inspect.handler(workspaces, dependencies, fetcher),
+        GetSource.handler(workspaces, dependencies, fetcher),
         ListModules.handler(workspaces),
         Compile.handler(workspaces),
         Test.handler(workspaces),
