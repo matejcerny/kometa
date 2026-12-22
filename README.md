@@ -1,6 +1,13 @@
-# Kometa
+<p align="center">
+  <img src="site/images/logo.png" alt="Kometa logo" width="180">
+</p>
 
-An MCP server for Scala projects. Currently supports **Scala 3 and sbt only**.
+<h1 align="center">Kometa</h1>
+
+<p align="center">
+  An MCP server for Scala projects.<br>
+  <sub>Scala 3 and sbt only</sub>
+</p>
 
 - **Multiple workspaces:** Search and work across repositories and Git worktrees through one MCP connection.
 - **Direct sbt:** Build and test through each workspace’s sbt server, without Bloop, a BSP session, or an integration plugin.
@@ -12,7 +19,7 @@ An MCP server for Scala projects. Currently supports **Scala 3 and sbt only**.
 
 | Rank | Metals tool      | Purpose                                  | Kometa                          |
 |------|------------------|------------------------------------------|---------------------------------|
-| 1    | test             | Run a test suite or single test          | ◐ `test` (no single test by name) |
+| 1    | test             | Run a test suite or single test          | ✅ `test` (no single test by name) |
 | 2    | format-file      | Run Scalafmt                             | ✅ `format`                     |
 | 3    | compile-file     | Compile a file's module                  | ✅ `compile` (scope file)       |
 | 4    | compile-module   | Compile a module                         | ✅ `compile` (scope module)     |
@@ -23,7 +30,7 @@ An MCP server for Scala projects. Currently supports **Scala 3 and sbt only**.
 | 9    | list-modules     | List modules                             | ✅ `list-modules`               |
 | 10   | find-dep         | Find dependency coordinates and versions | ❌                              |
 | 11   | glob-search      | Symbol search, including dependencies    | ◐ `find-symbol` (name search)   |
-| 12   | get-docs         | Scaladoc of a symbol                     | ◐ `get-source` (`docs = true`)  |
+| 12   | get-docs         | Scaladoc of a symbol                     | ✅ `get-source` (`docs = true`)  |
 | 13   | typed-glob-search| Symbol search filtered by kind           | ◐ `find-symbol` (`kinds`, name search) |
 | 13   | get-usages       | References to a symbol                   | ❌                              |
 | 15   | run-scalafix-rule | Run a Scalafix rule                      | ❌                              |
