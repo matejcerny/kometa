@@ -22,6 +22,7 @@ class DependencyIndexTest extends Test[Any]:
           Kind.Class,
           location,
           line = SourceLine(3),
+          LineRange(SourceLine(3), SourceLine(3)),
           Signature("class IO")
         )
       )
@@ -52,17 +53,19 @@ class DependencyIndexTest extends Test[Any]:
   "a new index reads an unchanged jar from the cache" in:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
-      jar <- write("cats/effect/IO.scala" -> "package cats.effect\n\nclass IO\n")
+      jar <- write("cats/effect/IO.scala" -> "package cats.effect\n\n@deprecated(\"old\", \"1.0\")\nclass IO\n")
       _ <- Scope.run(DependencyIndex.init(cache).map(indexed(_, Chunk(jar), query = "IO")))
       // Same size and modified time, so only the cache still knows `IO`.
       stamp <- Path.runReadOnly(jar.path.stat)
-      _ <- replace(jar, "cats/effect/IO.scala" -> "package cats.effect\n\nclass OI\n")
+      _ <- replace(jar, "cats/effect/IO.scala" -> "package cats.effect\n\n@deprecated(\"old\", \"1.0\")\nclass OI\n")
       _ <- Path.run(jar.path.setLastModified(stamp.lastModifiedMs))
       replaced <- Path.runReadOnly(jar.path.stat)
       found <- DependencyIndex.init(cache).map(indexed(_, Chunk(jar), query = "IO"))
     yield
       assert(replaced == stamp, s"$stamp $replaced")
-      assert(found.map(_.name.value) == Chunk("cats.effect.IO"), found.toString)
+      val actual = found.map(definition => (definition.name.value, definition.line, definition.lines))
+      val expected = Chunk(("cats.effect.IO", SourceLine(4), LineRange(SourceLine(3), SourceLine(4))))
+      assert(actual == expected, found.toString)
 
   "a changed jar is indexed again, by a new index and by the one that indexed it" in:
     for

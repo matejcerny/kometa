@@ -1,7 +1,7 @@
 package kometa.server
 
 import kometa.Search
-import kometa.domain.{ Definition, DefinitionName, Kind, Location, Signature, SourcesJar }
+import kometa.domain.{ Definition, DefinitionName, Kind, LineRange, Location, Signature, SourcesJar }
 import kometa.scala3.JarOutliner
 import kometa.server.domain.{
   CacheKey,
@@ -47,7 +47,7 @@ object DependencyIndex:
   final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]])
 
   /** Bump when an unchanged jar's outline changes. */
-  private val outlineVersion = OutlineVersion(3)
+  private val outlineVersion = OutlineVersion(5)
 
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")
@@ -133,7 +133,8 @@ object DependencyIndex:
         case Present(cachedJar) =>
           cachedJar.definitions.map: definition =>
             val location = Location.Dependency(jar.path, jar.artifact, jar.version, definition.entry)
-            Definition(definition.name, definition.kind, location, definition.line, definition.signature)
+            val lines = LineRange(definition.firstLine, definition.lastLine)
+            Definition(definition.name, definition.kind, location, definition.line, lines, definition.signature)
         case Absent =>
           Abort.recover[FileSystemException](error =>
             Log.warn(s"Could not index ${jar.path}: ${error.getMessage}").andThen(Chunk.empty)
@@ -157,8 +158,8 @@ object DependencyIndex:
     /** Writes a temporary file first, so readers in other processes never see a partial one. */
     private def store(file: Path, key: CacheKey, definitions: Chunk[Definition])(using Frame): Unit < Sync =
       val cachedDefinitions = definitions.collect:
-        case Definition(name, kind, Location.Dependency(_, _, _, entry), line, signature) =>
-          CachedDefinition(name, kind, entry, line, signature)
+        case Definition(name, kind, Location.Dependency(_, _, _, entry), line, lines, signature) =>
+          CachedDefinition(name, kind, entry, line, lines.first, lines.last, signature)
       Abort.recover[FileSystemException](error => Log.warn(s"Could not write $file: ${error.getMessage}")):
         Random.nextLong.map: random =>
           val temporary = folder / s"${file.name.getOrElse("jar")}.${random.toHexString}.tmp"

@@ -19,7 +19,7 @@ import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
 
 /** Members and signatures of a class, trait, object, enum or type: from its `.tasty` file, else from its sources. */
 private[server] object Inspect:
-  private val inspectedKinds: Set[Kind] = Set(Kind.Class, Kind.Trait, Kind.Object, Kind.Enum, Kind.Type)
+  val inspectedKinds: Set[Kind] = Set(Kind.Class, Kind.Trait, Kind.Object, Kind.Enum, Kind.Type)
   private val privateModifier = "\\bprivate\\b".r
   private val missing = "Missing: inherited members and inferred types."
 
@@ -166,7 +166,7 @@ private[server] object Inspect:
   end reply
 
   /** Main JVM modules first; only the one named `module` when given and the build's classpaths are loaded. */
-  private def ordered(modules: Chunk[ModuleClasspath], module: Maybe[String]): Either[String, Chunk[ModuleClasspath]] =
+  def ordered(modules: Chunk[ModuleClasspath], module: Maybe[String]): Either[String, Chunk[ModuleClasspath]] =
     module match
       case Present(name) if modules.nonEmpty =>
         BuildTool
@@ -474,7 +474,7 @@ private[server] object Inspect:
       case Fallback.Unreadable(message) => s"its .tasty file could not be read: $message. $missing"
   end because
 
-  private def pendingLine(pendingJars: Int): Chunk[String] =
+  def pendingLine(pendingJars: Int): Chunk[String] =
     if pendingJars == 0 then Chunk.empty
     else Chunk(s"$pendingJars ${if pendingJars == 1 then "jar" else "jars"} still indexing.")
 end Inspect

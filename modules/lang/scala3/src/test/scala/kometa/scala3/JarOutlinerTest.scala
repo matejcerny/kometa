@@ -32,6 +32,7 @@ class JarOutlinerTest extends Test[Any]:
           Kind.Class,
           location,
           line = SourceLine(3),
+          LineRange(SourceLine(3), SourceLine(3)),
           Signature("class IO")
         )
       )

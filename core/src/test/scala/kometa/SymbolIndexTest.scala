@@ -8,6 +8,7 @@ import kometa.domain.{
   FailedFile,
   IndexSnapshot,
   Kind,
+  LineRange,
   Location,
   ParseError,
   Signature,
@@ -160,6 +161,7 @@ class SymbolIndexTest extends Test[Any]:
       Kind.Method,
       Location.Workspace(Path(source)),
       SourceLine(line),
+      LineRange(SourceLine(line), SourceLine(line)),
       Signature(s"def $name")
     )
 

@@ -91,10 +91,62 @@ class Scala3LanguageTest extends Test[Any]:
               Kind.Method,
               Location.Workspace(path),
               line = SourceLine(3),
+              LineRange(SourceLine(2), SourceLine(7)),
               Signature(signature)
             )
           )
         assert(definitions == expected, definitions.toString)
+
+  "a definition's lines run from its annotations to its `end` marker, without its Scaladoc" in:
+    val text =
+      """/** Docs. */
+        |@deprecated("old", "1.0")
+        |final class Sized:
+        |  def size: Int =
+        |    1
+        |  end size
+        |  def plain: Int = 1
+        |end Sized
+        |object Sized
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.map(definition => (definition.name.value, definition.line, lines(definition)))
+        val expected = Chunk(
+          ("Sized", SourceLine(3), (2, 8)),
+          ("Sized.size", SourceLine(4), (4, 6)),
+          ("Sized.plain", SourceLine(7), (7, 7)),
+          ("Sized", SourceLine(9), (9, 9))
+        )
+        assert(actual == expected, actual.mkString("\n"))
+
+  "every name a statement declares gets the whole statement's lines" in:
+    val text =
+      """object Shape:
+        |  val (width, height) =
+        |    (1, 2)
+        |  val Default, Fallback: Int = 1
+        |enum Color:
+        |  @deprecated("old", "1.0")
+        |  case Red,
+        |    Green
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.map(definition => (definition.name.value, definition.line, lines(definition)))
+        val expected = Chunk(
+          ("Shape", SourceLine(1), (1, 4)),
+          ("Shape.width", SourceLine(2), (2, 3)),
+          ("Shape.height", SourceLine(2), (2, 3)),
+          ("Shape.Default", SourceLine(4), (4, 4)),
+          ("Shape.Fallback", SourceLine(4), (4, 4)),
+          ("Color", SourceLine(5), (5, 8)),
+          ("Color.Red", SourceLine(7), (6, 8)),
+          ("Color.Green", SourceLine(8), (6, 8))
+        )
+        assert(actual == expected, actual.mkString("\n"))
 
   "secondary constructors are methods named `this`, on the line of `this`" in:
     val text =
@@ -148,6 +200,26 @@ class Scala3LanguageTest extends Test[Any]:
           (DefinitionName("Sized.size"), Kind.Val, SourceLine(5), Signature("val size: Int")),
           (DefinitionName("Sized.order"), Kind.Val, SourceLine(6), Signature("val order: Ordering[Int]")),
           (DefinitionName("Named.name"), Kind.Val, SourceLine(7), Signature("val name: String"))
+        )
+        assert(actual == expected, actual.mkString("\n"))
+
+  "a constructor field's lines are its parameter's" in:
+    val text =
+      """final case class Entry(
+        |    key: String,
+        |    @deprecated("old", "1.0")
+        |    var count: Int =
+        |      0
+        |)
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.map(definition => (definition.name.value, definition.line, lines(definition)))
+        val expected = Chunk(
+          ("Entry", SourceLine(1), (1, 6)),
+          ("Entry.key", SourceLine(2), (2, 2)),
+          ("Entry.count", SourceLine(4), (3, 5))
         )
         assert(actual == expected, actual.mkString("\n"))
 
@@ -303,6 +375,7 @@ class Scala3LanguageTest extends Test[Any]:
             Kind.Given,
             Location.Workspace(path),
             line = SourceLine(2),
+            LineRange(SourceLine(2), SourceLine(2)),
             Signature("given Ordering[Version]")
           ),
           Definition(
@@ -310,6 +383,7 @@ class Scala3LanguageTest extends Test[Any]:
             Kind.Given,
             Location.Workspace(path),
             line = SourceLine(3),
+            LineRange(SourceLine(3), SourceLine(3)),
             Signature("given Ordering[Int]")
           )
         )
@@ -353,6 +427,41 @@ class Scala3LanguageTest extends Test[Any]:
           ("Syntax.largest", Kind.Extension, "extension [A](list: List[A])(using Ordering[A]) def largest: A"),
           ("Syntax.smallest", Kind.Extension, "extension [A](list: List[A])(using Ordering[A]) def smallest: A")
         )
+        assert(actual == expected, actual.mkString("\n"))
+
+  "an extension method's lines are its own, or the whole extension when it's alone" in:
+    val text =
+      """object Syntax:
+        |  extension (list: List[Int])
+        |    def largest: Int =
+        |      list.max
+        |    end largest
+        |    def smallest: Int = list.min
+        |  end extension
+        |  extension (text: String)
+        |    def slug: String = text
+        |  end extension
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.drop(1).map(definition => (definition.name.value, lines(definition)))
+        val expected = Chunk(("Syntax.largest", (3, 5)), ("Syntax.smallest", (6, 6)), ("Syntax.slug", (8, 10)))
+        assert(actual == expected, actual.mkString("\n"))
+
+  "a lone extension method in braces spans the whole extension" in:
+    val text =
+      """object Syntax:
+        |  extension (number: Int) { def twice: Int = number * 2 }
+        |  extension (text: String) {
+        |    def slug: String = text
+        |  }
+        |""".stripMargin
+    Scala3Language
+      .outline(path, text)
+      .map: definitions =>
+        val actual = definitions.drop(1).map(definition => (definition.name.value, lines(definition)))
+        val expected = Chunk(("Syntax.twice", (2, 2)), ("Syntax.slug", (3, 5)))
         assert(actual == expected, actual.mkString("\n"))
 
   "inline methods keep their Scala 3 modifiers" in:
@@ -432,4 +541,6 @@ class Scala3LanguageTest extends Test[Any]:
       .run(Scala3Language.outline(path, text))
       .map: result =>
         assert(result.failure.contains(ParseError("nested too deeply")), result.toString)
+
+  private def lines(definition: Definition): (Int, Int) = (definition.lines.first.value, definition.lines.last.value)
 end Scala3LanguageTest

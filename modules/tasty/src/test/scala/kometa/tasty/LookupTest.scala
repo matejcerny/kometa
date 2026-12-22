@@ -145,5 +145,12 @@ class LookupTest extends Test[Any]:
     definition(name, kind, Location.Dependency(sources, Artifact("kyo-data_3"), Absent, JarEntry(entry)))
 
   private def definition(name: String, kind: Kind, location: Location): Definition =
-    Definition(DefinitionName(name), kind, location, SourceLine(1), Signature(name))
+    Definition(
+      DefinitionName(name),
+      kind,
+      location,
+      SourceLine(1),
+      LineRange(SourceLine(1), SourceLine(1)),
+      Signature(name)
+    )
 end LookupTest

@@ -18,16 +18,17 @@ class DefinitionsTest extends Test[Any]:
       val definition = classIn(packages, "kometa.domain", Name.Simple("Definition"))
       val companion = classIn(packages, "kometa.domain", Name.ObjectClass(Name.Simple("Definition")))
       val members = definition.members.map(Printer.member)
-      val parameters = "(name: DefinitionName, kind: Kind, location: Location, line: SourceLine, signature: Signature)"
+      val parameters =
+        "(name: DefinitionName, kind: Kind, location: Location, line: SourceLine, lines: LineRange, signature: Signature)"
       val expected = Chunk(
         "val name: DefinitionName",
         "val signature: Signature",
         s"def this$parameters",
         "def copy(name: DefinitionName = ..., kind: Kind = ..., location: Location = ..., line: SourceLine = ..., " +
-          "signature: Signature = ...): Definition",
+          "lines: LineRange = ..., signature: Signature = ...): Definition",
         "def copy$default$1: DefinitionName",
         "override def equals(x$0: Any): Boolean",
-        "def _5: Signature"
+        "def _6: Signature"
       )
       assert(Printer.member(definition) == "final case class Definition extends Object, Product, Serializable")
       assert(definition.modifiers == Set(Modifier.Final, Modifier.Case), definition.modifiers.toString)

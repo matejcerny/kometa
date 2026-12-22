@@ -36,7 +36,7 @@ object Scala3Language extends LanguageModule:
       case other => other
     parsed match
       case Parsed.Success(source) =>
-        Right(Chunk.from(source.stats.flatMap(definitions(location, owner = "", _)(using dialect))))
+        Right(Chunk.from(withLines(source.stats).flatMap(definitions(location, owner = "", _, _)(using dialect))))
       case error: Parsed.Error =>
         deeperColonBody(text, error) match
           case Present(fixed) => parse(location, fixed, dialect)
@@ -63,10 +63,26 @@ object Scala3Language extends LanguageModule:
         .mkString("\n")
   end deeperColonBody
 
+  /** Each statement but `end` markers, with its lines up to a following `end` marker. */
+  private def withLines(stats: List[Stat]): List[(Stat, LineRange)] =
+    val following = stats.drop(1).map(Present(_)) :+ Absent
+    stats
+      .zip(following)
+      .collect:
+        case (stat, next) if !stat.is[Term.EndMarker] =>
+          stat -> lineRange(stat, last = next.filter(_.is[Term.EndMarker]).getOrElse(stat))
+
+  private def lineRange(first: Tree, last: Tree): LineRange =
+    LineRange(SourceLine(first.pos.startLine + 1), SourceLine(last.pos.endLine + 1))
+
   /** @param owner
     *   the enclosing package or definition, empty at the top level
+    * @param lines
+    *   `stat`'s
     */
-  private def definitions(location: Location, owner: String, stat: Stat)(using Dialect): List[Definition] =
+  private def definitions(location: Location, owner: String, stat: Stat, lines: LineRange)(using
+      Dialect
+  ): List[Definition] =
     def define(name: Name, kind: Kind, header: Tree): Definition = defineAs(name.value, name, kind, header)
 
     def defineAs(simpleName: String, name: Name, kind: Kind, header: Tree): Definition =
@@ -75,11 +91,12 @@ object Scala3Language extends LanguageModule:
         kind,
         location,
         SourceLine(name.pos.startLine + 1),
+        lines,
         Signature(signature(header))
       )
 
     def members(simpleName: String, template: Template): List[Definition] =
-      template.body.stats.flatMap(definitions(location, qualify(owner, simpleName), _))
+      withLines(template.body.stats).flatMap(definitions(location, qualify(owner, simpleName), _, _))
 
     def withMembers(name: Name, kind: Kind, header: Tree, template: Template): List[Definition] =
       define(name, kind, header) :: members(name.value, template)
@@ -105,6 +122,7 @@ object Scala3Language extends LanguageModule:
               kind,
               location,
               SourceLine(param.name.pos.startLine + 1),
+              lineRange(param, param),
               Signature(signature(header))
             )
       define(name, kind, header) :: fields ++ members(name.value, template)
@@ -112,7 +130,8 @@ object Scala3Language extends LanguageModule:
 
     stat match
       case packageClause: Pkg =>
-        packageClause.body.stats.flatMap(definitions(location, qualify(owner, packageName(packageClause.ref)), _))
+        withLines(packageClause.body.stats)
+          .flatMap(definitions(location, qualify(owner, packageName(packageClause.ref)), _, _))
       case packageObject: Pkg.Object =>
         val header = packageObject.copy(mods = plain(packageObject.mods), templ = this.header(packageObject.templ))
         withMembers(packageObject.name, Kind.Object, header, packageObject.templ)
@@ -162,11 +181,15 @@ object Scala3Language extends LanguageModule:
         List(defineAs(givenName(instance.name, List(decltpe)), instance.name, Kind.Given, header))
       case group: Defn.ExtensionGroup =>
         val clause = group.paramClauseGroup.map(signature).mkString
-        val methods = group.body match
+        val stats = group.body match
           case block: Term.Block => block.stats
           case method            => List(method)
+        // A lone method's lines include the extension clause.
+        val methods = withLines(stats) match
+          case List((method, _)) => List(method -> lines)
+          case several           => several
         methods
-          .flatMap(definitions(location, owner, _))
+          .flatMap(definitions(location, owner, _, _))
           .map(method =>
             method.copy(kind = Kind.Extension, signature = Signature(s"extension $clause ${method.signature}"))
           )
@@ -183,6 +206,7 @@ object Scala3Language extends LanguageModule:
             Kind.Method,
             location,
             SourceLine(constructor.name.pos.startLine + 1),
+            lines,
             Signature(normalized(header.mkString(" ")))
           )
         )

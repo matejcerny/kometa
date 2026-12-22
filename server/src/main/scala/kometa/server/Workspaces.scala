@@ -9,7 +9,12 @@ import kometa.{ CommandRunning, Formatting, Reloading, SymbolIndex, Testing }
 import kyo.*
 
 /** The workspaces given at launch, in argument order. */
-final class Workspaces private (val all: Chunk[Workspace]):
+final class Workspaces private (val all: Chunk[Workspace], calls: AtomicInt):
+
+  /** Runs `call`, which uses a workspace's sbt; the workspaces' scope waits for it to end before stopping sbt. */
+  private[server] def calling[A, S](call: A < S)(using Frame): A < (S & Async) =
+    // A scope closes after its inner scopes, so the count drops after an interrupted command's cancellation.
+    Scope.run(Scope.acquireRelease(calls.incrementAndGet)(_ => calls.decrementAndGet).andThen(call))
 
   /** The innermost workspace holding `file`, a real path. */
   def containing(file: Path): Maybe[Workspace] =
@@ -53,8 +58,8 @@ object Workspaces:
     * Each workspace starts with the sources jars and classpaths its last fetch saved in `cacheFolder`. Every fetch
     * saves them again, and `dependencies` indexes the jars.
     *
-    * When the scope closes, `shutdown` runs in each workspace whose sbt this process used and a Kometa booted, unless
-    * another running Kometa still uses it.
+    * When the scope closes, it waits for the calls `calling` runs to end. Then `shutdown` runs in each workspace whose
+    * sbt this process used and a Kometa booted, unless another running Kometa still uses it.
     */
   def init(
       folders: Chunk[Path],
@@ -65,7 +70,8 @@ object Workspaces:
       shutdown: Shutdown
   )(using Frame): Workspaces < (Async & Scope) =
     for
-      _ <- Scope.ensure(Async.foreachDiscard(folders)(leave(_, shutdown)))
+      calls <- AtomicInt.init
+      _ <- Scope.ensure(ended(calls).andThen(Async.foreachDiscard(folders)(leave(_, shutdown))))
       all <- Kyo.foreach(folders): path =>
         for
           // Calls start this workspace's sbt one at a time.
@@ -99,7 +105,10 @@ object Workspaces:
       _ <- sbtStart match
         case SbtStart.AtLaunch    => Kyo.foreachDiscard(all)(workspace => Fiber.init(loadAtLaunch(workspace)).unit)
         case SbtStart.OnFirstCall => Kyo.unit
-    yield Workspaces(all)
+    yield Workspaces(all, calls)
+
+  private def ended(calls: AtomicInt)(using Frame): Unit < Async =
+    calls.get.map(running => if running == 0 then Kyo.unit else Async.sleep(10.millis).andThen(ended(calls)))
 
   /** A listing loads the build and then fetches the classpaths and sources jars. */
   private def loadAtLaunch(workspace: Workspace)(using Frame): Unit < Async =

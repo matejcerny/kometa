@@ -8,6 +8,8 @@ private[server] final case class CachedDefinition(
     kind: Kind,
     entry: JarEntry,
     line: SourceLine,
+    firstLine: SourceLine,
+    lastLine: SourceLine,
     signature: Signature
 ) derives Schema
 
