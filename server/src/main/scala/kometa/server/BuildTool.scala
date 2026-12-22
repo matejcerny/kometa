@@ -14,7 +14,7 @@ private[server] object BuildTool:
     workspaces
       .select(nameOrPath)
       .map:
-        case Right(workspace) => building(workspace)(use(workspace, _))
+        case Right(workspace) => building(workspaces, workspace)(use(workspace, _))
         case Left(problem)    => ToolOutcome.error(problem)
 
   /** Like `withBuild`, in the innermost workspace holding the file at `path`, given its real path. */
@@ -25,16 +25,17 @@ private[server] object BuildTool:
       case Left(problem) => ToolOutcome.error(problem)
       case Right(file)   =>
         workspaces.containing(file) match
-          case Present(workspace) => building(workspace)(use(workspace, file, _))
+          case Present(workspace) => building(workspaces, workspace)(use(workspace, file, _))
           case Absent             => ToolOutcome.error(s"$file is outside every workspace. ${workspaces.listing}")
 
   /** Runs `use`, reporting the build loading until `use` updates the progress; build failures become tool errors. */
-  private def building(workspace: Workspace)(use: Progress => ToolOutcome < (Async & Abort[BuildFailure]))(using
-      Frame
-  ): ToolOutcome < Async =
-    Abort.recover[BuildFailure](failure => ToolOutcome.error(failure.message))(
-      Progress.run(s"Loading the sbt build of ${workspace.name}")(use)
-    )
+  private def building(workspaces: Workspaces, workspace: Workspace)(
+      use: Progress => ToolOutcome < (Async & Abort[BuildFailure])
+  )(using Frame): ToolOutcome < Async =
+    workspaces.calling:
+      Abort.recover[BuildFailure](failure => ToolOutcome.error(failure.message))(
+        Progress.run(s"Loading the sbt build of ${workspace.name}")(use)
+      )
 
   /** The input checked for the fields its scope needs, and only those. */
   def request(input: Input): Either[String, Request] =

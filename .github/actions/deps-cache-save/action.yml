@@ -1,0 +1,14 @@
+name: Save the dependencies cache
+description: Saves the dependencies cache if the job downloaded files since deps-cache restored it.
+runs:
+  using: composite
+  steps:
+    - id: count
+      shell: bash
+      run: echo "files=$(find ~/.cache/coursier -type f ! -name '*.lock' ! -name '*.part' 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/save@v6
+      if: steps.count.outputs.files != env.DEPS_CACHE_FILES
+      continue-on-error: true
+      with:
+        path: ~/.cache/coursier
+        key: sbt-deps-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}

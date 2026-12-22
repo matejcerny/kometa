@@ -7,3 +7,27 @@ An MCP server for Scala projects. Currently supports **Scala 3 and sbt only**.
 - **Focused tools:** Find symbols, inspect a member, or retrieve a definition’s source instead of the whole file.
 - **Source and types:** Indexes workspace and dependency sources and reads TASTy for compiled type information.
 - **Scala Native:** The primary target, currently blocked by a Kyo issue. Kometa runs on the JVM for now.
+
+## Feature parity with Metals MCP
+
+| Rank | Metals tool      | Purpose                                  | Kometa                          |
+|------|------------------|------------------------------------------|---------------------------------|
+| 1    | test             | Run a test suite or single test          | ◐ `test` (no single test by name) |
+| 2    | format-file      | Run Scalafmt                             | ✅ `format`                     |
+| 3    | compile-file     | Compile a file's module                  | ✅ `compile` (scope file)       |
+| 4    | compile-module   | Compile a module                         | ✅ `compile` (scope module)     |
+| 5    | inspect          | Members and signatures of a symbol       | ✅ `inspect`                    |
+| 6    | compile-full     | Compile the project                      | ✅ `compile` (scope all)        |
+| 7    | import-build     | Import the build                         | ✅ `import-build`               |
+| 8    | get-source       | Source of a symbol, including dependencies | ✅ `get-source`              |
+| 9    | list-modules     | List modules                             | ✅ `list-modules`               |
+| 10   | find-dep         | Find dependency coordinates and versions | ❌                              |
+| 11   | glob-search      | Symbol search, including dependencies    | ◐ `find-symbol` (name search)   |
+| 12   | get-docs         | Scaladoc of a symbol                     | ◐ `get-source` (`docs = true`)  |
+| 13   | typed-glob-search| Symbol search filtered by kind           | ◐ `find-symbol` (`kinds`, name search) |
+| 13   | get-usages       | References to a symbol                   | ❌                              |
+| 15   | run-scalafix-rule | Run a Scalafix rule                      | ❌                              |
+| 16   | list-scalafix-rules | List Scalafix rules                      | ❌                              |
+| 16   | generate-scalafix-rule | Generate a Scalafix rule                | ❌                              |
+
+Kometa also has `run-command` for sbt commands; it has no direct Metals equivalent.

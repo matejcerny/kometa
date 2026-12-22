@@ -1,7 +1,7 @@
 name: Dependencies cache
 description: >
   Restores the latest dependencies cache and makes sbt and coursier send a user agent that Maven Central can identify
-  (https://central.sonatype.org/faq/429-tooling-provider/). Use after setup-sbt.
+  (https://central.sonatype.org/faq/429-tooling-provider/). Use after setup-sbt, and deps-cache-save at the job's end.
 runs:
   using: composite
   steps:
@@ -11,6 +11,8 @@ runs:
         # Never an exact hit: restores the most recent entry.
         key: sbt-deps-
         restore-keys: sbt-deps-
+    - shell: bash
+      run: echo "DEPS_CACHE_FILES=$(find ~/.cache/coursier -type f ! -name '*.lock' ! -name '*.part' 2>/dev/null | wc -l)" >> "$GITHUB_ENV"
     - shell: bash
       # Set after setup-sbt: JVMs print _JAVA_OPTIONS in `java -version`, which setup-sbt hashes.
       run: |

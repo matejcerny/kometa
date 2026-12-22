@@ -27,23 +27,12 @@ jobs:
           # A sbt 2 disk cache hit would make `update` download nothing.
           disk-cache: false
       - uses: ./.github/actions/deps-cache
-      - name: Count cached files
-        id: before
-        run: echo "count=$(find ~/.cache/coursier -type f ! -name '*.lock' ! -name '*.part' 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
       - name: Download dependencies
         # Other jobs download what is missing if this fails, e.g. when rate limited.
         continue-on-error: true
         timeout-minutes: 20
         run: sbt --server 'update; buildSbtIt/update; buildSbtItNative/update'
-      - name: Count cached files
-        id: after
-        run: echo "count=$(find ~/.cache/coursier -type f ! -name '*.lock' ! -name '*.part' 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/save@v6
-        if: steps.after.outputs.count != steps.before.outputs.count
-        continue-on-error: true
-        with:
-          path: ~/.cache/coursier
-          key: sbt-deps-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/deps-cache-save
 
   scalafmt:
     needs: prefetch-deps
@@ -87,7 +76,13 @@ jobs:
         run: sbt --server buildSbtIt/test
       - name: Diagnostics
         if: failure()
-        run: tail -n 40 /tmp/memory.log; ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-200
+        run: |
+          tail -n 40 /tmp/memory.log
+          ps -ww -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-1500
+          for pid in $(pgrep java); do jstack "$pid" || true; done
+      # The end-to-end tests' sbt builds download sbt versions and libraries that prefetch-deps doesn't.
+      - uses: ./.github/actions/deps-cache-save
+        if: ${{ !cancelled() }}
 
   test-native-unit:
     needs: scalafmt
@@ -140,4 +135,8 @@ jobs:
           sbt --server -J-Xmx3G 'testEachSuite buildSbtItNative'
       - name: Diagnostics
         if: failure() || cancelled()
-        run: ps -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-1500
+        run: |
+          ps -ww -eo pid,ppid,rss,etime,args --sort=-rss | head -n 20 | cut -c 1-1500
+          for pid in $(pgrep java); do jstack "$pid" || true; done
+      - uses: ./.github/actions/deps-cache-save
+        if: ${{ !cancelled() }}

@@ -864,7 +864,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", "reload: use import-build instead.")), isError = true)
       assert(result == Result.succeed(expected) && startCount == 0, s"$result\n$startCount\n$output")
 
-  "run-command cancelled by the client cancels the command in sbt".ignoredOnNativeMac in:
+  "run-command cancelled by the client cancels the command in sbt before the server returns".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(real)
       arrived <- Latch.init(1)
@@ -877,14 +877,16 @@ class KometaServerTest extends Test[Any]:
           Left(-32603 -> "Task cancelled"),
           arrived = arrived.release,
           untilCancelled = true,
-          onCancel = cancelled.release
+          // A slow cancellation, still running when stdin ends.
+          onCancel = Async.sleep(100.millis).andThen(cancelled.release)
         )
       )
       call = toolCall("run-command", s"""{"workspace":"$repository","command":"core/ask"}""")
       cancel = """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"""
       _ <- Console.withOut(Console.withIn(thenOnce(call, arrived, cancel))(serve(Chunk(repository))))
-      result <- Abort.run[Timeout](Async.timeout(30.seconds)(cancelled.await))
-    yield assert(result.isSuccess, result.toString)
+      notArrived <- arrived.pending
+      notCancelled <- cancelled.pending
+    yield assert(notArrived == 0 && notCancelled == 0, s"arrived: ${notArrived == 0}, cancelled: ${notCancelled == 0}")
 
   "format formats each workspace's files in one sbt run of its own and lists those that changed".ignoredOnNativeMac in:
     for
@@ -1274,7 +1276,8 @@ class KometaServerTest extends Test[Any]:
       lines.iterator ++ Iterator.fill(1):
         // Unsafe: Console.withIn reads its lines synchronously.
         import AllowUnsafe.embrace.danger
-        KyoApp.Unsafe.runAndBlock(5.seconds)(ready.await)
+        // Sent even on timeout: only the cancel ends the call, so `serve` returns.
+        KyoApp.Unsafe.runAndBlock(30.seconds)(ready.await)
         later
 
   private def progressSent(output: Console.Out): Chunk[ProgressParams] =
