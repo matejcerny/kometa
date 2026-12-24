@@ -5,7 +5,9 @@ import kometa.domain.{
   DefinitionName,
   Kind,
   Location,
+  Module,
   ModuleClasspath,
+  ModuleId,
   ModuleName,
   ParseError,
   Platform,
@@ -49,12 +51,16 @@ private[server] object Inspect:
       members: Chunk[Definition]
   )
 
+  /** Where the inspected classes are compiled: in workspaces' modules, or in a published artifact's jars. */
+  private enum Origin:
+    case Modules, Artifact
+
   /** Why an answer comes from sources. */
   private enum Fallback:
-    case NotLoaded, NotCompiled
+    case NotLoaded, NotCompiled, NotInJar
     case Unreadable(message: String)
 
-  def handler(workspaces: Workspaces, dependencies: DependencyIndex)(using
+  def handler(workspaces: Workspaces, dependencies: DependencyIndex, fetcher: ArtifactFetcher)(using
       Frame
   ): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
@@ -64,14 +70,37 @@ private[server] object Inspect:
           "to source without compiled metadata.",
       annotations = ToolAnnotations(readOnlyHint = Present(true))
     ): input =>
-      Kyo
-        .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
-        .map: found =>
-          val (unknown, named) = found.partitionMap(identity)
-          if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
-          else
-            val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
-            Progress.run(s"Inspecting ${input.name}")(_ => search(covered, dependencies, input))
+      input.artifact match
+        case Present(artifact) =>
+          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, dependencies, input))
+        case Absent =>
+          Kyo
+            .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
+            .map: found =>
+              val (unknown, named) = found.partitionMap(identity)
+              if unknown.nonEmpty then ToolOutcome.error(workspaces.unknown(unknown))
+              else
+                val covered = if named.isEmpty then workspaces.all else workspaces.all.filter(named.contains)
+                Progress.run(s"Inspecting ${input.name}")(_ => search(covered, dependencies, input))
+
+  /** Inspects only `artifact`: its sources jar's definitions, compiled in its jar against its dependencies' jars. */
+  def inArtifact(artifact: String, fetcher: ArtifactFetcher, dependencies: DependencyIndex, input: Input)(using
+      Frame
+  ): ToolOutcome < Async =
+    val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
+      .collect { case (name, true) => name }
+    ArtifactSources
+      .withJars(artifact, combined, fetcher, dependencies)
+      .map:
+        case Left(problem)              => ToolOutcome.error(problem)
+        case Right((definitions, jars)) =>
+          // The .tasty readers take a module's classpath; this module is never shown.
+          val module =
+            Module(ModuleId(artifact), ModuleName(artifact), artifact, Platform.Jvm, isSbtBuild = false, isTest = false)
+          val classpath = ModuleClasspath(module, classFolder = Path(), jars)
+          val pool = definitions.map(Candidate(_, Chunk(classpath)))
+          answer(pool, Chunk(classpath), Origin.Artifact, notes = Chunk.empty, input)
+  end inArtifact
 
   /** Inspects in `covered` and their sources jars, without waiting for jars still indexing. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using
@@ -91,14 +120,26 @@ private[server] object Inspect:
   ): ToolOutcome < Sync =
     val skipped = searched.collect:
       case Searched(Indexed(name, _, Left(failed)), _) => s"Skipped $name: ${failed.message}"
-    val notes = skipped ++ pendingLine(dependencies.pending)
-    val modules = searched.flatMap(_.classpaths).filterNot(_.module.isSbtBuild).distinct
-    val workspaceCandidates = searched.flatMap:
-      case Searched(Indexed(_, root, Right(snapshot)), classpaths) =>
-        snapshot.definitions.map: definition =>
-          Candidate(definition.copy(location = FindSymbol.under(root, definition.location)), classpaths)
-      case _ => Chunk.empty
-    val pool = workspaceCandidates ++ dependencies.definitions.map(Candidate(_, modules))
+    if skipped.nonEmpty && skipped.size == searched.size then ToolOutcome.error(skipped.mkString("\n"))
+    else
+      val modules = searched.flatMap(_.classpaths).filterNot(_.module.isSbtBuild).distinct
+      val workspaceCandidates = searched.flatMap:
+        case Searched(Indexed(_, root, Right(snapshot)), classpaths) =>
+          snapshot.definitions.map: definition =>
+            Candidate(definition.copy(location = FindSymbol.under(root, definition.location)), classpaths)
+        case _ => Chunk.empty
+      val pool = workspaceCandidates ++ dependencies.definitions.map(Candidate(_, modules))
+      answer(pool, modules, Origin.Modules, skipped ++ pendingLine(dependencies.pending), input)
+  end reply
+
+  /** `input` answered from `pool`, compiled in `modules` as `origin` says, followed by `notes`. */
+  private def answer(
+      pool: Chunk[Candidate],
+      modules: Chunk[ModuleClasspath],
+      origin: Origin,
+      notes: Chunk[String],
+      input: Input
+  )(using Frame): ToolOutcome < Sync =
     val definitions = pool.map(_.definition)
     val types = definitions.filter(definition => inspectedKinds.contains(definition.kind))
     def typesNamed(name: String): Chunk[DefinitionName] = Lookup.named(types, name).map(_.name).distinct
@@ -110,8 +151,7 @@ private[server] object Inspect:
         val owner = input.name.take(dot)
         val member = input.name.drop(dot + 1)
         (Query.OneMember(owner, member), if member.isEmpty then Chunk.empty else typesNamed(owner))
-    if skipped.nonEmpty && skipped.size == searched.size then ToolOutcome.error(skipped.mkString("\n"))
-    else if names.isEmpty then
+    if names.isEmpty then
       val missing = s"""No class, trait, object, enum or type, nor a member of one, is named "${input.name}"."""
       ToolOutcome.error((missing +: notes).mkString("\n"))
     else if names.size > 1 then
@@ -144,12 +184,15 @@ private[server] object Inspect:
           recovered(compiled(order, candidates, fullName.value, includeHidden)).map:
             case Left(message)    => fallback(Fallback.Unreadable(message))
             case Right(maybeRead) =>
-              maybeRead.fold[ToolOutcome < Sync](
-                fallback(if candidates.head.modules.isEmpty then Fallback.NotLoaded else Fallback.NotCompiled)
-              ): found =>
+              val notRead = origin match
+                case Origin.Artifact                                   => Fallback.NotInJar
+                case Origin.Modules if candidates.head.modules.isEmpty => Fallback.NotLoaded
+                case Origin.Modules                                    => Fallback.NotCompiled
+              maybeRead.fold[ToolOutcome < Sync](fallback(notRead)): found =>
                 def shown(name: String, owners: Chunk[Listed]): ToolOutcome =
                   val located = parentLocations(owners.map(_._2), definitions)
-                  ToolOutcome.ok(McpContent.Text((fromTasty(name, found, owners, located) ++ notes).mkString("\n")))
+                  val lines = fromTasty(name, found, origin, owners, located)
+                  ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
                 inherited(found, fullName.value, limit, includeHidden).map: groups =>
                   val owners = found.own.owners.zip(groups)
                   query match
@@ -163,7 +206,7 @@ private[server] object Inspect:
                       else ToolOutcome.error((noMember(fullName.value, member, owners) ++ notes).mkString("\n"))
       end match
     end if
-  end reply
+  end answer
 
   /** Main JVM modules first; only the one named `module` when given and the build's classpaths are loaded. */
   def ordered(modules: Chunk[ModuleClasspath], module: Maybe[String]): Either[String, Chunk[ModuleClasspath]] =
@@ -332,10 +375,13 @@ private[server] object Inspect:
   private def fromTasty(
       name: String,
       found: Compiled,
+      origin: Origin,
       owners: Chunk[Listed],
       located: Map[(String, Path), String]
   ): Chunk[String] =
-    val header = s"$name from .tasty, module ${found.module.module.name}."
+    val header = origin match
+      case Origin.Modules  => s"$name from .tasty, module ${found.module.module.name}."
+      case Origin.Artifact => s"$name from .tasty."
     val lines = owners
       .flatMap: (owner, inherited) =>
         val definition = found.candidate.definition
@@ -471,6 +517,8 @@ private[server] object Inspect:
               s"$where its .tasty file. $missing Retry without the module filter. If needed, $compileFirst"
           case _: Location.Dependency =>
             s"$where its .tasty file, as Java and Scala 2 jars have none. $missing There's no fuller answer."
+      case Fallback.NotInJar =>
+        s"its jar holds no .tasty file, as Java and Scala 2 jars have none. $missing There's no fuller answer."
       case Fallback.Unreadable(message) => s"its .tasty file could not be read: $message. $missing"
   end because
 

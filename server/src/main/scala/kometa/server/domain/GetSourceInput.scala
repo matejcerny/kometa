@@ -9,5 +9,7 @@ private[server] final case class GetSourceInput(
     module: Maybe[String] = Absent,
     @doc("Max lines per definition.") limit: Int = 100,
     @doc("Workspace names or paths; empty means all.") workspaces: Chunk[String] = Chunk.empty,
-    @doc("Include the Scaladoc.") docs: Boolean = false
+    @doc("Include the Scaladoc.") docs: Boolean = false,
+    @doc("Read only this published library, e.g. org.typelevel::cats-core:2.10.0; version optional.")
+    artifact: Maybe[String] = Absent
 ) derives Schema

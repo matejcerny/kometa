@@ -28,9 +28,12 @@ trait DependencyIndex:
   def indexed(jars: Chunk[SourcesJar])(using Frame): DependencyMatches < Async
 
   /** Records `workspace`'s jars and starts indexing the ones not indexed yet, without waiting for them. Drops from
-    * memory the jars no workspace uses anymore.
+    * memory the jars no workspace uses anymore, unless kept.
     */
   def use(workspace: Path, jars: Chunk[SourcesJar])(using Frame): Unit < Async
+
+  /** Keeps `jar` in memory for the whole session and waits for its definitions, indexing it if needed. */
+  def keep(jar: SourcesJar)(using Frame): Chunk[Definition] < Async
 end DependencyIndex
 
 object DependencyIndex:
@@ -43,8 +46,8 @@ object DependencyIndex:
   /** A jar indexed, or indexing, at `stamp`. */
   final private case class Entry(stamp: PathStat, definitions: Fiber.Promise[Chunk[Definition], Any])
 
-  /** `entries` by jar path, and the jar paths each workspace uses. */
-  final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]])
+  /** `entries` by jar path, the jar paths each workspace uses, and the jar paths kept for the session. */
+  final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]], kept: Set[Path])
 
   /** Bump when an unchanged jar's outline changes. */
   private val outlineVersion = OutlineVersion(5)
@@ -52,15 +55,15 @@ object DependencyIndex:
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")
 
-  /** Keeps jars' definitions in memory until no workspace uses them, indexing each jar at most once per size and
-    * modified time. Caches each jar's outline in a file of its own in `folder`.
+  /** Keeps jars' definitions in memory until no workspace uses them, unless kept, indexing each jar at most once per
+    * size and modified time. Caches each jar's outline in a file of its own in `folder`.
     */
   def init(folder: Path)(using Frame): DependencyIndex < (Sync & Scope) =
-    for
-      state <- AtomicRef.init(State(entries = Map.empty, used = Map.empty))
-      processors <- System.availableProcessors
-      parsing <- Meter.initSemaphore(processors)
-    yield InMemory(folder, state, parsing)
+    System.availableProcessors.map(Meter.initSemaphore(_)).map(init(folder, _))
+
+  /** Like `init(folder)`, indexing as many jars at once as `parsing` allows. */
+  private[server] def init(folder: Path, parsing: Meter)(using Frame): DependencyIndex < Sync =
+    AtomicRef.init(State(entries = Map.empty, used = Map.empty, kept = Set.empty)).map(InMemory(folder, _, parsing))
 
   final private class InMemory(folder: Path, state: AtomicRef[State], parsing: Meter) extends DependencyIndex:
     def search(jars: Chunk[SourcesJar], query: String, kinds: Set[Kind], limit: Int)(using
@@ -83,45 +86,56 @@ object DependencyIndex:
       state
         .updateAndGet: current =>
           val used = current.used.updated(workspace, jars.map(_.path).toSet)
-          val kept = used.values.flatten.toSet
-          State(current.entries.filter((path, _) => kept.contains(path)), used)
+          val kept = used.values.flatten.toSet ++ current.kept
+          current.copy(entries = current.entries.filter((path, _) => kept.contains(path)), used = used)
         .andThen(Kyo.foreachDiscard(jars)(definitions))
+
+    def keep(jar: SourcesJar)(using Frame): Chunk[Definition] < Async =
+      state
+        .updateAndGet(current => current.copy(kept = current.kept + jar.path))
+        .andThen(entryOf(jar))
+        .map:
+          case Present(found) => found.definitions.getResult.map(_.foldError(identity, _ => Chunk.empty))
+          case Absent         => Chunk.empty
 
     /** Absent while `jar` is indexing. */
     private def definitions(jar: SourcesJar)(using Frame): Maybe[Chunk[Definition]] < Async =
+      entryOf(jar).map:
+        case Present(found) => found.definitions.poll.map(_.map(_.foldError(_.eval, _ => Chunk.empty)))
+        case Absent         => Present(Chunk.empty)
+
+    /** `jar`'s entry, started unless indexed or indexing. Absent when `jar` is unreadable. */
+    private def entryOf(jar: SourcesJar)(using Frame): Maybe[Entry] < Async =
       Abort.recover[FileSystemException](error =>
-        Log.warn(s"Could not read ${jar.path}: ${error.getMessage}").andThen(Present(Chunk.empty))
+        Log.warn(s"Could not read ${jar.path}: ${error.getMessage}").andThen(Absent)
       ):
         for
           stamp <- Path.runReadOnly(jar.path.stat)
           current <- state.get
           found <- entry(current, jar, stamp) match
-            case Some(existing) => poll(existing)
+            case Some(existing) => Kyo.lift(existing)
             // A cancel between publishing and linking the promise would leave it pending forever.
             case None => Async.uninterruptible(start(jar, stamp))
-        yield found
+        yield Present(found)
 
     /** Starts indexing `jar` unless another call started it first. */
-    private def start(jar: SourcesJar, stamp: PathStat)(using Frame): Maybe[Chunk[Definition]] < Sync =
+    private def start(jar: SourcesJar, stamp: PathStat)(using Frame): Entry < Sync =
       for
         promise <- Fiber.Promise.init[Chunk[Definition], Any]
+        started = Entry(stamp, promise)
         previous <- state.getAndUpdate: current =>
           if entry(current, jar, stamp).isDefined then current
-          else current.copy(entries = current.entries.updated(jar.path, Entry(stamp, promise)))
+          else current.copy(entries = current.entries.updated(jar.path, started))
         found <- entry(previous, jar, stamp) match
-          case Some(existing) => poll(existing)
+          case Some(existing) => Kyo.lift(existing)
           case None           =>
             // `parsing` closes with the index's scope, ending the jars still waiting.
             val indexing = Abort.recover[Closed](_ => Chunk.empty[Definition])(parsing.run(index(jar, stamp)))
-            Fiber.initUnscoped(indexing).map(promise.becomeDiscard).andThen(Absent)
+            Fiber.initUnscoped(indexing).map(promise.becomeDiscard).andThen(started)
       yield found
 
     private def entry(current: State, jar: SourcesJar, stamp: PathStat): Option[Entry] =
       current.entries.get(jar.path).filter(_.stamp == stamp)
-
-    /** Absent while `existing` is indexing. */
-    private def poll(existing: Entry)(using Frame): Maybe[Chunk[Definition]] < Sync =
-      existing.definitions.poll.map(_.map(_.foldError(_.eval, _ => Chunk.empty)))
 
     private def index(jar: SourcesJar, stamp: PathStat)(using Frame): Chunk[Definition] < Sync =
       val name = jar.path.name.getOrElse("jar").stripSuffix(".jar")
