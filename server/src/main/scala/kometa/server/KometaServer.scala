@@ -53,6 +53,7 @@ object KometaServer:
         FindSymbol.handler(workspaces, dependencies, fetcher),
         Inspect.handler(workspaces, dependencies, fetcher),
         GetSource.handler(workspaces, dependencies, fetcher),
+        SearchText.handler(workspaces, dependencies, fetcher),
         ListModules.handler(workspaces),
         Compile.handler(workspaces),
         Test.handler(workspaces),

@@ -21,7 +21,7 @@ import kometa.domain.{
   Version
 }
 import kometa.scala3.Scala3Language
-import kometa.server.domain.{ DependencyMatches, FetchFailed, Indexed, InspectInput, WorkspaceName }
+import kometa.server.domain.{ Coordinates, DependencyMatches, FetchFailed, Indexed, InspectInput, WorkspaceName }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -395,8 +395,7 @@ class InspectTest extends Test[Any]:
     for
       kyoData <- testPath("KOMETA_KYO_DATA_JAR")
       outcome <-
-        val binary = kyoData.name.getOrElse("kyo-data.jar").stripSuffix(".jar")
-        val sourcesJar = Path(s"/cache/$binary-sources.jar")
+        val sourcesJar = Path(s"${kyoData.toString.stripSuffix(".jar")}-sources.jar")
         val chunk = Definition(
           DefinitionName("kyo.Chunk"),
           Kind.Class,
@@ -425,7 +424,11 @@ class InspectTest extends Test[Any]:
   "an artifact's type is read whole from its jar's .tasty file" in:
     for
       (kyoData, sources) <- kyoDataSources
-      outcome <- inArtifact(Result.succeed(Present(sources)), Result.succeed(Chunk(kyoData)), InspectInput("kyo.Chunk"))
+      outcome <- inArtifact(
+        Result.succeed(Present(sources)),
+        _ => Result.succeed(Chunk(kyoData)),
+        InspectInput("kyo.Chunk")
+      )
     yield
       val lines = text(outcome).linesIterator.toList
       assert(
@@ -442,7 +445,7 @@ class InspectTest extends Test[Any]:
       (kyoData, sources) <- kyoDataSources
       outcome <- inArtifact(
         Result.succeed(Present(sources)),
-        Result.succeed(Chunk(kyoData)),
+        _ => Result.succeed(Chunk(kyoData)),
         InspectInput("kyo.Chunk.Indexed.flattenChunk")
       )
     yield
@@ -462,7 +465,7 @@ class InspectTest extends Test[Any]:
       binary = folder / "thing_2.13-1.0.jar"
       _ <- TestJar.write(sources.path, "thing/Thing.scala" -> thingText)
       _ <- TestJar.write(binary, "thing/Thing.class" -> "")
-      outcome <- inArtifact(Result.succeed(Present(sources)), Result.succeed(Chunk(binary)), InspectInput("Thing"))
+      outcome <- inArtifact(Result.succeed(Present(sources)), _ => Result.succeed(Chunk(binary)), InspectInput("Thing"))
     yield
       val expected =
         """thing.Thing from sources: its jar holds no .tasty file, as Java and Scala 2 jars have none. Missing: inherited members and inferred types. There's no fuller answer.
@@ -473,17 +476,56 @@ class InspectTest extends Test[Any]:
 
   "an artifact with a module or workspaces is an error" in:
     val notFetched = Result.fail(FetchFailed("cs ran"))
-    inArtifact(notFetched, notFetched, InspectInput("Thing", module = Present("core"), workspaces = Chunk("kometa")))
+    inArtifact(
+      notFetched,
+      _ => notFetched,
+      InspectInput("Thing", module = Present("core"), workspaces = Chunk("kometa"))
+    )
       .map: outcome =>
         val expected = "artifact can't be combined with module or workspaces."
         assert(outcome.isError && text(outcome) == expected, text(outcome))
 
-  "a failed fetch of an artifact's jars is an error with cs's message" in:
+  "an artifact without a version reads .tasty from jars at its sources jar's version" in:
+    for
+      (kyoData, sources) <- kyoDataSources
+      jars = (coordinates: Coordinates) =>
+        if coordinates.value == "org.example::thing:1.0" then Result.succeed(Chunk(kyoData))
+        else Result.fail(FetchFailed(s"Fetched ${coordinates.value}"))
+      outcome <- inArtifact(Result.succeed(Present(sources)), jars, InspectInput("kyo.Chunk"), "org.example::thing")
+    yield assert(!outcome.isError && text(outcome).startsWith("kyo.Chunk from .tasty.\n"), text(outcome))
+
+  "an artifact's unmatched or ambiguous name fetches no jars" in:
+    val unfetched = (_: Coordinates) => Result.panic(AssertionError("Fetched jars."))
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      sources = SourcesJar(folder / "thing_3-1.0-sources.jar", Artifact("thing_3"), Present(Version("1.0")))
+      _ <- TestJar.write(
+        sources.path,
+        "a/Thing.scala" -> "package a\n\nclass Thing\n",
+        "b/Thing.scala" -> "package b\n\nclass Thing\n"
+      )
+      unmatched <- inArtifact(Result.succeed(Present(sources)), unfetched, InspectInput("Other"))
+      ambiguous <- inArtifact(Result.succeed(Present(sources)), unfetched, InspectInput("Thing"))
+    yield assert(
+      unmatched.isError && text(unmatched).startsWith("No class") &&
+        ambiguous.isError && text(ambiguous).startsWith("\"Thing\" names several definitions"),
+      s"${text(unmatched)}\n${text(ambiguous)}"
+    )
+    end for
+
+  "a failed fetch of an artifact's jars answers from its sources jar with cs's message" in:
     for
       (_, sources) <- kyoDataSources
       failed = FetchFailed("Resolution error: Error downloading org.example:thing_3:1.0")
-      outcome <- inArtifact(Result.succeed(Present(sources)), Result.fail(failed), InspectInput("kyo.Chunk"))
-    yield assert(outcome.isError && text(outcome) == failed.message, text(outcome))
+      outcome <- inArtifact(Result.succeed(Present(sources)), _ => Result.fail(failed), InspectInput("kyo.Chunk"))
+    yield
+      val expected =
+        """kyo.Chunk from sources: its jars could not be fetched: Resolution error: Error downloading org.example:thing_3:1.0. Missing: inherited members and inferred types.
+          |sealed abstract class Chunk[+A]  // kyo-data_3:1.0 kyo/Chunk.scala:3
+          |object Chunk  // kyo-data_3:1.0 kyo/Chunk.scala:5
+          |  Members:
+          |    sealed abstract class Indexed[A] extends Chunk[A]  // line 6""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
   private val thingText =
     """package thing
@@ -493,7 +535,7 @@ class InspectTest extends Test[Any]:
       |}
       |""".stripMargin
 
-  /** kyo-data's jar, and a sources jar for it declaring `kyo.Chunk` and `kyo.Chunk.Indexed`. */
+  /** A copy of kyo-data's jar, and a sources jar beside it declaring `kyo.Chunk` and `kyo.Chunk.Indexed`. */
   private def kyoDataSources(using
       Frame,
       AssertScope
@@ -501,8 +543,10 @@ class InspectTest extends Test[Any]:
     for
       kyoData <- testPath("KOMETA_KYO_DATA_JAR")
       folder <- Path.run(Path.tempDir("kometa-artifact"))
-      binary = kyoData.name.getOrElse("kyo-data.jar").stripSuffix(".jar")
-      sources = SourcesJar(folder / s"$binary-sources.jar", Artifact("kyo-data_3"), Present(Version("1.0")))
+      name = kyoData.name.getOrElse("kyo-data.jar")
+      _ <- Path.run(kyoData.copy(folder / name))
+      sources =
+        SourcesJar(folder / s"${name.stripSuffix(".jar")}-sources.jar", Artifact("kyo-data_3"), Present(Version("1.0")))
       chunkText =
         """package kyo
           |
@@ -512,18 +556,19 @@ class InspectTest extends Test[Any]:
           |  sealed abstract class Indexed[A] extends Chunk[A]
           |""".stripMargin
       _ <- TestJar.write(sources.path, "kyo/Chunk.scala" -> chunkText)
-    yield (kyoData, sources)
+    yield (folder / name, sources)
 
-  /** inspect's answer for an artifact whose sources jar fetches as `sources` and jars as `jars`. */
+  /** inspect's answer for `artifact`, whose sources jar fetches as `sources` and jars as `jars` gives. */
   private def inArtifact(
       sources: Result[FetchFailed, Maybe[SourcesJar]],
-      jars: Result[FetchFailed, Chunk[Path]],
-      input: InspectInput
+      jars: Coordinates => Result[FetchFailed, Chunk[Path]],
+      input: InspectInput,
+      artifact: String = "org.example::thing:1.0"
   )(using Frame): ToolOutcome < (Async & Scope & Abort[FileSystemException]) =
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       dependencies <- DependencyIndex.init(cache)
-      outcome <- Inspect.inArtifact("org.example::thing:1.0", FakeFetcher(sources, jars), dependencies, input)
+      outcome <- Inspect.inArtifact(artifact, FakeFetcher(sources, jars), dependencies, input)
     yield outcome
 
   private def fixture(using Frame): Chunk[Definition] < Abort[ParseError] = Scala3Language.outline(source, fixtureText)
@@ -558,12 +603,11 @@ class InspectTest extends Test[Any]:
       AssertScope
   ): ToolOutcome < Sync =
     testPath("KOMETA_KYO_DATA_JAR").map: kyoData =>
-      val binary = kyoData.name.getOrElse("kyo-data.jar").stripSuffix(".jar")
       val definitions = declared.map: (declaredName, kind) =>
         val entry = JarEntry(s"kyo/${declaredName.split('.')(1)}.scala")
         val location =
           Location.Dependency(
-            Path(s"/cache/$binary-sources.jar"),
+            Path(s"${kyoData.toString.stripSuffix(".jar")}-sources.jar"),
             Artifact("kyo-data_3"),
             Present(Version("1.0")),
             entry

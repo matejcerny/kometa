@@ -65,6 +65,7 @@ jobs:
         run: >-
           sbt --server 'core/test;
           langScala3/test;
+          langJava/test;
           tasty/test;
           tastyOracle/test;
           buildApi/test;
@@ -103,6 +104,7 @@ jobs:
         run: >-
           sbt --server -J-Xmx6G 'coreNative/test;
           langScala3Native/test;
+          langJavaNative/test;
           tastyNative/test;
           buildApiNative/test;
           buildSbtNative/test;

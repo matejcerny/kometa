@@ -40,7 +40,8 @@ commands += Command.single("testEachSuite"): (state, projectId) =>
 lazy val root = project
   .in(file("."))
   .aggregate(
-    (Seq(core, langScala3, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) :+ LocalProject(tastyOracle.id)) *
+    (Seq(core, langScala3, langJava, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) :+
+      LocalProject(tastyOracle.id)) *
   )
   .settings(name := "kometa", publish / skip := true)
 
@@ -68,6 +69,12 @@ lazy val langScala3 = (projectMatrix in file("modules/lang/scala3"))
       kyoTestRunner
     )
   )
+  .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
+  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
+
+lazy val langJava = (projectMatrix in file("modules/lang/java"))
+  .dependsOn(core)
+  .settings(name := "kometa-lang-java", libraryDependencies ++= Seq(kyoTestApi, kyoTestRunner))
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
 
@@ -145,6 +152,7 @@ lazy val server = (projectMatrix in file("server"))
   .dependsOn(
     core % "compile->compile;test->test",
     langScala3,
+    langJava,
     tasty,
     buildApi,
     buildSbt % "compile->compile;test->test"

@@ -13,7 +13,7 @@ import kometa.domain.{
   Platform,
   SourceLine
 }
-import kometa.server.domain.{ DependencyMatches, Indexed, InspectInput as Input, Workspace }
+import kometa.server.domain.{ DependencyMatches, FetchFailed, Indexed, InspectInput as Input, Workspace }
 import kometa.tasty.domain.{ Inherited, Member, Modifier, OwnMembers, Owner }
 import kometa.tasty.{ Lookup, Members, Printer }
 import kyo.*
@@ -41,6 +41,18 @@ private[server] object Inspect:
     case WholeType(typeName: String)
     case OneMember(typeName: String, member: String)
 
+  /** The one type `query` names, its candidates, and every definition searched. */
+  final private case class Found(
+      query: Query,
+      fullName: String,
+      candidates: Chunk[Candidate],
+      definitions: Chunk[Definition]
+  ):
+    // A requested member may be private or compiler-generated, e.g. a case class's `copy`.
+    def includeHidden: Boolean = query match
+      case _: Query.WholeType => false
+      case _: Query.OneMember => true
+
   /** An owner, and what it inherits or why that could not be read. */
   private type Listed = (Owner, Either[String, Chunk[Inherited]])
 
@@ -59,6 +71,7 @@ private[server] object Inspect:
   private enum Fallback:
     case NotLoaded, NotCompiled, NotInJar
     case Unreadable(message: String)
+    case NotFetched(message: String)
 
   def handler(workspaces: Workspaces, dependencies: DependencyIndex, fetcher: ArtifactFetcher)(using
       Frame
@@ -89,17 +102,27 @@ private[server] object Inspect:
   ): ToolOutcome < Async =
     val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
       .collect { case (name, true) => name }
+    // The .tasty readers take a module's classpath; this module is never shown.
+    val module =
+      Module(ModuleId(artifact), ModuleName(artifact), artifact, Platform.Jvm, isSbtBuild = false, isTest = false)
     ArtifactSources
-      .withJars(artifact, combined, fetcher, dependencies)
+      .pinned(artifact, combined, fetcher, dependencies)
       .map:
-        case Left(problem)              => ToolOutcome.error(problem)
-        case Right((definitions, jars)) =>
-          // The .tasty readers take a module's classpath; this module is never shown.
-          val module =
-            Module(ModuleId(artifact), ModuleName(artifact), artifact, Platform.Jvm, isSbtBuild = false, isTest = false)
-          val classpath = ModuleClasspath(module, classFolder = Path(), jars)
-          val pool = definitions.map(Candidate(_, Chunk(classpath)))
-          answer(pool, Chunk(classpath), Origin.Artifact, notes = Chunk.empty, input)
+        case Left(problem)                     => ToolOutcome.error(problem)
+        case Right((definitions, coordinates)) =>
+          lookedUp(definitions.map(Candidate(_, Chunk.empty)), notes = Chunk.empty, input) match
+            case Left(outcome) => outcome
+            case Right(found)  =>
+              val notFetched = (failed: FetchFailed) =>
+                fallback(found, Fallback.NotFetched(failed.message), notes = Chunk.empty, input)
+              Abort.recover[FetchFailed](notFetched)(
+                fetcher
+                  .jars(coordinates)
+                  .map: jars =>
+                    val classpath = ModuleClasspath(module, classFolder = Path(), jars)
+                    val held = found.copy(candidates = found.candidates.map(_.copy(modules = Chunk(classpath))))
+                    fromCompiled(held, Chunk(classpath), Origin.Artifact, notes = Chunk.empty, input)
+              )
   end inArtifact
 
   /** Inspects in `covered` and their sources jars, without waiting for jars still indexing. */
@@ -140,6 +163,12 @@ private[server] object Inspect:
       notes: Chunk[String],
       input: Input
   )(using Frame): ToolOutcome < Sync =
+    lookedUp(pool, notes, input) match
+      case Left(outcome) => outcome
+      case Right(found)  => fromCompiled(found, modules, origin, notes, input)
+
+  /** The one type in `pool` that `input` names, else the error answer, followed by `notes`. */
+  private def lookedUp(pool: Chunk[Candidate], notes: Chunk[String], input: Input): Either[ToolOutcome, Found] =
     val definitions = pool.map(_.definition)
     val types = definitions.filter(definition => inspectedKinds.contains(definition.kind))
     def typesNamed(name: String): Chunk[DefinitionName] = Lookup.named(types, name).map(_.name).distinct
@@ -153,7 +182,7 @@ private[server] object Inspect:
         (Query.OneMember(owner, member), if member.isEmpty then Chunk.empty else typesNamed(owner))
     if names.isEmpty then
       val missing = s"""No class, trait, object, enum or type, nor a member of one, is named "${input.name}"."""
-      ToolOutcome.error((missing +: notes).mkString("\n"))
+      Left(ToolOutcome.error((missing +: notes).mkString("\n")))
     else if names.size > 1 then
       val listed = definitions
         .filter(definition => inspectedKinds.contains(definition.kind) && names.contains(definition.name))
@@ -162,7 +191,7 @@ private[server] object Inspect:
           val shown = FindSymbol.place(definition.location, definition.line, copies = Chunk.empty)
           s"${FindSymbol.kindName(definition.kind)}  ${definition.name}  $shown"
       val header = s""""${query.typeName}" names several definitions; call inspect with a full name:"""
-      ToolOutcome.error(((header +: listed) ++ notes).mkString("\n"))
+      Left(ToolOutcome.error(((header +: listed) ++ notes).mkString("\n")))
     else
       val fullName = names.head
       val candidates = pool
@@ -170,43 +199,54 @@ private[server] object Inspect:
           inspectedKinds.contains(candidate.definition.kind) && candidate.definition.name == fullName
         )
         .distinctBy(_.definition)
-      // A requested member may be private or compiler-generated, e.g. a case class's `copy`.
-      val (limit, includeHidden) = query match
-        case Query.WholeType(_) => (input.limit, false)
-        case _: Query.OneMember => (Int.MaxValue, true)
-      ordered(modules, input.module) match
-        case Left(problem) => ToolOutcome.error(problem)
-        case Right(order)  =>
-          def fallback(reason: Fallback): ToolOutcome =
-            val owners = fromSources(fullName.value, candidates, definitions, includeHidden)
-            val header = because(reason, candidates.head.definition.location, input.module)
-            answerFromSources(query, fullName.value, owners, header, notes)
-          recovered(compiled(order, candidates, fullName.value, includeHidden)).map:
-            case Left(message)    => fallback(Fallback.Unreadable(message))
-            case Right(maybeRead) =>
-              val notRead = origin match
-                case Origin.Artifact                                   => Fallback.NotInJar
-                case Origin.Modules if candidates.head.modules.isEmpty => Fallback.NotLoaded
-                case Origin.Modules                                    => Fallback.NotCompiled
-              maybeRead.fold[ToolOutcome < Sync](fallback(notRead)): found =>
-                def shown(name: String, owners: Chunk[Listed]): ToolOutcome =
-                  val located = parentLocations(owners.map(_._2), definitions)
-                  val lines = fromTasty(name, found, origin, owners, located)
-                  ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
-                inherited(found, fullName.value, limit, includeHidden).map: groups =>
-                  val owners = found.own.owners.zip(groups)
-                  query match
-                    case Query.WholeType(_)         => shown(fullName.value, owners)
-                    case Query.OneMember(_, member) =>
-                      val matched = matching(owners, member)
-                      val kept = matched.filter((owner, inherited) =>
-                        owner.members.nonEmpty || inherited.fold(_ => true, _.nonEmpty)
-                      )
-                      if matched.exists(hasMatch) then shown(s"${fullName.value}.$member", kept)
-                      else ToolOutcome.error((noMember(fullName.value, member, owners) ++ notes).mkString("\n"))
-      end match
+      Right(Found(query, fullName.value, candidates, definitions))
     end if
-  end answer
+  end lookedUp
+
+  /** `found` read from its `.tasty` file in `modules` as `origin` says, else from sources, followed by `notes`. */
+  private def fromCompiled(
+      found: Found,
+      modules: Chunk[ModuleClasspath],
+      origin: Origin,
+      notes: Chunk[String],
+      input: Input
+  )(using Frame): ToolOutcome < Sync =
+    val Found(query, fullName, candidates, definitions) = found
+    val limit = if found.includeHidden then Int.MaxValue else input.limit
+    ordered(modules, input.module) match
+      case Left(problem) => ToolOutcome.error(problem)
+      case Right(order)  =>
+        recovered(compiled(order, candidates, fullName, found.includeHidden)).map:
+          case Left(message)    => fallback(found, Fallback.Unreadable(message), notes, input)
+          case Right(maybeRead) =>
+            val notRead = origin match
+              case Origin.Artifact                                   => Fallback.NotInJar
+              case Origin.Modules if candidates.head.modules.isEmpty => Fallback.NotLoaded
+              case Origin.Modules                                    => Fallback.NotCompiled
+            maybeRead.fold[ToolOutcome < Sync](fallback(found, notRead, notes, input)): read =>
+              def shown(name: String, owners: Chunk[Listed]): ToolOutcome =
+                val located = parentLocations(owners.map(_._2), definitions)
+                val lines = fromTasty(name, read, origin, owners, located)
+                ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
+              inherited(read, fullName, limit, found.includeHidden).map: groups =>
+                val owners = read.own.owners.zip(groups)
+                query match
+                  case Query.WholeType(_)         => shown(fullName, owners)
+                  case Query.OneMember(_, member) =>
+                    val matched = matching(owners, member)
+                    val kept = matched.filter((owner, inherited) =>
+                      owner.members.nonEmpty || inherited.fold(_ => true, _.nonEmpty)
+                    )
+                    if matched.exists(hasMatch) then shown(s"$fullName.$member", kept)
+                    else ToolOutcome.error((noMember(fullName, member, owners) ++ notes).mkString("\n"))
+    end match
+  end fromCompiled
+
+  /** `found` answered from sources for `reason`, followed by `notes`. */
+  private def fallback(found: Found, reason: Fallback, notes: Chunk[String], input: Input): ToolOutcome =
+    val owners = fromSources(found.fullName, found.candidates, found.definitions, found.includeHidden)
+    val header = because(reason, found.candidates.head.definition.location, input.module)
+    answerFromSources(found.query, found.fullName, owners, header, notes)
 
   /** Main JVM modules first; only the one named `module` when given and the build's classpaths are loaded. */
   def ordered(modules: Chunk[ModuleClasspath], module: Maybe[String]): Either[String, Chunk[ModuleClasspath]] =
@@ -359,8 +399,7 @@ private[server] object Inspect:
           .filter: definition =>
             definition.name.value == parent && (definition.location match
               case Location.Workspace(_)             => binary.isEmpty
-              case Location.Dependency(jar, _, _, _) =>
-                binary.nonEmpty && jar.name.map(_.stripSuffix("-sources.jar")) == binary)
+              case Location.Dependency(jar, _, _, _) => Lookup.isBinary(jar, root))
           // The file it was compiled from, then a class's or trait's line, not its companion's.
           .sortBy(definition => (!sameFile(definition.location, sourcePath), definition.kind == Kind.Object))
         val shown = matching.headOption match
@@ -520,6 +559,7 @@ private[server] object Inspect:
       case Fallback.NotInJar =>
         s"its jar holds no .tasty file, as Java and Scala 2 jars have none. $missing There's no fuller answer."
       case Fallback.Unreadable(message) => s"its .tasty file could not be read: $message. $missing"
+      case Fallback.NotFetched(message) => s"its jars could not be fetched: $message. $missing"
   end because
 
   def pendingLine(pendingJars: Int): Chunk[String] =

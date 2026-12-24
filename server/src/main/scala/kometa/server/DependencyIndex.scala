@@ -2,7 +2,6 @@ package kometa.server
 
 import kometa.Search
 import kometa.domain.{ Definition, DefinitionName, Kind, LineRange, Location, Signature, SourcesJar }
-import kometa.scala3.JarOutliner
 import kometa.server.domain.{
   CacheKey,
   CachedDefinition,
@@ -18,13 +17,15 @@ import kyo.Path.PathStat
 /** Definitions in dependencies' sources jars. */
 trait DependencyIndex:
   /** The best `limit` matches among `jars`, ranked like `Search`, each with its copies in the other jars. Starts
-    * indexing the jars not indexed yet, without waiting for them.
+    * indexing the jars not indexed yet, without waiting for them. A jar neither used nor kept stays pending.
     */
   def search(jars: Chunk[SourcesJar], query: String, kinds: Set[Kind], limit: Int)(using
       Frame
   ): DependencyMatches < Async
 
-  /** Every definition indexed so far in `jars`. Starts indexing the others, without waiting for them. */
+  /** Every definition indexed so far in `jars`. Starts indexing the others, without waiting for them. A jar neither
+    * used nor kept stays pending.
+    */
   def indexed(jars: Chunk[SourcesJar])(using Frame): DependencyMatches < Async
 
   /** Records `workspace`'s jars and starts indexing the ones not indexed yet, without waiting for them. Drops from
@@ -32,8 +33,13 @@ trait DependencyIndex:
     */
   def use(workspace: Path, jars: Chunk[SourcesJar])(using Frame): Unit < Async
 
-  /** Keeps `jar` in memory for the whole session and waits for its definitions, indexing it if needed. */
+  /** Keeps `jar` in memory while it's among the `keptJars` most recently kept, and waits for its definitions, indexing
+    * it if needed.
+    */
   def keep(jar: SourcesJar)(using Frame): Chunk[Definition] < Async
+
+  /** Waits for `jar`'s definitions, indexing it if needed. Keeps them in memory only when `jar` is used or kept. */
+  def await(jar: SourcesJar)(using Frame): Chunk[Definition] < Async
 end DependencyIndex
 
 object DependencyIndex:
@@ -46,11 +52,16 @@ object DependencyIndex:
   /** A jar indexed, or indexing, at `stamp`. */
   final private case class Entry(stamp: PathStat, definitions: Fiber.Promise[Chunk[Definition], Any])
 
-  /** `entries` by jar path, the jar paths each workspace uses, and the jar paths kept for the session. */
-  final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]], kept: Set[Path])
+  /** `entries` by jar path, only for used or kept paths, the jar paths each workspace uses, and the jar paths kept,
+    * least recently kept first.
+    */
+  final private case class State(entries: Map[Path, Entry], used: Map[Path, Set[Path]], kept: Chunk[Path])
+
+  /** How many kept jars stay in memory. */
+  private[server] val keptJars = 8
 
   /** Bump when an unchanged jar's outline changes. */
-  private val outlineVersion = OutlineVersion(5)
+  private val outlineVersion = OutlineVersion(6)
 
   /** `$XDG_CACHE_HOME/kometa`, by default `~/.cache/kometa`, on every OS. */
   def folder(using Frame): Path < Sync = Xdg.folder("XDG_CACHE_HOME", Path.userPaths.home / ".cache")
@@ -63,7 +74,7 @@ object DependencyIndex:
 
   /** Like `init(folder)`, indexing as many jars at once as `parsing` allows. */
   private[server] def init(folder: Path, parsing: Meter)(using Frame): DependencyIndex < Sync =
-    AtomicRef.init(State(entries = Map.empty, used = Map.empty, kept = Set.empty)).map(InMemory(folder, _, parsing))
+    AtomicRef.init(State(entries = Map.empty, used = Map.empty, kept = Chunk.empty)).map(InMemory(folder, _, parsing))
 
   final private class InMemory(folder: Path, state: AtomicRef[State], parsing: Meter) extends DependencyIndex:
     def search(jars: Chunk[SourcesJar], query: String, kinds: Set[Kind], limit: Int)(using
@@ -92,11 +103,16 @@ object DependencyIndex:
 
     def keep(jar: SourcesJar)(using Frame): Chunk[Definition] < Async =
       state
-        .updateAndGet(current => current.copy(kept = current.kept + jar.path))
-        .andThen(entryOf(jar))
-        .map:
-          case Present(found) => found.definitions.getResult.map(_.foldError(identity, _ => Chunk.empty))
-          case Absent         => Chunk.empty
+        .updateAndGet: current =>
+          val kept = (current.kept.filterNot(_ == jar.path) :+ jar.path).takeRight(keptJars)
+          val evicted = current.kept.toSet -- kept -- current.used.values.flatten
+          current.copy(entries = current.entries -- evicted, kept = kept)
+        .andThen(await(jar))
+
+    def await(jar: SourcesJar)(using Frame): Chunk[Definition] < Async =
+      entryOf(jar).map:
+        case Present(found) => found.definitions.getResult.map(_.foldError(identity, _ => Chunk.empty))
+        case Absent         => Chunk.empty
 
     /** Absent while `jar` is indexing. */
     private def definitions(jar: SourcesJar)(using Frame): Maybe[Chunk[Definition]] < Async =
@@ -118,13 +134,14 @@ object DependencyIndex:
             case None => Async.uninterruptible(start(jar, stamp))
         yield Present(found)
 
-    /** Starts indexing `jar` unless another call started it first. */
+    /** Starts indexing `jar` unless another call started it first. Stores it only while used or kept. */
     private def start(jar: SourcesJar, stamp: PathStat)(using Frame): Entry < Sync =
       for
         promise <- Fiber.Promise.init[Chunk[Definition], Any]
         started = Entry(stamp, promise)
         previous <- state.getAndUpdate: current =>
-          if entry(current, jar, stamp).isDefined then current
+          val retained = current.kept.contains(jar.path) || current.used.values.exists(_.contains(jar.path))
+          if entry(current, jar, stamp).isDefined || !retained then current
           else current.copy(entries = current.entries.updated(jar.path, started))
         found <- entry(previous, jar, stamp) match
           case Some(existing) => Kyo.lift(existing)

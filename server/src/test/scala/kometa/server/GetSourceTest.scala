@@ -15,7 +15,7 @@ import kometa.domain.{
   SourcesJar,
   Version
 }
-import kometa.scala3.{ JarOutliner, Scala3Language }
+import kometa.scala3.Scala3Language
 import kometa.server.domain.{ DependencyMatches, FetchFailed, GetSourceInput, Indexed, WorkspaceName }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
@@ -157,7 +157,7 @@ class GetSourceTest extends Test[Any]:
 
   "a module with several copies on its classpath shows the first one there" in:
     val app = holding("app", "3.6.0")
-    val both = app.copy(classpath = app.classpath :+ Path("/cache/cats-effect_3-3.7.1.jar"))
+    val both = app.copy(classpath = app.classpath :+ Path("cats-effect_3-3.7.1.jar"))
     inJars("cats.effect.IO.version", Chunk("3.7.1", "3.6.0"), Chunk(both)).map: outcome =>
       val expected =
         """cats-effect_3:3.6.0 cats/effect/IO.scala:8
@@ -316,6 +316,32 @@ class GetSourceTest extends Test[Any]:
           |  IO.FlatMap(this, f)""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  "a Java artifact's definition shows its sources jar entry's lines with its Javadoc" in:
+    val stringsJava =
+      """package com.google.common.base;
+        |
+        |public final class Strings {
+        |  /** Whether `string` is null or empty. */
+        |  public static boolean isNullOrEmpty(String string) {
+        |    return string == null || string.isEmpty();
+        |  }
+        |}
+        |""".stripMargin
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / "guava-33.0.0-jre-sources.jar", Artifact("guava"), Present(Version("33.0.0-jre")))
+      _ <- TestJar.write(jar.path, "com/google/common/base/Strings.java" -> stringsJava)
+      input = GetSourceInput("com.google.common.base.Strings.isNullOrEmpty", docs = true)
+      outcome <- inArtifact(Result.succeed(Present(jar)), input, artifact = "com.google.guava:guava:33.0.0-jre")
+    yield
+      val expected =
+        """guava:33.0.0-jre com/google/common/base/Strings.java:4-7
+          |/** Whether `string` is null or empty. */
+          |public static boolean isNullOrEmpty(String string) {
+          |  return string == null || string.isEmpty();
+          |}""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
   "an artifact with a module or workspaces is an error" in:
     val notFetched = Result.fail(FetchFailed("cs ran"))
     for
@@ -337,18 +363,20 @@ class GetSourceTest extends Test[Any]:
     inArtifact(Result.fail(failed), GetSourceInput("IO")).map: outcome =>
       assert(outcome.isError && text(outcome) == failed.message, text(outcome))
 
-  /** get-source's answer for cats-effect, whose sources jar fetches as `fetched`. */
-  private def inArtifact(fetched: Result[FetchFailed, Maybe[SourcesJar]], input: GetSourceInput)(using
-      Frame
-  ): ToolOutcome < (Async & Scope & Abort[FileSystemException]) =
+  /** get-source's answer for `artifact`, whose sources jar fetches as `fetched`. */
+  private def inArtifact(
+      fetched: Result[FetchFailed, Maybe[SourcesJar]],
+      input: GetSourceInput,
+      artifact: String = "org.typelevel::cats-effect:3.7.1"
+  )(using Frame): ToolOutcome < (Async & Scope & Abort[FileSystemException]) =
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       dependencies <- DependencyIndex.init(cache)
-      outcome <- GetSource.inArtifact("org.typelevel::cats-effect:3.7.1", FakeFetcher(fetched), dependencies, input)
+      outcome <- GetSource.inArtifact(artifact, FakeFetcher(fetched), dependencies, input)
     yield outcome
 
   /** The source of `name` in `module`, with no workspace definitions and cats-effect_3's sources jar in each of
-    * `versions`.
+    * `versions`, and `classpaths`' jars in the same folder.
     */
   private def inJars(
       name: String,
@@ -365,10 +393,11 @@ class GetSourceTest extends Test[Any]:
           .andThen(JarOutliner.outline(jar, Artifact("cats-effect_3"), Present(Version(version))))
       dependencies = DependencyMatches(outlined.flatMap(_.definitions), pending = 0)
       input = GetSourceInput(name, module = module)
-      outcome <- GetSource.reply(Chunk(workspace(folder, Chunk.empty)), classpaths, dependencies, input)
+      resolved = classpaths.map(module => module.copy(classpath = module.classpath.map(jar => folder / jar.toString)))
+      outcome <- GetSource.reply(Chunk(workspace(folder, Chunk.empty)), resolved, dependencies, input)
     yield outcome
 
-  /** Module `name`, compiling against cats-effect_3's `version`. */
+  /** Module `name`, compiling against cats-effect_3's `version`, its jar relative to the sources jars' folder. */
   private def holding(
       name: String,
       version: String,
@@ -376,7 +405,7 @@ class GetSourceTest extends Test[Any]:
       isSbtBuild: Boolean = false
   ): ModuleClasspath =
     val module = Module(ModuleId(name), ModuleName(name), name, Platform.Jvm, isSbtBuild, isTest)
-    ModuleClasspath(module, Path(s"/repos/app/$name/classes"), Chunk(Path(s"/cache/cats-effect_3-$version.jar")))
+    ModuleClasspath(module, Path(s"/repos/app/$name/classes"), Chunk(Path(s"cats-effect_3-$version.jar")))
 
   private def ioText(version: String): String =
     s"""package cats.effect

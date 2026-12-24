@@ -14,17 +14,27 @@ object Scala3Language extends LanguageModule:
     path.name.exists(_.endsWith(".scala")) && !path.parts.headOption.contains("project")
 
   def outline(path: Path, text: String): Chunk[Definition] < Abort[ParseError] =
-    Abort.get(outline(Location.Workspace(path), text, dialects.Scala3))
+    Abort.get(outline(Location.Workspace(path), text))
 
-  private[scala3] def outline(
-      location: Location,
-      text: String,
-      dialect: Dialect
-  ): Either[ParseError, Chunk[Definition]] =
+  /** Parses Scala 2 artifacts' entries as Scala 2, everything else as Scala 3. */
+  def outline(location: Location, text: String): Either[ParseError, Chunk[Definition]] =
     // Scalameta's parser and printer recurse once per nesting level.
     catching(classOf[StackOverflowError])
-      .opt(parse(location, text, dialect))
+      .opt(parse(location, text, dialect(location)))
       .getOrElse(Left(ParseError("nested too deeply")))
+
+  private val scala2Suffix = """.*_2\.\d+""".r
+
+  /** Scala 2's own jars have no `_2.x` suffix. */
+  private val scala2Jars = Set("scala-library", "scala-reflect", "scala-compiler")
+
+  // Scala 2.13 syntax also parses every 2.12 jar we tried.
+  private def dialect(location: Location): Dialect = location match
+    case Location.Dependency(_, artifact, version, _)
+        if scala2Suffix.matches(artifact.value) ||
+          (scala2Jars(artifact.value) && version.exists(_.value.startsWith("2."))) =>
+      dialects.Scala213
+    case _ => dialects.Scala3
 
   @tailrec
   private def parse(location: Location, text: String, dialect: Dialect): Either[ParseError, Chunk[Definition]] =
