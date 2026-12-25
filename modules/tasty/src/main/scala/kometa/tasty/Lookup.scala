@@ -58,10 +58,16 @@ object Lookup:
       entries(definition.name.value, ownFileKinds.contains(definition.kind), sourceFile.map(withoutExtension))
     )
 
-  /** Whether `root` is sources jar `jar`'s binary: `X.jar` for `X-sources.jar`. */
+  /** Whether `root` is sources jar `jar`'s binary: `X.jar` for `X-sources.jar`, in the same folder, as artifacts of
+    * different groups may share file names. Ivy layouts keep a sources jar in `srcs/` and its binary in a sibling
+    * folder; sbt 2's boot `scala-library.jar` matches by name alone.
+    */
   def isBinary(jar: Path, root: Path): Boolean =
     val binary = jar.name.map(_.stripSuffix(sourcesSuffix) + ".jar")
-    jarName(root).exists(binary.contains)
+    val inIvy = jar.parent.flatMap(_.name).contains("srcs")
+    val folderLevels = if inIvy then 2 else 1
+    val together = jar.parts.dropRight(folderLevels) == root.parts.dropRight(folderLevels)
+    jarName(root).exists(binary.contains) && (together || jarName(root) != root.name)
 
   /** `root`'s file name as its sources jar names it. sbt 2 puts its boot folder's unversioned
     * `scala-3.9.0/lib/scala-library.jar` on classpaths; since Scala 3.8, the library's version is Scala's.

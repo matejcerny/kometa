@@ -14,4 +14,4 @@ object TestJar:
       entries.foreach: (name, text) =>
         zip.putNextEntry(ZipEntry(name))
         zip.write(text.getBytes(UTF_8))
-    Path.run(path.writeBytes(Span.from(bytes.toByteArray)))
+    Path.run(path.writeBytes(Span.from(bytes.toByteArray), Path.WriteOptions(createFolders = true)))

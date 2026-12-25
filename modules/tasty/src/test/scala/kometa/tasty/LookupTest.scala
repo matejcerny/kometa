@@ -51,6 +51,23 @@ class LookupTest extends Test[Any]:
       assert(place(found) == Present((boot, "scala/math/Ordered.tasty")), place(found).toString)
       assert(other.isEmpty, place(other).toString)
 
+  "in an Ivy layout, which names every version's jars alike, a sources jar matches only its own version's binary" in:
+    def ivy(version: String, file: String): Path = Path(s"/home/.ivy2/local/org.example/models_3/$version/$file")
+    val sources = Chunk(ivy("0.1.0", "srcs/models_3-sources.jar"), ivy("0.2.0", "srcs/models_3-sources.jar"))
+    val binaries = Chunk(ivy("0.1.0", "jars/models_3.jar"), ivy("0.2.0", "jars/models_3.jar"))
+    val matching = for
+      jar <- sources
+      binary <- binaries
+      if Lookup.isBinary(jar, binary)
+    yield (jar, binary)
+    assert(matching == sources.zip(binaries), matching.toString)
+
+  "a Maven sources jar matches only the binary in its folder, as other groups may name their jars alike" in:
+    val binary = Path("/cache/org/one/models/1.0/models-1.0.jar")
+    val own = Path("/cache/org/one/models/1.0/models-1.0-sources.jar")
+    val otherGroup = Path("/cache/org/two/models/1.0/models-1.0-sources.jar")
+    assert(Lookup.isBinary(own, binary) && !Lookup.isBinary(otherGroup, binary))
+
   "a nested class is in its outermost class's file" in:
     for
       classes <- testPath("KOMETA_CORE_CLASSES")

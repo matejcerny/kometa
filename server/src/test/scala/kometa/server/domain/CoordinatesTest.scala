@@ -90,4 +90,17 @@ class CoordinatesTest extends Test[Any]:
   "a value cs could read as an option is rejected" in:
     checkRejected("It starts with `-`.", "-x:y:1", "--repository:https://example.com:1", "--help")
 
+  "coordinates at a version keep their shape, and stay unchanged for a rejected version" in:
+    val results = Seq("org.typelevel:cats-core_3", "org.typelevel::cats-core:1.+", "org.scalameta:::semanticdb-scalac")
+      .map(value => Coordinates.parse(value).map(_.at("2.10.0").value))
+    val rejected = Coordinates.parse("org.typelevel::cats-core:1.+").map(_.at("2.10.0,classifier=tests").value)
+    assert(
+      results == Seq(
+        Right("org.typelevel:cats-core_3:2.10.0"),
+        Right("org.typelevel::cats-core:2.10.0"),
+        Right("org.scalameta:::semanticdb-scalac:2.10.0")
+      ) && rejected == Right("org.typelevel::cats-core:1.+"),
+      (results :+ rejected).mkString("\n")
+    )
+
 end CoordinatesTest

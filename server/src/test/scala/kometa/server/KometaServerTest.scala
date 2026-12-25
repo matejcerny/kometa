@@ -57,7 +57,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(repository))))
     yield assert(output.stdOut.linesIterator.exists(_.contains(""""id":2""")), output.toString)
 
-  "lists the tools with their arguments, find-symbol, inspect, get-source and list-modules as read-only" in:
+  "lists the tools with their arguments, find-symbol, inspect, get-source, search-text and list-modules as read-only" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       repository <- gitRepository
@@ -108,6 +108,20 @@ class KometaServerTest extends Test[Any]:
               "artifact" -> optionalString
             ),
             required = Chunk("name")
+          ),
+          annotations = Annotations(readOnlyHint = true)
+        ),
+        ListedTool(
+          name = "search-text",
+          inputSchema = InputSchema(
+            Map(
+              "pattern" -> Property("string"),
+              "module" -> optionalString,
+              "limit" -> Property("integer"),
+              "workspaces" -> Property("array"),
+              "artifact" -> optionalString
+            ),
+            required = Chunk("pattern")
           ),
           annotations = Annotations(readOnlyHint = true)
         ),
@@ -248,11 +262,12 @@ class KometaServerTest extends Test[Any]:
       )
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "find-symbol, inspect and get-source answer an artifact with workspaces with an error" in:
+  "find-symbol, inspect, get-source and search-text answer an artifact with workspaces with an error" in:
     val calls = Chunk(
       ("find-symbol", """{"query":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}"""),
       ("inspect", """{"name":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}"""),
-      ("get-source", """{"name":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}""")
+      ("get-source", """{"name":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}"""),
+      ("search-text", """{"pattern":"IO","artifact":"org.typelevel::cats-core","workspaces":["kometa"]}""")
     )
     for
       repository <- gitRepository

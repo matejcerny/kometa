@@ -84,8 +84,9 @@ object Workspaces:
           _ <- dependencies.use(path, saved)
           savedClasspaths <- SavedJars.readClasspaths(cacheFolder, path)
           classpaths <- AtomicRef.init(savedClasspaths)
+          // Used before they're set, so a search can't index fresh jars a second time.
           fetched = (fresh: Chunk[SourcesJar]) =>
-            jars.set(fresh).andThen(SavedJars.write(cacheFolder, path, fresh)).andThen(dependencies.use(path, fresh))
+            dependencies.use(path, fresh).andThen(jars.set(fresh)).andThen(SavedJars.write(cacheFolder, path, fresh))
           fetchedClasspaths = (fresh: Chunk[ModuleClasspath]) =>
             classpaths.set(fresh).andThen(SavedJars.writeClasspaths(cacheFolder, path, fresh))
           (sbtBuild, reloading) <- sbtServer(path, starting, start, build, fetched, fetchedClasspaths)

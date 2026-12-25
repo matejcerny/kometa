@@ -29,5 +29,9 @@ private[server] object Coordinates:
 
   given CanEqual[Coordinates, Coordinates] = CanEqual.derived
 
-  extension (self: Coordinates) def value: String = self
+  extension (self: Coordinates)
+    def value: String = self
+
+    /** These coordinates at `version`, or unchanged when `version` isn't an accepted part. */
+    def at(version: String): Coordinates = parse(s"${self.take(self.lastIndexOf(':'))}:$version").getOrElse(self)
 end Coordinates

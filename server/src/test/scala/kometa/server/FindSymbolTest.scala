@@ -234,6 +234,19 @@ class FindSymbolTest extends Test[Any]:
       val expected = "trait  cats.Functor  cats-core_3:2.10.0 cats/Functor.scala:3\n        trait Functor"
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  "a Java artifact's sources jar is searched" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / "guava-33.0.0-jre-sources.jar", Artifact("guava"), Present(Version("33.0.0-jre")))
+      _ <- TestJar.write(jar.path, "com/google/common/base/Strings.java" -> stringsJava)
+      input = FindSymbolInput("isNullOrEmpty")
+      outcome <- inArtifact("com.google.guava:guava:33.0.0-jre", Result.succeed(Present(jar)), input)
+    yield
+      val expected =
+        """method  com.google.common.base.Strings.isNullOrEmpty  guava:33.0.0-jre com/google/common/base/Strings.java:4
+          |        public static boolean isNullOrEmpty(String string)""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
   "an artifact with workspaces is an error" in:
     val input = FindSymbolInput("Functor", workspaces = Chunk("kometa"))
     inArtifact("org.typelevel::cats-core:2.10.0", Result.fail(FetchFailed("cs ran")), input).map: outcome =>
@@ -252,6 +265,16 @@ class FindSymbolTest extends Test[Any]:
     val failed = FetchFailed("Resolution error: Error downloading no.such:thing:1.0")
     inArtifact("no.such:thing:1.0", Result.fail(failed), FindSymbolInput("Functor")).map: outcome =>
       assert(outcome.isError && text(outcome) == failed.message, text(outcome))
+
+  private val stringsJava =
+    """package com.google.common.base;
+      |
+      |public final class Strings {
+      |  public static boolean isNullOrEmpty(String string) {
+      |    return string == null || string.isEmpty();
+      |  }
+      |}
+      |""".stripMargin
 
   /** find-symbol's answer for `artifact`, whose sources jar fetches as `fetched`. */
   private def inArtifact(artifact: String, fetched: Result[FetchFailed, Maybe[SourcesJar]], input: FindSymbolInput)(

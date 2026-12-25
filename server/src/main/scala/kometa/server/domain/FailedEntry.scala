@@ -1,4 +1,4 @@
-package kometa.scala3.domain
+package kometa.server.domain
 
 import kometa.domain.{ JarEntry, ParseError }
 

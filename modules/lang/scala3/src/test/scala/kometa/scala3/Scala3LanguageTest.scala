@@ -542,5 +542,30 @@ class Scala3LanguageTest extends Test[Any]:
       .map: result =>
         assert(result.failure.contains(ParseError("nested too deeply")), result.toString)
 
+  "a dependency's artifact picks Scala 2 or Scala 3 syntax" in:
+    val scala2 = "object Names {\n  val enum = 1\n}\n"
+    val scala3 = "enum Color:\n  case Red\n"
+    val cases = Chunk(
+      (Artifact("cats-core_2.13"), Present(Version("2.13.0")), scala2),
+      (Artifact("sjson-new-core_2.12"), Present(Version("0.9.1")), scala2),
+      (Artifact("scala-library"), Present(Version("2.13.18")), scala2),
+      (Artifact("scala-reflect"), Present(Version("2.12.21")), scala2),
+      (Artifact("scala-library"), Present(Version("3.9.0")), scala3),
+      (Artifact("scala-collection-compat_3"), Present(Version("2.12.0")), scala3),
+      (Artifact("smithy-models"), Absent, scala3)
+    )
+    val failed = cases.filter: (artifact, version, text) =>
+      Scala3Language.outline(dependency(artifact, version), text).isLeft
+    assert(failed.isEmpty, failed.mkString("\n"))
+
+  "Scala 2 signatures print as Scala 2" in:
+    val location = dependency(Artifact("scala-reflect"), Present(Version("2.13.18")))
+    val outlined = Scala3Language.outline(location, "object Names {\n  def given(enum: Int): Int = enum\n}\n")
+    val signatures = outlined.map(_.map(_.signature))
+    assert(signatures == Right(Chunk("object Names", "def given(enum: Int): Int")), outlined.toString)
+
+  private def dependency(artifact: Artifact, version: Maybe[Version]): Location =
+    Location.Dependency(Path("/cache/sources.jar"), artifact, version, JarEntry("Names.scala"))
+
   private def lines(definition: Definition): (Int, Int) = (definition.lines.first.value, definition.lines.last.value)
 end Scala3LanguageTest
