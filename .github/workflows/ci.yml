@@ -129,7 +129,7 @@ jobs:
         timeout-minutes: 20
         env:
           # The Native test binary grew past 11 GB; the cap forces it to collect.
-          GC_MAXIMUM_HEAP_SIZE: 8g
+          GC_MAXIMUM_HEAP_SIZE: 10g
         # One test process per suite: the second inspect suite in one process ran out of heap.
         # The memory log is in the step so it streams live; the runner may die before Diagnostics.
         run: |
