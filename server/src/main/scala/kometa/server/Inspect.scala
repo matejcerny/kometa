@@ -11,28 +11,43 @@ import kometa.domain.{
   ModuleName,
   ParseError,
   Platform,
+  ScalaSources,
+  SourceEntry,
   SourceLine
 }
 import kometa.server.domain.{ DependencyMatches, FetchFailed, Indexed, InspectInput as Input, Workspace }
-import kometa.tasty.domain.{ Inherited, Member, Modifier, OwnMembers, Owner }
+import kometa.tasty.domain.{ CompiledFile, Inherited, Member, Modifier, OwnMembers, Owner }
 import kometa.tasty.{ Lookup, Members, Printer }
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
 
-/** Members and signatures of a class, trait, object, enum or type: from its `.tasty` file, else from its sources. */
+/** Members and signatures of a class, trait, object, enum or type: from its `.tasty` or Scala 2.13 class file, else
+  * from its sources.
+  */
 private[server] object Inspect:
   val inspectedKinds: Set[Kind] = Set(Kind.Class, Kind.Trait, Kind.Object, Kind.Enum, Kind.Type)
   private val privateModifier = "\\bprivate\\b".r
   private val missing = "Missing: inherited members and inferred types."
+  private val unsupported = "Java and Scala 2.12 and older aren't supported."
+  private val notReadReason = "no .tasty or Scala 2.13 class file"
 
-  /** A searched workspace's index, and its modules' classpaths as last saved. */
-  final case class Searched(indexed: Indexed, classpaths: Chunk[ModuleClasspath])
+  /** A searched workspace's index, and its modules' classpaths and sources as last saved until the build loads. */
+  final case class Searched(indexed: Indexed, classpaths: Chunk[ModuleClasspath], sources: Chunk[ScalaSources])
 
   /** A definition and the modules that may have compiled it. */
   final private case class Candidate(definition: Definition, modules: Chunk[ModuleClasspath])
 
-  /** What `candidate`'s `.tasty` file declares, as `module` compiles against it. */
-  final private case class Compiled(module: ModuleClasspath, candidate: Candidate, own: OwnMembers)
+  /** What `candidate`'s compiled `file`, found in `root`, declares, as `module` compiles against it. */
+  final private case class Compiled(
+      module: ModuleClasspath,
+      candidate: Candidate,
+      root: Path,
+      file: CompiledFile,
+      own: OwnMembers
+  )
+
+  /** Each module's source entries, by its class folder; empty while none are loaded or saved. */
+  private type SourcesByFolder = Map[Path, Chunk[SourceEntry]]
 
   /** The type `typeName` names, whole or only its members named `member`. */
   private enum Query:
@@ -102,7 +117,7 @@ private[server] object Inspect:
   ): ToolOutcome < Async =
     val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
       .collect { case (name, true) => name }
-    // The .tasty readers take a module's classpath; this module is never shown.
+    // The compiled file readers take a module's classpath; this module is never shown.
     val module =
       Module(ModuleId(artifact), ModuleName(artifact), artifact, Platform.Jvm, isSbtBuild = false, isTest = false)
     ArtifactSources
@@ -121,7 +136,14 @@ private[server] object Inspect:
                   .map: jars =>
                     val classpath = ModuleClasspath(module, classFolder = Path(), jars)
                     val held = found.copy(candidates = found.candidates.map(_.copy(modules = Chunk(classpath))))
-                    fromCompiled(held, Chunk(classpath), Origin.Artifact, notes = Chunk.empty, input)
+                    fromCompiled(
+                      held,
+                      Chunk(classpath),
+                      sources = Map.empty,
+                      Origin.Artifact,
+                      notes = Chunk.empty,
+                      input
+                    )
               )
   end inArtifact
 
@@ -132,40 +154,50 @@ private[server] object Inspect:
     for
       indexes <- Async.foreach(covered)(FindSymbol.index)
       classpaths <- Kyo.foreach(covered)(_.classpaths.get)
+      sources <- Kyo.foreach(covered): workspace =>
+        workspace.buildSources.get.map(_.fold(workspace.savedSources)(_.modules))
       // Workspaces may list the same jars.
       jars <- Kyo.foreach(covered)(_.sourcesJars.get).map(_.flatten.distinct)
       indexed <- dependencies.indexed(jars)
-      outcome <- reply(indexes.zip(classpaths).map(Searched(_, _)), indexed, input)
+      searched = indexes
+        .zip(classpaths.zip(sources))
+        .map:
+          case (index, (moduleClasspaths, moduleSources)) => Searched(index, moduleClasspaths, moduleSources)
+      outcome <- reply(searched, indexed, input)
     yield outcome
 
   def reply(searched: Chunk[Searched], dependencies: DependencyMatches, input: Input)(using
       Frame
   ): ToolOutcome < Sync =
     val skipped = searched.collect:
-      case Searched(Indexed(name, _, Left(failed)), _) => s"Skipped $name: ${failed.message}"
+      case Searched(Indexed(name, _, Left(failed)), _, _) => s"Skipped $name: ${failed.message}"
     if skipped.nonEmpty && skipped.size == searched.size then ToolOutcome.error(skipped.mkString("\n"))
     else
       val modules = searched.flatMap(_.classpaths).filterNot(_.module.isSbtBuild).distinct
       val workspaceCandidates = searched.flatMap:
-        case Searched(Indexed(_, root, Right(snapshot)), classpaths) =>
+        case Searched(Indexed(_, root, Right(snapshot)), classpaths, _) =>
           snapshot.definitions.map: definition =>
             Candidate(definition.copy(location = FindSymbol.under(root, definition.location)), classpaths)
         case _ => Chunk.empty
       val pool = workspaceCandidates ++ dependencies.definitions.map(Candidate(_, modules))
-      answer(pool, modules, Origin.Modules, skipped ++ pendingLine(dependencies.pending), input)
+      val byModule = searched.flatMap(_.sources).map(listed => listed.module -> listed.entries).toMap
+      val sources =
+        modules.flatMap(classpath => byModule.get(classpath.module.id).map(classpath.classFolder -> _)).toMap
+      answer(pool, modules, sources, Origin.Modules, skipped ++ pendingLine(dependencies.pending), input)
   end reply
 
-  /** `input` answered from `pool`, compiled in `modules` as `origin` says, followed by `notes`. */
+  /** `input` answered from `pool`, compiled in `modules` with `sources` as `origin` says, followed by `notes`. */
   private def answer(
       pool: Chunk[Candidate],
       modules: Chunk[ModuleClasspath],
+      sources: SourcesByFolder,
       origin: Origin,
       notes: Chunk[String],
       input: Input
   )(using Frame): ToolOutcome < Sync =
     lookedUp(pool, notes, input) match
       case Left(outcome) => outcome
-      case Right(found)  => fromCompiled(found, modules, origin, notes, input)
+      case Right(found)  => fromCompiled(found, modules, sources, origin, notes, input)
 
   /** The one type in `pool` that `input` names, else the error answer, followed by `notes`. */
   private def lookedUp(pool: Chunk[Candidate], notes: Chunk[String], input: Input): Either[ToolOutcome, Found] =
@@ -203,10 +235,13 @@ private[server] object Inspect:
     end if
   end lookedUp
 
-  /** `found` read from its `.tasty` file in `modules` as `origin` says, else from sources, followed by `notes`. */
+  /** `found` read from its compiled file in `modules` with `sources` as `origin` says, else from sources, followed by
+    * `notes`.
+    */
   private def fromCompiled(
       found: Found,
       modules: Chunk[ModuleClasspath],
+      sources: SourcesByFolder,
       origin: Origin,
       notes: Chunk[String],
       input: Input
@@ -216,16 +251,17 @@ private[server] object Inspect:
     ordered(modules, input.module) match
       case Left(problem) => ToolOutcome.error(problem)
       case Right(order)  =>
-        recovered(compiled(order, candidates, fullName, found.includeHidden)).map:
+        recovered(compiled(order, candidates, fullName, found.includeHidden, sources)).map:
           case Left(message)    => fallback(found, Fallback.Unreadable(message), notes, input)
           case Right(maybeRead) =>
             val notRead = origin match
               case Origin.Artifact                                   => Fallback.NotInJar
               case Origin.Modules if candidates.head.modules.isEmpty => Fallback.NotLoaded
               case Origin.Modules                                    => Fallback.NotCompiled
-            maybeRead.fold[ToolOutcome < Sync](fallback(found, notRead, notes, input)): read =>
+            maybeRead.fold[ToolOutcome < Sync](fallback(found, notRead, notes, input)): compiled =>
+              val read = lined(compiled, fullName, definitions)
               def shown(name: String, owners: Chunk[Listed]): ToolOutcome =
-                val located = parentLocations(owners.map(_._2), definitions)
+                val located = parentLocations(owners.map(_._2), definitions, sources)
                 val lines = fromTasty(name, read, origin, owners, located)
                 ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
               inherited(read, fullName, limit, found.includeHidden).map: groups =>
@@ -241,6 +277,12 @@ private[server] object Inspect:
                     else ToolOutcome.error((noMember(fullName, member, owners) ++ notes).mkString("\n"))
     end match
   end fromCompiled
+
+  /** `found` with its own lines from the index, as Scala 2 class files record none. */
+  private def lined(found: Compiled, fullName: String, definitions: Chunk[Definition]): Compiled = found.file match
+    case _: CompiledFile.Tasty  => found
+    case _: CompiledFile.Scala2 =>
+      found.copy(own = MemberLines.fromSources(found.own, fullName, found.candidate.definition.location, definitions))
 
   /** `found` answered from sources for `reason`, followed by `notes`. */
   private def fallback(found: Found, reason: Fallback, notes: Chunk[String], input: Input): ToolOutcome =
@@ -258,15 +300,16 @@ private[server] object Inspect:
       case _ =>
         Right(modules.sortBy(classpath => classpath.module.platform != Platform.Jvm || classpath.module.isTest))
 
-  /** The first module, in `order`, with a `.tasty` file declaring `fullName` for one of `candidates`, paired with the
-    * candidate in the file it was compiled from when there is one; the module compiling that file instead when it's in
-    * `order`.
+  /** The first module, in `order`, with a compiled file declaring `fullName` for one of `candidates`, paired with the
+    * candidate in the file it was compiled from when there is one, preferring one in `sources` of the module whose
+    * class folder holds the file; the module compiling that file instead when it's in `order`.
     */
   private def compiled(
       order: Chunk[ModuleClasspath],
       candidates: Chunk[Candidate],
       fullName: String,
-      includeHidden: Boolean
+      includeHidden: Boolean,
+      sources: SourcesByFolder
   )(using Frame): Maybe[Compiled] < (Sync & Abort[FileSystemException | ParseError]) =
     Kyo.findFirst(order): module =>
       val held = candidates.filter(_.modules.contains(module))
@@ -277,11 +320,16 @@ private[server] object Inspect:
           )
         )
         .map:
-          case Absent  => Kyo.findFirst(held)(read(order, module, _, fullName, includeHidden))
-          case matched => matched
+          case Absent         => Kyo.findFirst(held)(read(order, module, _, fullName, includeHidden))
+          case Present(found) =>
+            // Scala 2 records only the source file's name, which other modules' files may share.
+            val supplied = held.find(candidate =>
+              compiledFrom(candidate, found.own) && inSources(candidate.definition.location, found.root, sources)
+            )
+            Present(supplied.fold(found)(candidate => found.copy(candidate = candidate)))
 
-  /** What `candidate`'s `.tasty` file in `module` declares, when it declares `fullName`, from the module in `order`
-    * whose class folder holds the file, else from `module`.
+  /** What `candidate`'s first compiled file in `module` declaring `fullName` declares, from the module in `order` whose
+    * class folder holds the file, else from `module`.
     */
   private def read(
       order: Chunk[ModuleClasspath],
@@ -290,19 +338,21 @@ private[server] object Inspect:
       fullName: String,
       includeHidden: Boolean
   )(using Frame): Maybe[Compiled] < (Sync & Abort[FileSystemException | ParseError]) =
-    Lookup
-      .file(candidate.definition, module)
+    Members
+      .declaring(fullName, includeHidden)(Lookup.file(candidate.definition, module, _))
       .map:
-        case Absent         => Absent
-        case Present(found) =>
-          Abort
-            .get(Members.own(found.file, fullName, includeHidden))
-            .map: own =>
-              val compiling = order.find(_.classFolder == found.root).getOrElse(module)
-              Maybe.when(own.owners.nonEmpty)(Compiled(compiling, candidate, own))
+        case Absent                => Absent
+        case Present((found, own)) =>
+          val compiling = order.find(_.classFolder == found.root).getOrElse(module)
+          Maybe.when(own.owners.nonEmpty)(Compiled(compiling, candidate, found.root, found.file, own))
 
   private def compiledFrom(candidate: Candidate, own: OwnMembers): Boolean =
     sameFile(candidate.definition.location, own.sourcePath)
+
+  /** Whether a workspace file is in `sources` of the module whose class folder is `root`. */
+  private def inSources(location: Location, root: Path, sources: SourcesByFolder): Boolean = location match
+    case Location.Workspace(path) => sources.get(root).exists(_.exists(_.contains(path)))
+    case _: Location.Dependency   => false
 
   /** Whether a workspace file ends with `sourcePath`, relative to the source root; unknown paths and jars match. */
   private def sameFile(location: Location, sourcePath: Maybe[String]): Boolean = location match
@@ -351,7 +401,7 @@ private[server] object Inspect:
       case Inherited.NotRead(_)                => Chunk.empty
     val notRead = groups.collect { case Inherited.NotRead(parent) => parent }.distinct
     val notReadLine =
-      if notRead.isEmpty then Chunk.empty else Chunk(s"Not read, no .tasty file: ${notRead.mkString(", ")}")
+      if notRead.isEmpty then Chunk.empty else Chunk(s"Not read, $notReadReason: ${notRead.mkString(", ")}")
     val failed = owners.flatMap((_, inherited) => inherited.left.toOption).distinct
     (s"""$owner has no member named "$name".${closeNames(
         name,
@@ -379,10 +429,11 @@ private[server] object Inspect:
             current :+ substitution.min(previous(column + 1) + 1).min(current(column) + 1)
     last(to.length)
 
-  /** Where each read ancestor's source is, by name and root, from the index. */
+  /** Where each read ancestor's source is, by name and root, from the index and `sources`. */
   private def parentLocations(
       groups: Chunk[Either[String, Chunk[Inherited]]],
-      definitions: Chunk[Definition]
+      definitions: Chunk[Definition],
+      sources: SourcesByFolder
   ): Map[(String, Path), String] =
     val from = groups
       .flatMap(_.getOrElse(Chunk.empty))
@@ -400,8 +451,14 @@ private[server] object Inspect:
             definition.name.value == parent && (definition.location match
               case Location.Workspace(_)             => binary.isEmpty
               case Location.Dependency(jar, _, _, _) => Lookup.isBinary(jar, root))
-          // The file it was compiled from, then a class's or trait's line, not its companion's.
-          .sortBy(definition => (!sameFile(definition.location, sourcePath), definition.kind == Kind.Object))
+          // The file it was compiled from, in its module's sources, then a class's or trait's line, not its companion's.
+          .sortBy(definition =>
+            (
+              !sameFile(definition.location, sourcePath),
+              !inSources(definition.location, root, sources),
+              definition.kind == Kind.Object
+            )
+          )
         val shown = matching.headOption match
           case Some(definition) => FindSymbol.place(definition.location, definition.line, copies = Chunk.empty)
           case None             =>
@@ -418,9 +475,12 @@ private[server] object Inspect:
       owners: Chunk[Listed],
       located: Map[(String, Path), String]
   ): Chunk[String] =
+    val format = found.file match
+      case _: CompiledFile.Tasty  => ".tasty"
+      case _: CompiledFile.Scala2 => "Scala 2.13 class file"
     val header = origin match
-      case Origin.Modules  => s"$name from .tasty, module ${found.module.module.name}."
-      case Origin.Artifact => s"$name from .tasty."
+      case Origin.Modules  => s"$name from $format, module ${found.module.module.name}."
+      case Origin.Artifact => s"$name from $format."
     val lines = owners
       .flatMap: (owner, inherited) =>
         val definition = found.candidate.definition
@@ -445,7 +505,7 @@ private[server] object Inspect:
         case Inherited.NotRead(_) => Chunk.empty
       val notRead = groups.collect { case Inherited.NotRead(parent) => parent }
       val notReadLine =
-        if notRead.isEmpty then Chunk.empty else Chunk(s"  Not read, no .tasty file: ${notRead.mkString(", ")}")
+        if notRead.isEmpty then Chunk.empty else Chunk(s"  Not read, $notReadReason: ${notRead.mkString(", ")}")
       read ++ notReadLine
 
   private def section(title: String, members: Chunk[Member]): Chunk[String] =
@@ -552,13 +612,13 @@ private[server] object Inspect:
         val where = module.fold("no module's classpath holds")(name => s"module $name's classpath doesn't hold")
         location match
           case _: Location.Workspace =>
-            module.fold(s"$where its .tasty file yet. $missing ${compileFirst.capitalize}"): _ =>
-              s"$where its .tasty file. $missing Retry without the module filter. If needed, $compileFirst"
+            module.fold(s"$where its .tasty or class file yet. $missing ${compileFirst.capitalize}"): _ =>
+              s"$where its .tasty or class file. $missing Retry without the module filter. If needed, $compileFirst"
           case _: Location.Dependency =>
-            s"$where its .tasty file, as Java and Scala 2 jars have none. $missing There's no fuller answer."
+            s"$where its .tasty or Scala 2.13 class file; $unsupported $missing There's no fuller answer."
       case Fallback.NotInJar =>
-        s"its jar holds no .tasty file, as Java and Scala 2 jars have none. $missing There's no fuller answer."
-      case Fallback.Unreadable(message) => s"its .tasty file could not be read: $message. $missing"
+        s"its jar holds no .tasty or Scala 2.13 class file; $unsupported $missing There's no fuller answer."
+      case Fallback.Unreadable(message) => s"its compiled file could not be read: $message. $missing"
       case Fallback.NotFetched(message) => s"its jars could not be fetched: $message. $missing"
   end because
 

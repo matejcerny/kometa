@@ -8,6 +8,14 @@ object ScalaVersion:
 
   given CanEqual[ScalaVersion, ScalaVersion] = CanEqual.derived
 
+  enum Series derives CanEqual:
+    case Scala3, Scala213, Unsupported
+
   extension (version: ScalaVersion)
     def value: String = version
-    def isScala2: Boolean = version.startsWith("2.")
+
+    def series: Series =
+      if version.startsWith("3.") then Series.Scala3
+      else if version.startsWith("2.13.") then Series.Scala213
+      else Series.Unsupported
+end ScalaVersion

@@ -5,11 +5,11 @@ import kometa.domain.{ Definition, FailedFile, GitFailed, IndexSnapshot, ParseEr
 import kyo.*
 import kyo.Path.PathStat
 
-/** The workspace's definitions, kept in memory. A file is re-parsed when its modified time or size changes. */
+/** The workspace's definitions, kept in memory. A file is re-parsed when its modified time, size or language changes.
+  */
 final class SymbolIndex private (
     workspace: Path,
-    languages: Chunk[LanguageModule],
-    files: Chunk[Path] < (Async & Abort[GitFailed]),
+    files: Chunk[(Path, LanguageModule)] < (Async & Abort[GitFailed]),
     entries: AtomicRef[Map[Path, Entry]],
     warmUp: Fiber[Any, Abort[GitFailed]]
 ):
@@ -18,9 +18,8 @@ final class SymbolIndex private (
   def refresh(using Frame): IndexSnapshot < (Async & Abort[GitFailed]) =
     for
       _ <- warmUp.getResult
-      listed <- files
+      sources <- files
       previous <- entries.get
-      sources = listed.flatMap(path => languages.find(_.handles(path)).map((path, _)))
       updated <- Async.foreach(sources)((path, language) => update(path, language, previous.get(path)))
       current = updated.flatten
       // A concurrent refresh may overwrite newer entries; the next refresh corrects them.
@@ -28,8 +27,8 @@ final class SymbolIndex private (
     yield IndexSnapshot(
       definitions = current.flatMap((_, entry) => entry.definitions),
       failedFiles = current.collect:
-        case (path, Entry.Failed(_, _, error))  => FailedFile(path, error)
-        case (path, Entry.Unreadable(_, error)) => FailedFile(path, error)
+        case (path, Entry.Failed(_, _, _, error)) => FailedFile(path, error)
+        case (path, Entry.Unreadable(_, error))   => FailedFile(path, error)
     )
 
   private def update(path: Path, language: LanguageModule, previous: Option[Entry])(using
@@ -47,7 +46,8 @@ final class SymbolIndex private (
         .runReadOnly(file.stat)
         .map: stamp =>
           previous match
-            case Some(entry @ (Entry.Parsed(`stamp`, _) | Entry.Failed(`stamp`, _, _))) => Present((path, entry))
+            case Some(entry @ (Entry.Parsed(`stamp`, `language`, _) | Entry.Failed(`stamp`, `language`, _, _))) =>
+              Present((path, entry))
             case _ => parse(file, path, language, stamp, lastGood).map(entry => Present((path, entry)))
     )
   end update
@@ -58,34 +58,34 @@ final class SymbolIndex private (
     Path
       .runReadOnly(file.read)
       .map: text =>
-        Abort.recover[ParseError](Entry.Failed(stamp, lastGood, _))(
-          language.outline(path, text).map(Entry.Parsed(stamp, _))
+        Abort.recover[ParseError](Entry.Failed(stamp, language, lastGood, _))(
+          language.outline(path, text).map(Entry.Parsed(stamp, language, _))
         )
 end SymbolIndex
 
 object SymbolIndex:
   private enum Entry:
-    case Parsed(stamp: PathStat, definitions: Chunk[Definition])
+    case Parsed(stamp: PathStat, language: LanguageModule, definitions: Chunk[Definition])
 
     /** `definitions` are from the last successful parse. */
-    case Failed(stamp: PathStat, definitions: Chunk[Definition], error: ParseError)
+    case Failed(stamp: PathStat, language: LanguageModule, definitions: Chunk[Definition], error: ParseError)
 
     /** Has no stamp, so the next refresh retries it. */
     case Unreadable(definitions: Chunk[Definition], error: ParseError)
 
     def definitions: Chunk[Definition]
 
-  /** Starts indexing in the background. `languages` are tried in order; the first that handles a file parses it.
-    * `files` lists the files to index, relative to `workspace`, on every refresh.
+  /** Starts indexing in the background. `files` lists the files to index, relative to `workspace`, each with the
+    * language that parses it, on every refresh.
     */
-  def init(workspace: Path, languages: Chunk[LanguageModule], files: Chunk[Path] < (Async & Abort[GitFailed]))(using
+  def init(workspace: Path, files: Chunk[(Path, LanguageModule)] < (Async & Abort[GitFailed]))(using
       Frame
   ): SymbolIndex < (Sync & Scope) =
     for
       entries <- AtomicRef.init(Map.empty[Path, Entry])
       // Shares `entries` with the returned index.
-      warmUp <- Fiber.init(SymbolIndex(workspace, languages, files, entries, Fiber.unit).refresh)
+      warmUp <- Fiber.init(SymbolIndex(workspace, files, entries, Fiber.unit).refresh)
       // A waiter's interrupt would otherwise stop the indexing.
       waitable <- warmUp.uninterruptible
-    yield SymbolIndex(workspace, languages, files, entries, waitable)
+    yield SymbolIndex(workspace, files, entries, waitable)
 end SymbolIndex

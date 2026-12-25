@@ -3,38 +3,16 @@ package kometa.tasty
 import java.io.IOException
 import java.util.zip.ZipFile
 import kometa.domain.{ Definition, Kind, Location, ModuleClasspath, ParseError }
-import kometa.tasty.domain.FoundTasty
+import kometa.tasty.domain.{ ClassKind, CompiledFile, FoundTasty }
 import kyo.*
 import scala.util.Using
 
-/** Finds definitions by name in the source index, and the `.tasty` files holding them. */
+/** Finds definitions by name in the source index, and the `.tasty` or Scala 2.13 class files holding them. */
 object Lookup:
   private val sourcesSuffix = "-sources.jar"
 
   /** Compiled to a file of their own, except a top-level opaque type's companion. */
   private val ownFileKinds: Set[Kind] = Set(Kind.Class, Kind.Trait, Kind.Object, Kind.Enum)
-
-  /** As the compiler writes them in file names, e.g. `$less` for `<`. */
-  private val operators: Map[Char, String] = Map(
-    '~' -> "tilde",
-    '=' -> "eq",
-    '<' -> "less",
-    '>' -> "greater",
-    '!' -> "bang",
-    '#' -> "hash",
-    '%' -> "percent",
-    '^' -> "up",
-    '&' -> "amp",
-    '|' -> "bar",
-    '*' -> "times",
-    '/' -> "div",
-    '+' -> "plus",
-    '-' -> "minus",
-    ':' -> "colon",
-    '\\' -> "bslash",
-    '?' -> "qmark",
-    '@' -> "at"
-  )
 
   /** The definitions with full name `name`; without any, those it ends after a dot, as `Chunk.Indexed` ends
     * `kyo.Chunk.Indexed`.
@@ -43,18 +21,20 @@ object Lookup:
     val full = definitions.filter(_.name.value == name)
     if full.nonEmpty then full else definitions.filter(_.name.value.endsWith(s".$name"))
 
-  /** `definition`'s file as `module` compiles against it: a workspace definition's in `module`'s class folder and the
-    * folders on its classpath, a dependency's in the jar on its classpath matching its sources jar.
+  /** `definition`'s file as `module` compiles against it, in the roots after `after` when given: a workspace
+    * definition's in `module`'s class folder and the folders on its classpath, a dependency's in the jar on its
+    * classpath matching its sources jar.
     */
-  def file(definition: Definition, module: ModuleClasspath)(using
+  def file(definition: Definition, module: ModuleClasspath, after: Maybe[Path] = Absent)(using
       Frame
   ): Maybe[FoundTasty] < (Sync & Abort[FileSystemException | ParseError]) =
     val (roots, sourceFile) = definition.location match
-      case Location.Workspace(path) => ((module.classFolder +: module.classpath.filterNot(isJar)).distinct, path.name)
+      case Location.Workspace(path)              => (module.classFolder +: module.classpath.filterNot(isJar), path.name)
       case Location.Dependency(jar, _, _, entry) =>
         (module.classpath.filter(isBinary(jar, _)), Present(entry.value.split('/').last))
     find(
       roots,
+      after,
       entries(definition.name.value, ownFileKinds.contains(definition.kind), sourceFile.map(withoutExtension))
     )
 
@@ -79,36 +59,36 @@ object Lookup:
           s"${name.stripSuffix(".jar")}-$version.jar"
         case _ => name
 
-  /** Class `name`'s file, from the first root on `module`'s classpath holding it. */
-  def parent(name: String, module: ModuleClasspath)(using
+  /** Class `name`'s file, from the first root on `module`'s classpath holding it, after `after` when given. */
+  def parent(name: String, module: ModuleClasspath, after: Maybe[Path] = Absent)(using
       Frame
   ): Maybe[FoundTasty] < (Sync & Abort[FileSystemException | ParseError]) =
-    find(module.classpath, entries(name, ownFile = true, sourceFile = Absent))
+    find(module.classpath, after, entries(name, ownFile = true, sourceFile = Absent))
 
   /** Most likely first: `name`'s own file, its source file's top-level definitions, then the files of the classes and
-    * package objects it may be nested in, innermost first.
+    * package objects it may be nested in, innermost first; `.tasty` files before class files. Scala 2 keeps an object's
+    * signature in `O.class` and a nested class's in its outer class's file.
     */
   private def entries(name: String, ownFile: Boolean, sourceFile: Maybe[String]): Chunk[String] =
-    val segments = Chunk.from(name.split('.')).map(encode)
+    val segments = Chunk.from(name.split('.')).map(Mangling.encode)
     def classFiles(count: Int): Chunk[String] =
       val path = segments.take(count).mkString("/")
-      Chunk(s"$path.tasty", s"$path/package.tasty")
+      Chunk(path, s"$path/package")
     val own = if ownFile then classFiles(segments.size) else Chunk.empty
-    val topLevel = sourceFile.map(file => (segments.dropRight(1) :+ s"${encode(file)}$$package.tasty").mkString("/"))
-    own ++ topLevel.toChunk ++ Chunk.from(segments.size - 1 to 1 by -1).flatMap(classFiles)
+    val enclosing = Chunk.from(segments.size - 1 to 1 by -1).flatMap(classFiles)
+    val topLevel =
+      sourceFile.map(file => (segments.dropRight(1) :+ s"${Mangling.encode(file)}$$package").mkString("/"))
+    (own ++ topLevel.toChunk ++ enclosing).map(_ + ".tasty") ++ (own ++ enclosing).map(_ + ".class")
 
-  private def encode(name: String): String =
-    name.flatMap: char =>
-      operators.get(char) match
-        case Some(operator)                               => "$" + operator
-        case None if Character.isJavaIdentifierPart(char) => char.toString
-        case None                                         => f"$$u${char.toInt}%04X"
-
-  /** The first of `roots` holding one of `entries`, with the first it holds; roots that don't exist are skipped. */
-  private def find(roots: Chunk[Path], entries: Chunk[String])(using
+  /** The first of `roots`, after `after` when given, holding one of `entries`, with the first it holds; roots that
+    * don't exist are skipped.
+    */
+  private def find(roots: Chunk[Path], after: Maybe[Path], entries: Chunk[String])(using
       Frame
   ): Maybe[FoundTasty] < (Sync & Abort[FileSystemException | ParseError]) =
-    Kyo.findFirst(roots): root =>
+    // Classpaths may repeat a root; resuming after its first copy must skip the rest.
+    val unique = roots.distinct
+    Kyo.findFirst(after.fold(unique)(root => unique.dropWhile(_ != root).drop(1))): root =>
       Path
         .runReadOnly(root.isDirectory)
         .map: folder =>
@@ -122,7 +102,8 @@ object Lookup:
     Path
       .runReadOnly(file.exists)
       .map: exists =>
-        if exists then Path.runReadOnly(file.readBytes).map(parsed(folder, entry, _)) else Absent
+        if exists then Path.runReadOnly(file.readBytes).map(bytes => Abort.get(parsed(folder, entry, bytes)))
+        else Absent
 
   private def inJar(jar: Path, entries: Chunk[String])(using
       Frame
@@ -136,19 +117,35 @@ object Lookup:
             .defer:
               Abort.catching[IOException](FileIOException(jar, FileSystemOperation.Read, _)):
                 Using.resource(ZipFile(jar.toString)): zip =>
-                  Maybe
-                    .fromOption(entries.find(entry => Maybe(zip.getEntry(entry)).nonEmpty))
-                    .map: entry =>
-                      val bytes = Using.resource(zip.getInputStream(zip.getEntry(entry)))(_.readAllBytes())
-                      (entry, Span.fromUnsafe(bytes))
-            .map:
-              case Present((entry, bytes)) => parsed(jar, entry, bytes)
-              case Absent                  => Absent
+                  val found = entries.iterator
+                    .flatMap(entry => Option(zip.getEntry(entry)))
+                    .map: zipEntry =>
+                      val bytes = Using.resource(zip.getInputStream(zipEntry))(_.readAllBytes())
+                      parsed(jar, zipEntry.getName, Span.fromUnsafe(bytes))
+                    .find:
+                      case Right(Absent) => false
+                      case _             => true
+                  found.getOrElse(Right(Absent))
+            .map(Abort.get(_))
 
-  private def parsed(root: Path, entry: String, bytes: Span[Byte])(using
-      Frame
-  ): Maybe[FoundTasty] < Abort[ParseError] =
-    Abort.get(Tasty.read(bytes)).map(file => Present(FoundTasty(root, entry, file)))
+  /** The `.tasty` file at `entry`, or the class file when it holds a Scala 2.13 signature. */
+  private def parsed(root: Path, entry: String, bytes: Span[Byte]): Either[ParseError, Maybe[FoundTasty]] =
+    val file =
+      if entry.endsWith(".tasty") then Tasty.read(bytes).map(file => Present(CompiledFile.Tasty(file)))
+      else
+        ClassFiles
+          .read(bytes)
+          .flatMap: classFile =>
+            if classFile.kind != ClassKind.Scala2 then Right(Absent)
+            else
+              Pickles
+                .read(classFile)
+                .map: pickle =>
+                  Maybe.when(Pickles.isSupported(pickle))(
+                    CompiledFile.Scala2(pickle, PickleDefinitions.sourcePath(classFile))
+                  )
+    file.map(_.map(FoundTasty(root, entry, _)))
+  end parsed
 
   private def isJar(root: Path): Boolean = root.name.exists(_.endsWith(".jar"))
 

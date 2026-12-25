@@ -40,8 +40,8 @@ commands += Command.single("testEachSuite"): (state, projectId) =>
 lazy val root = project
   .in(file("."))
   .aggregate(
-    (Seq(core, langScala3, langJava, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) :+
-      LocalProject(tastyOracle.id)) *
+    (Seq(core, langScala3, langJava, tasty, buildApi, buildSbt, server).flatMap(_.projectRefs) ++
+      Seq(LocalProject(tastyOracle.id), LocalProject(tastyScala213.id))) *
   )
   .settings(name := "kometa", publish / skip := true)
 
@@ -98,7 +98,17 @@ lazy val tasty = (projectMatrix in file("modules/tasty"))
   .settings(
     name := "kometa-tasty",
     libraryDependencies ++= Seq(kyoCore, kyoSystem, kyoTestApi, kyoTestRunner),
-    Test / envVars += Def.uncached("KOMETA_TASTY_TEST_CLASSES" -> (Test / classDirectory).value.toString)
+    Test / envVars ++= Def.uncached(
+      Map(
+        "KOMETA_TASTY_TEST_CLASSES" -> (Test / classDirectory).value.toString,
+        // `products` compiles them first.
+        "KOMETA_SCALA213_CLASSES" -> (tastyScala213 / Compile / products).value.mkString,
+        "KOMETA_SCALA213_LIBRARY_JAR" -> (tastyScala213 / update).value.allFiles
+          .filter(file => file.getName.startsWith("scala-library") && !file.getName.endsWith("-sources.jar"))
+          .distinct
+          .mkString
+      )
+    )
   )
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings :+ tastyTestFiles(core.jvm(scala3)))
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings :+ tastyTestFiles(core.native(scala3)))
@@ -119,7 +129,35 @@ lazy val tastyOracle = project
         val classpath = (Compile / managedClasspath).value.map(entry => converter.toPath(entry.data))
         classpath.mkString(java.io.File.pathSeparator)
       }
+    ),
+    // A classpath of its own: scala-library 2.13 clashes with Scala 3's.
+    Test / envVars += Def.uncached(
+      "KOMETA_ORACLE_SCALA213_CLASSPATH" -> {
+        val converter = fileConverter.value
+        val classpath = (tastyScala213 / Test / managedClasspath).value.map(entry => converter.toPath(entry.data))
+        classpath.mkString(java.io.File.pathSeparator)
+      }
     )
+  )
+
+// Scala 2.13 class files for the tasty tests to read.
+lazy val tastyScala213 = project
+  .in(file("modules/tasty-scala213"))
+  .settings(
+    name := "kometa-tasty-scala213",
+    scalaVersion := Versions.scala213,
+    scalacOptions := Nil,
+    publish / skip := true,
+    // For a macro's implementation.
+    libraryDependencies += "org.scala-lang" % "scala-reflect" % scalaVersion.value,
+    // A real 2.13 library for the oracle to read.
+    libraryDependencies += catsCore % Test,
+    // A constant this long needs a ScalaLongSignature: its signature is over 65535 bytes encoded.
+    Compile / sourceGenerators += Def.task {
+      val file = (Compile / sourceManaged).value / "LongSignature.scala"
+      IO.write(file, s"package kometa.scala213\n\nobject LongSignature {\n  final val text = \"${"long " * 12000}\"\n}\n")
+      Seq(file)
+    }.taskValue
   )
 
 lazy val buildApi = (projectMatrix in file("modules/build/api"))
@@ -161,10 +199,12 @@ lazy val server = (projectMatrix in file("server"))
     name := "kometa-server",
     Compile / mainClass := Some("kometa.server.Main"),
     libraryDependencies ++= Seq(kyoMcp, scalaXml, kyoTestApi, kyoTestRunner),
-    // The inspect tests read TASTy files from the test classes and from kyo-data's jar.
+    // The inspect tests read TASTy files from the test classes and from kyo-data's jar, and Scala 2.13 class files.
     Test / envVars ++= Def.uncached(
       Map(
         "KOMETA_SERVER_TEST_CLASSES" -> (Test / classDirectory).value.toString,
+        // `products` compiles them first.
+        "KOMETA_SCALA213_CLASSES" -> (tastyScala213 / Compile / products).value.mkString,
         "KOMETA_KYO_DATA_JAR" -> update.value.allFiles.filter(_.getName.startsWith("kyo-data")).mkString
       )
     )

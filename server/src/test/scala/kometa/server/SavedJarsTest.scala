@@ -1,6 +1,18 @@
 package kometa.server
 
-import kometa.domain.{ Artifact, Module, ModuleClasspath, ModuleId, ModuleName, Platform, SourcesJar, Version }
+import kometa.domain.{
+  Artifact,
+  Module,
+  ModuleClasspath,
+  ModuleId,
+  ModuleName,
+  Platform,
+  ScalaSources,
+  ScalaVersion,
+  SourceEntry,
+  SourcesJar,
+  Version
+}
 import kyo.*
 import kyo.test.*
 
@@ -41,6 +53,27 @@ class SavedJarsTest extends Test[Any]:
       read <- SavedJars.readClasspaths(cache, workspace)
       readJars <- SavedJars.read(cache, workspace)
     yield assert(read == classpaths && readJars == jars, s"$read $readJars")
+
+  "written module sources read back, but not for another workspace sharing their file" in:
+    // "Aa" and "BB" have the same hash code.
+    val writer = Path("/work/Aa/app")
+    val reader = Path("/work/BB/app")
+    val sources = Chunk(
+      ScalaSources(
+        ModuleId("file:/work/Aa/app/#core/Compile"),
+        ScalaVersion("2.13.18"),
+        Chunk(
+          SourceEntry(writer / "core/src/main/scala", isDirectory = true, generated = false),
+          SourceEntry(writer / "core/target/BuildInfo.scala", isDirectory = false, generated = true)
+        )
+      )
+    )
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      _ <- SavedJars.writeSources(cache, writer, sources)
+      read <- SavedJars.readSources(cache, writer)
+      other <- SavedJars.readSources(cache, reader)
+    yield assert(read == sources && other.isEmpty, s"$read $other")
 
   "a missing list reads as empty" in:
     for

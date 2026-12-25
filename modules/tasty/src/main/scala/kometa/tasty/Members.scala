@@ -53,11 +53,14 @@ object Members:
   /** The class, trait, object or type with full name `name` in `file`, e.g. `kyo.Chunk.Indexed`, with its companion;
     * with private and compiler-generated members, e.g. a case class's `copy`, when `includeHidden`.
     */
-  def own(file: TastyFile, name: String, includeHidden: Boolean): Either[ParseError, OwnMembers] =
-    for
-      packages <- Definitions.read(file)
-      sourcePath <- Definitions.sourcePath(file)
-    yield OwnMembers(sourcePath, owners(packages.flatMap(named(_, name)), includeHidden))
+  def own(file: CompiledFile, name: String, includeHidden: Boolean): Either[ParseError, OwnMembers] =
+    val decoded = file match
+      case CompiledFile.Tasty(tasty) =>
+        Definitions.read(tasty).flatMap(packages => Definitions.sourcePath(tasty).map(packages -> _))
+      case CompiledFile.Scala2(pickle, sourceFile) => PickleDefinitions.read(pickle).map(_ -> sourceFile)
+    decoded.map((packages, sourcePath) =>
+      OwnMembers(sourcePath, owners(packages.flatMap(named(_, name)), includeHidden))
+    )
 
   /** The classes and types in `pkg` with full name `name`, top-level ones included; for `pkg`'s name, its package
     * object.
@@ -161,28 +164,46 @@ object Members:
   )(using Frame): Ancestor < (Sync & Abort[FileSystemException | ParseError]) =
     if filteredOwners.contains(name) then Ancestor.Filtered(name)
     else
-      Lookup
-        .parent(name, module)
-        .map:
-          case Absent         => Ancestor.NotRead(name)
-          case Present(found) =>
-            Abort
-              .get(own(found.file, name, includeHidden = false))
-              .map: members =>
-                members.owners.headOption match
-                  case Some(Owner(cls: Member.Class, _, _)) if !isObject(cls) =>
-                    Ancestor.Read(name, found.root, members.sourcePath, cls, arguments = identity)
-                  case Some(Owner(Member.TypeDef(_, _, rhs, _), _, _)) =>
-                    aliased(rhs) match
-                      // An alias with its target's full name, e.g. a class's for its companion's class.
-                      case Present(target) if target != name =>
-                        ancestor(target, module).map:
-                          case read: Ancestor.Read =>
-                            read.copy(arguments = supplied => read.arguments(aliasArguments(rhs, supplied)))
-                          case other => other
-                      case _ => Ancestor.NotRead(name)
-                  case Some(_) => Ancestor.NotRead(name)
-                  case None    => undeclared
+      lookedUp(name, module).map:
+        case Absent                    => Ancestor.NotRead(name)
+        case Present((found, members)) =>
+          members.owners.headOption match
+            case Some(Owner(cls: Member.Class, _, _)) if !isObject(cls) =>
+              Ancestor.Read(name, found.root, members.sourcePath, cls, arguments = identity)
+            case Some(Owner(Member.TypeDef(_, _, rhs, _), _, _)) =>
+              aliased(rhs) match
+                // An alias with its target's full name, e.g. a class's for its companion's class.
+                case Present(target) if target != name =>
+                  ancestor(target, module).map:
+                    case read: Ancestor.Read =>
+                      read.copy(arguments = supplied => read.arguments(aliasArguments(rhs, supplied)))
+                    case other => other
+                case _ => Ancestor.NotRead(name)
+            case Some(_) => Ancestor.NotRead(name)
+            case None    => undeclared
+
+  /** `name`'s members on `module`'s classpath, as `declaring` finds them. */
+  private def lookedUp(name: String, module: ModuleClasspath)(using
+      Frame
+  ): Maybe[(FoundTasty, OwnMembers)] < (Sync & Abort[FileSystemException | ParseError]) =
+    declaring(name, includeHidden = false)(Lookup.parent(name, module, _))
+
+  /** `name`'s members from the first file `find` finds that declares it, else empty ones when no file it finds does: an
+    * earlier root may hold only an enclosing package object. `find` searches the roots after the one it's given.
+    */
+  def declaring(name: String, includeHidden: Boolean)(
+      find: Maybe[Path] => Maybe[FoundTasty] < (Sync & Abort[FileSystemException | ParseError])
+  )(using Frame): Maybe[(FoundTasty, OwnMembers)] < (Sync & Abort[FileSystemException | ParseError]) =
+    def after(root: Maybe[Path]): Maybe[(FoundTasty, OwnMembers)] < (Sync & Abort[FileSystemException | ParseError]) =
+      find(root).map:
+        case Absent         => Absent
+        case Present(found) =>
+          Abort
+            .get(own(found.file, name, includeHidden))
+            .map: members =>
+              if members.owners.nonEmpty then Present((found, members))
+              else after(Present(found.root)).map(_.orElse(Present((found, members))))
+    after(root = Absent)
 
   /** Class `Outer.Inner` that object or class `Outer` inherits, the object's first: from its nearest ancestor declaring
     * `Inner`, else from a class of its self type, e.g. `self: ProcessBuilder.type =>`.
@@ -219,16 +240,10 @@ object Members:
   private def objectNamed(name: String, module: ModuleClasspath)(using
       Frame
   ): Maybe[Member.Class] < (Sync & Abort[FileSystemException | ParseError]) =
-    Lookup
-      .parent(name, module)
-      .map:
-        case Absent         => Absent
-        case Present(found) =>
-          Abort
-            .get(own(found.file, name, includeHidden = false))
-            .map: members =>
-              Maybe.fromOption(members.owners.collectFirst:
-                case Owner(cls: Member.Class, _, _) if isObject(cls) => cls)
+    lookedUp(name, module).map:
+      _.flatMap: (_, members) =>
+        Maybe.fromOption(members.owners.collectFirst:
+          case Owner(cls: Member.Class, _, _) if isObject(cls) => cls)
 
   /** The classes and objects `tpe` is made of, e.g. `scala.sys.process.ProcessBuilder` for `ProcessBuilder.type`. */
   private def classNames(tpe: Type): Chunk[String] = tpe match

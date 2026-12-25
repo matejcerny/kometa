@@ -8,6 +8,7 @@ import kyo.test.*
 /** Own and inherited members of fixture classes and of kyo-data's and scala-library's. */
 class MembersTest extends Test[Any]:
   private val fixtures = "KOMETA_TASTY_TEST_CLASSES"
+  private val scala213 = "KOMETA_SCALA213_CLASSES"
 
   "a class comes with its companion, without synthetic, private, constructor and `$default$` members" in:
     own(fixtures, "kometa/tasty/fixture/Located.tasty", "kometa.tasty.fixture.Located").map: located =>
@@ -741,6 +742,95 @@ class MembersTest extends Test[Any]:
         fromDurationInt.map(parentName).toString
       )
 
+  "a Scala 2.13 class comes with its companion, from its class file" in:
+    for
+      classes <- testPath(scala213)
+      plain <- looked("kometa.scala213.Plain", classes)
+      shapes <- looked("kometa.scala213.Shapes", classes)
+    yield
+      assert(
+        plain.sourcePath == Present("Plain.scala") && plain.owners.map(shown) == Chunk(
+          Chunk("def ::(value: Int): Plain", "def →(value: Int): Plain"),
+          Chunk("class Nested extends AnyRef")
+        ),
+        plain.toString
+      )
+      assert(shapes.owners.flatMap(shown).contains("def first: A"), shapes.owners.map(shown).toString)
+
+  "a Scala 2.13 package object comes with its members, from its class file" in:
+    for
+      classes <- testPath(scala213)
+      packageObject <- looked("kometa.scala213", classes)
+    yield assert(packageObject.owners.map(shown) == Chunk(Chunk("def topLevel: Int")), packageObject.toString)
+
+  "scala-library 2.13's List comes with its own members" in:
+    for
+      library <- testPath("KOMETA_SCALA213_LIBRARY_JAR")
+      list <- looked("scala.collection.immutable.List", library)
+    yield
+      val Chunk(cls, companion) = list.owners.map(shown): @unchecked
+      assert(cls.contains("def ::[B >: A](elem: B): List[B]"), cls.toString)
+      assert(companion.exists(_.startsWith("def from[B]")), companion.toString)
+
+  "a Scala 3 class inherits from a Scala 2.13 parent with its type arguments, through a Scala 2.13 alias" in:
+    for
+      classes <- testPath(fixtures)
+      library <- testPath("KOMETA_SCALA213_LIBRARY_JAR")
+      version <- own(fixtures, "kometa/tasty/fixture/Version.tasty", "kometa.tasty.fixture.Version")
+      inherited <- Members.inherited(
+        version.owners.head,
+        "kometa.tasty.fixture.Version",
+        module(classes, library),
+        limit = 30,
+        includeHidden = false
+      )
+    yield assert(
+      listed(inherited) == Chunk(
+        "scala.math.Ordered: def <(that: Version): Boolean; def >(that: Version): Boolean; " +
+          "def <=(that: Version): Boolean; def >=(that: Version): Boolean; def compareTo(that: Version): Int",
+        "java.lang.Comparable: not read"
+      ),
+      listed(inherited).toString
+    )
+
+  "an ancestor compiled by Scala 2.12 or older is named as not read" in:
+    for
+      classes <- testPath(scala213)
+      library <- testPath("KOMETA_SCALA213_LIBRARY_JAR")
+      older <- Path.run(Path.tempDir("kometa-classes"))
+      _ <- Path.run((older / "kometa/scala213/Color.class").writeBytes(TestClassFiles.scala2(5, 0)))
+      rgb <- looked("kometa.scala213.Rgb", classes)
+      inherited <- Kyo.foreach(Chunk(older, classes)): colors =>
+        Members.inherited(
+          rgb.owners.head,
+          "kometa.scala213.Rgb",
+          module(colors, library),
+          limit = 30,
+          includeHidden = false
+        )
+    yield
+      val notRead = inherited.map(_.collect { case Inherited.NotRead(parent) => parent })
+      assert(notRead == Chunk(Chunk("kometa.scala213.Color"), Chunk.empty), inherited.map(listed).toString)
+
+  "an ancestor is read from a later root when an earlier one holds only its package object" in:
+    for
+      classes <- testPath(scala213)
+      library <- testPath("KOMETA_SCALA213_LIBRARY_JAR")
+      packageObject <- Path.run(Path.tempDir("kometa-classes"))
+      bytes <- Path.run((classes / "kometa/scala213/package.class").readBytes)
+      _ <- Path.run((packageObject / "kometa/scala213/package.class").writeBytes(bytes))
+      rgb <- looked("kometa.scala213.Rgb", classes)
+      inherited <- Members.inherited(
+        rgb.owners.head,
+        "kometa.scala213.Rgb",
+        module(packageObject, packageObject, library, classes),
+        limit = 30,
+        includeHidden = false
+      )
+    yield
+      val notRead = inherited.collect { case Inherited.NotRead(parent) => parent }
+      assert(notRead.isEmpty, listed(inherited).toString)
+
   private def own(variable: String, entry: String, name: String)(using
       Frame,
       AssertScope
@@ -748,8 +838,19 @@ class MembersTest extends Test[Any]:
     for
       root <- testPath(variable)
       file <- Tasty.read(root, entry)
-      own <- Abort.get(Members.own(file.getOrElse(fail(s"$entry is missing")), name, includeHidden = false))
+      tasty = CompiledFile.Tasty(file.getOrElse(fail(s"$entry is missing")))
+      own <- Abort.get(Members.own(tasty, name, includeHidden = false))
     yield own
+
+  /** `name`'s own members, from the file `Lookup` finds for it in `roots`. */
+  private def looked(name: String, roots: Path*)(using
+      Frame,
+      AssertScope
+  ): OwnMembers < (Sync & Abort[FileSystemException | ParseError]) =
+    Lookup
+      .parent(name, module(roots*))
+      .map: found =>
+        Abort.get(Members.own(found.getOrElse(fail(s"$name is missing")).file, name, includeHidden = false))
 
   private def shown(owner: Owner): Chunk[String] = owner.members.map(Printer.member)
 
@@ -767,10 +868,13 @@ class MembersTest extends Test[Any]:
       classes <- testPath(fixtures)
       library <- testPath("KOMETA_SCALA_LIBRARY_JAR")
       kyoData <- testPath("KOMETA_KYO_DATA_JAR")
-    yield
-      val module =
-        Module(ModuleId("tasty"), ModuleName("tasty"), "tasty", Platform.Jvm, isSbtBuild = false, isTest = true)
-      ModuleClasspath(module, classes, Chunk(classes, library, kyoData))
+    yield module(classes, library, kyoData)
+
+  /** A module whose class folder is `roots`' first. */
+  private def module(roots: Path*): ModuleClasspath =
+    val module =
+      Module(ModuleId("tasty"), ModuleName("tasty"), "tasty", Platform.Jvm, isSbtBuild = false, isTest = true)
+    ModuleClasspath(module, roots.head, Chunk.from(roots))
 
   /** Each ancestor as `name: member; member; n hidden`. */
   private def listed(inherited: Chunk[Inherited]): Chunk[String] = inherited.map:

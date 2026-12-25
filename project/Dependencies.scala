@@ -1,6 +1,7 @@
 import sbt.*
 
 object Dependencies:
+  val catsCore = "org.typelevel" %% "cats-core" % Versions.cats
   // scalameta's Scala 3 POMs omit it; Native's linker needs every class.
   val fastparse = "com.lihaoyi" %% "fastparse" % Versions.fastparse
   val kyoCore = "io.getkyo" %% "kyo-core" % Versions.kyo

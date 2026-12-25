@@ -5,11 +5,15 @@ import kometa.domain.{
   Artifact,
   BuildFailure,
   FileUri,
+  Kind,
   Module,
   ModuleClasspath,
   ModuleId,
   ModuleName,
   Platform,
+  ScalaSources,
+  ScalaVersion,
+  SourceEntry,
   SourcesJar,
   Version
 }
@@ -139,14 +143,24 @@ class WorkspacesTest extends Test[Any]:
       found.toString
     )
 
-  "once sbt loads the build, the index adds generated sources and skips those only Scala 2 modules hold".ignoredOnNativeMac in:
+  "once sbt loads the build, the index adds Scala 3 and 2.13 modules' generated sources and skips files only unsupported modules hold".ignoredOnNativeMac in:
     for
       // sbt reports real paths; macOS temp folders are symbolic links.
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       _ <- write(repository, ".gitignore", text = "target/\n")
-      _ <- Kyo.foreachDiscard(Chunk("core/src/Alpha", "legacy/src/Beta", "shared/src/Delta", "target/managed/Gamma")):
-        file => write(repository, s"$file.scala", text = s"object ${file.split('/').last}\n")
-      targets = Chunk(target("core", scalaVersion = "3.9.0"), target("legacy", scalaVersion = "2.13.16"))
+      files = Chunk(
+        "core/src/Alpha",
+        "legacy/src/Beta",
+        "old/src/Epsilon",
+        "shared/src/Delta",
+        "target/managed/Gamma",
+        "target/legacy/Zeta",
+        "target/old/Eta"
+      )
+      _ <- Kyo.foreachDiscard(files)(file =>
+        write(repository, s"$file.scala", text = s"object ${file.split('/').last}\n")
+      )
+      modules = Chunk("core" -> "3.9.0", "legacy" -> "2.13.16", "old" -> "2.12.20")
       sources = Chunk(
         sourcesItem(
           "core",
@@ -154,16 +168,15 @@ class WorkspacesTest extends Test[Any]:
           (repository / "shared/src", false),
           (repository / "target/managed", true)
         ),
-        sourcesItem("legacy", (repository / "legacy/src", false), (repository / "shared/src", false))
+        sourcesItem(
+          "legacy",
+          (repository / "legacy/src", false),
+          (repository / "shared/src", false),
+          (repository / "target/legacy", true)
+        ),
+        sourcesItem("old", (repository / "old/src", false), (repository / "target/old", true))
       )
-      _ <- FakeSbtServer.init(
-        repository,
-        Map(
-          "bspWorkspaceBuildTargets" -> FakeSbtServer.answer(targets.mkString("""{"targets":[""", ",", "]}")),
-          "bspBuildTargetSources file:/work/#core/Compile file:/work/#legacy/Compile" ->
-            FakeSbtServer.answer(sources.mkString("""{"items":[""", ",", "]}"))
-        )
-      )
+      _ <- FakeSbtServer.init(repository, buildOf(modules, sources))
       workspaces <- initWorkspaces(Chunk(repository))
       workspace = workspaces.all.head
       before <- workspace.index.refresh
@@ -171,7 +184,47 @@ class WorkspacesTest extends Test[Any]:
       after <- workspace.index.refresh
     yield
       val names = Chunk(before, after).map(_.definitions.map(_.name.value).sorted)
-      assert(names == Chunk(Chunk("Alpha", "Beta", "Delta"), Chunk("Alpha", "Delta", "Gamma")), names.toString)
+      val expected = Chunk(Chunk("Alpha", "Beta", "Delta", "Epsilon"), Chunk("Alpha", "Beta", "Delta", "Gamma", "Zeta"))
+      assert(names == expected, names.toString)
+
+  "once sbt loads the build, a file only 2.13 modules hold parses as Scala 2.13, and others as Scala 3 first".ignoredOnNativeMac in:
+    // Scala 3 prints its keywords in backticks, and rejects them without.
+    val backticked = "def `given`(`enum`: Int): Int = `enum`"
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      members = Chunk(
+        "legacy/src/Legacy" -> backticked,
+        "legacy/src/LegacyKeyword" -> "val enum = 1",
+        "shared/src/Shared" -> backticked,
+        "shared/src/SharedKeyword" -> "val then = 1"
+      )
+      _ <- Kyo.foreachDiscard(members): (file, member) =>
+        write(repository, s"$file.scala", text = s"object ${file.split('/').last} {\n  $member\n}\n")
+      modules = Chunk("core" -> "3.9.0", "legacy" -> "2.13.16")
+      sources = Chunk(
+        sourcesItem("core", (repository / "shared/src", false)),
+        sourcesItem("legacy", (repository / "legacy/src", false), (repository / "shared/src", false))
+      )
+      _ <- FakeSbtServer.init(repository, buildOf(modules, sources))
+      workspaces <- initWorkspaces(Chunk(repository))
+      workspace = workspaces.all.head
+      before <- workspace.index.refresh
+      _ <- workspace.listing.modules
+      after <- workspace.index.refresh
+    yield
+      val signatures = Chunk(before, after).map(
+        _.definitions.filter(_.kind != Kind.Object).map(member => (member.name.value, member.signature.value)).sorted
+      )
+      val scala3 = "def `given`(`enum`: Int): Int"
+      def expected(legacy: String) =
+        Chunk(
+          ("Legacy.given", legacy),
+          ("LegacyKeyword.enum", "val enum"),
+          ("Shared.given", scala3),
+          ("SharedKeyword.then", "val then")
+        )
+      assert(signatures == Chunk(expected(scala3), expected("def given(enum: Int): Int")), signatures.mkString("\n"))
+    end for
 
   "the index adds the build's sources on the first listing, or on an import-build".ignoredOnNativeMac in:
     for
@@ -183,7 +236,7 @@ class WorkspacesTest extends Test[Any]:
           _ <- write(repository, ".gitignore", text = "target/\n")
           _ <- Kyo.foreachDiscard(Chunk("core/src/Alpha", "legacy/src/Beta", "target/managed/Gamma")): file =>
             write(repository, s"$file.scala", text = s"object ${file.split('/').last}\n")
-          targets = Chunk(target("core", scalaVersion = "3.9.0"), target("legacy", scalaVersion = "2.13.16"))
+          targets = Chunk(target("core", scalaVersion = "3.9.0"), target("legacy", scalaVersion = "2.12.20"))
           sources = Chunk(
             sourcesItem("core", (repository / "core/src", false), (repository / "target/managed", true)),
             sourcesItem("legacy", (repository / "legacy/src", false))
@@ -399,7 +452,7 @@ class WorkspacesTest extends Test[Any]:
       s"$started $startedClasspaths $outlines"
     )
 
-  "a new launch starts with the jars and classpaths the last fetch listed".ignoredOnNativeMac in:
+  "a new launch starts with the last listed jars, classpaths and module sources, unloaded".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       cache <- Path.run(Path.tempDir("kometa-cache"))
@@ -409,15 +462,19 @@ class WorkspacesTest extends Test[Any]:
       relaunched = Scope.run(
         initWorkspacesIn(cache, Chunk(repository)).map: relaunched =>
           val workspace = relaunched.all.head
-          workspace.classpaths.get.map(classpaths =>
-            workspace.sourcesJars.get.map(jars => (classpaths, jars.map(_.version)))
-          )
+          for
+            classpaths <- workspace.classpaths.get
+            jars <- workspace.sourcesJars.get
+            build <- workspace.buildSources.get
+          yield (classpaths, jars.map(_.version), workspace.savedSources, build)
       )
-      started <- polled(relaunched)((_, versions) => versions.nonEmpty)
-    yield assert(
-      started == (Chunk(catsEffectClasspath(repository, "3.7.1")), Chunk(Present(Version("3.7.1")))),
-      started.toString
-    )
+      started <- polled(relaunched)((_, versions, _, _) => versions.nonEmpty)
+    yield
+      val core = SourceEntry(repository / "src", isDirectory = true, generated = false)
+      val sources = ScalaSources(ModuleId("file:/work/#core/Compile"), ScalaVersion("3.9.0"), Chunk(core))
+      val expected =
+        (Chunk(catsEffectClasspath(repository, "3.7.1")), Chunk(Present(Version("3.7.1"))), Chunk(sources), Absent)
+      assert(started == expected, started.toString)
 
   "at launch, sbt starts and the workspace fetches the sources jars without a build call".ignoredOnNativeMac in:
     for
@@ -559,6 +616,17 @@ class WorkspacesTest extends Test[Any]:
   private def managedSources(repository: Path): Map[String, FakeSbtServer.Run] =
     val sources = s"""{"items":[${sourcesItem("core", (repository / "target/managed", true))}]}"""
     Map("bspBuildTargetSources file:/work/#core/Compile" -> FakeSbtServer.answer(sources))
+
+  /** Answers the targets of `modules`, each a name and a Scala version, and their `sources`. */
+  private def buildOf(modules: Chunk[(String, String)], sources: Chunk[String]): Map[String, FakeSbtServer.Run] =
+    val targets = modules.map((name, version) => target(name, scalaVersion = version))
+    val ids = modules.map((name, _) => s"file:/work/#$name/Compile")
+    Map(
+      "bspWorkspaceBuildTargets" -> FakeSbtServer.answer(targets.mkString("""{"targets":[""", ",", "]}")),
+      s"bspBuildTargetSources ${ids.mkString(" ")}" -> FakeSbtServer.answer(
+        sources.mkString("""{"items":[""", ",", "]}")
+      )
+    )
 
   private def target(name: String, scalaVersion: String): String =
     s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name","tags":[],"languageIds":["scala"],

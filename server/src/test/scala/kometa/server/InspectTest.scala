@@ -1,5 +1,6 @@
 package kometa.server
 
+import kometa.TestRepository.*
 import kometa.domain.{
   Artifact,
   Definition,
@@ -15,13 +16,24 @@ import kometa.domain.{
   ModuleName,
   ParseError,
   Platform,
+  ScalaSources,
+  ScalaVersion,
   Signature,
+  SourceEntry,
   SourceLine,
   SourcesJar,
   Version
 }
-import kometa.scala3.Scala3Language
-import kometa.server.domain.{ Coordinates, DependencyMatches, FetchFailed, Indexed, InspectInput, WorkspaceName }
+import kometa.scala3.{ Scala213Language, Scala3Language }
+import kometa.server.domain.{
+  Coordinates,
+  DependencyMatches,
+  FetchFailed,
+  Indexed,
+  InspectInput,
+  SbtStart,
+  WorkspaceName
+}
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -96,6 +108,135 @@ class InspectTest extends Test[Any]:
           |  Members:
           |    def empty: Inspected  // line 18""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "a 2.13 class's own members take their lines from sources, overloads by their parameters' names" in:
+    val overloads = Path("modules/tasty-scala213/src/main/scala/kometa/scala213/Overloads.scala")
+    for
+      definitions <- Scala213Language.outline(overloads, overloadsText)
+      classes <- testPath("KOMETA_SCALA213_CLASSES")
+      outcome <- Inspect.reply(
+        Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
+        noDependencies,
+        InspectInput("Overloads")
+      )
+    yield
+      val path = s"/repos/kometa/$overloads"
+      val expected =
+        s"""kometa.scala213.Overloads from Scala 2.13 class file, module server-test.
+           |class Overloads extends AnyRef  // $path:4
+           |  Constructors:
+           |    def this(size: Int)  // line 4
+           |    def this(text: String)  // line 5
+           |    def this(size: Long)  // line 6
+           |  Members:
+           |    val size: Int  // line 4
+           |    def add(value: Int): Int  // line 7
+           |    def add(value: String): Int  // line 9
+           |    def sorted[A](values: List[A])(implicit evidence$$1: Ordering[A]): List[A]  // line 10
+           |    def sorted(values: Array[Int]): Array[Int]  // line 11
+           |    class Inner extends AnyRef  // line 12
+           |    object Inner extends AnyRef  // line 13
+           |object Overloads extends AnyRef  // $path:18
+           |  Members:
+           |    def empty: Overloads  // line 19""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+    end for
+
+  "a 2.13 public constructor doesn't take a hidden private constructor's line" in:
+    val overloads = Path("modules/tasty-scala213/src/main/scala/kometa/scala213/Overloads.scala")
+    for
+      definitions <- Scala213Language.outline(overloads, overloadsText)
+      classes <- testPath("KOMETA_SCALA213_CLASSES")
+      outcome <- Inspect.reply(
+        Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
+        noDependencies,
+        InspectInput("Hidden")
+      )
+    yield
+      val expected =
+        s"""kometa.scala213.Hidden from Scala 2.13 class file, module server-test.
+           |class Hidden extends AnyRef  // /repos/kometa/$overloads:26
+           |  Constructors:
+           |    def this(value: String)  // line 27""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+    end for
+
+  "a 2.13 member shows each overload at its own line, private ones included" in:
+    val overloads = Path("modules/tasty-scala213/src/main/scala/kometa/scala213/Overloads.scala")
+    for
+      definitions <- Scala213Language.outline(overloads, overloadsText)
+      classes <- testPath("KOMETA_SCALA213_CLASSES")
+      outcome <- Inspect.reply(
+        Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
+        noDependencies,
+        InspectInput("Overloads.add")
+      )
+    yield
+      val expected =
+        s"""kometa.scala213.Overloads.add from Scala 2.13 class file, module server-test.
+           |class Overloads extends AnyRef  // /repos/kometa/$overloads:4
+           |  Members:
+           |    def add(value: Int): Int  // line 7
+           |    private def add(value: Long): Int  // line 8
+           |    def add(value: String): Int  // line 9""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+    end for
+
+  "a class is read from a later root when an earlier one holds only its package object" in:
+    val overloads = Path("modules/tasty-scala213/src/main/scala/kometa/scala213/Overloads.scala")
+    for
+      definitions <- Scala213Language.outline(overloads, overloadsText)
+      classes <- testPath("KOMETA_SCALA213_CLASSES")
+      packageObject <- Path.run(Path.tempDir("kometa-classes"))
+      bytes <- Path.run((classes / "kometa/scala213/package.class").readBytes)
+      _ <- Path.run((packageObject / "kometa/scala213/package.class").writeBytes(bytes))
+      outcome <- Inspect.reply(
+        Chunk(searched(definitions, Chunk(classpath(packageObject, Chunk(packageObject, packageObject, classes))))),
+        noDependencies,
+        InspectInput("Overloads.empty")
+      )
+    yield
+      val header = text(outcome).linesIterator.next()
+      assert(header == "kometa.scala213.Overloads.empty from Scala 2.13 class file, module server-test.", text(outcome))
+
+  "a 2.13 class in two modules' same-named files shows the inspected module's file, in either index order" in:
+    inTwoModules("Overloads.empty").map: answers =>
+      val wrong = answers.filter((baseName, shift, answer) => answer != overloadsEmpty(baseName, shift))
+      assert(wrong.isEmpty, wrong.map(_._3).mkString("\n\n"))
+
+  "before the build loads, a 2.13 class in two modules' same-named files shows the inspected module's file" in:
+    for
+      repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
+      _ <- write(repository, s"a/src/main/scala/$overloadsFile", overloadsText)
+      _ <- write(repository, s"b/src/main/scala/$overloadsFile", s"\n$overloadsText")
+      (modules, sources) <- twoModules(repository)
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      _ <- SavedJars.writeClasspaths(cache, repository, modules)
+      _ <- SavedJars.writeSources(cache, repository, sources)
+      dependencies <- DependencyIndex.init(cache)
+      workspaces <- Workspaces.init(
+        Chunk(repository),
+        dependencies,
+        cache,
+        SbtStart.OnFirstCall,
+        start = _ => Kyo.unit,
+        shutdown = _ => Kyo.unit
+      )
+      // Git lists `a`'s file first, so `b-test` gets its own only from the saved sources.
+      answers <- Kyo.foreach(Chunk(("a", 0), ("b", 1))): (baseName, shift) =>
+        Inspect
+          .search(workspaces.all, dependencies, InspectInput("Overloads.empty", module = Present(s"$baseName-test")))
+          .map(outcome => (baseName, shift, text(outcome)))
+    yield
+      val wrong = answers.filter((baseName, shift, answer) => answer != overloadsEmpty(baseName, shift, repository))
+      assert(wrong.isEmpty, wrong.map(_._3).mkString("\n\n"))
+
+  "a 2.13 ancestor in two modules' same-named files shows the inspected module's file, in either index order" in:
+    inTwoModules("Sized").map: answers =>
+      val wrong = answers.filterNot: (baseName, shift, answer) =>
+        val path = s"/repos/kometa/$baseName/src/main/scala/$overloadsFile"
+        answer.linesIterator.contains(s"  Inherited from kometa.scala213.Overloads  // $path:${4 + shift}")
+      assert(wrong.isEmpty, wrong.map(_._3).mkString("\n\n"))
 
   "a member shows every overload under its owner" in:
     compiledFixture("Inspected.add").map: outcome =>
@@ -268,7 +409,7 @@ class InspectTest extends Test[Any]:
     uncompiledFixture("Inspected").map: outcome =>
       val path = s"/repos/kometa/$source"
       val expected =
-        s"""kometa.server.fixture.Inspected from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+        s"""kometa.server.fixture.Inspected from sources: no module's classpath holds its .tasty or class file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
            |class Inspected(val size: Int) extends Named  // $path:8
            |  Constructors:
            |    def this(text: String)  // line 9
@@ -304,7 +445,7 @@ class InspectTest extends Test[Any]:
     yield
       val header = text(filtered).linesIterator.next()
       assert(
-        !filtered.isError && header.contains("module server's classpath doesn't hold its .tasty file.") &&
+        !filtered.isError && header.contains("module server's classpath doesn't hold its .tasty or class file.") &&
           header.contains("Retry without the module filter.") && !header.contains("Compile module server") &&
           text(unfiltered).startsWith("kometa.server.fixture.Inspected.name from .tasty, module server-test."),
         s"${text(filtered)}\n${text(unfiltered)}"
@@ -314,7 +455,7 @@ class InspectTest extends Test[Any]:
     uncompiledFixture("Inspected.add").map: outcome =>
       val path = s"/repos/kometa/$source"
       val expected =
-        s"""kometa.server.fixture.Inspected.add from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+        s"""kometa.server.fixture.Inspected.add from sources: no module's classpath holds its .tasty or class file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
            |class Inspected(val size: Int) extends Named  // $path:8
            |  Members:
            |    def add(value: Int): Int  // line 12
@@ -325,7 +466,7 @@ class InspectTest extends Test[Any]:
     uncompiledFixture("Inspected.size").map: outcome =>
       val path = s"/repos/kometa/$source"
       val expected =
-        s"""kometa.server.fixture.Inspected.size from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+        s"""kometa.server.fixture.Inspected.size from sources: no module's classpath holds its .tasty or class file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
            |class Inspected(val size: Int) extends Named  // $path:8
            |  Members:
            |    val size: Int  // line 8""".stripMargin
@@ -335,7 +476,7 @@ class InspectTest extends Test[Any]:
     uncompiledFixture("Inspected.hidden").map: outcome =>
       val path = s"/repos/kometa/$source"
       val expected =
-        s"""kometa.server.fixture.Inspected.hidden from sources: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
+        s"""kometa.server.fixture.Inspected.hidden from sources: no module's classpath holds its .tasty or class file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.
            |class Inspected(val size: Int) extends Named  // $path:8
            |  Members:
            |    private val hidden  // line 15""".stripMargin
@@ -346,7 +487,7 @@ class InspectTest extends Test[Any]:
       val path = s"/repos/kometa/$source"
       val expected =
         s"""kometa.server.fixture.Inspected declares no member named "ad". Close names: add.
-           |Searched sources only: no module's classpath holds its .tasty file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.""".stripMargin
+           |Searched sources only: no module's classpath holds its .tasty or class file yet. Missing: inherited members and inferred types. Compile the module holding $path, then call inspect again.""".stripMargin
       assert(outcome.isError && text(outcome) == expected, text(outcome))
 
   "before the build's classpaths load, the answer comes from sources" in:
@@ -458,18 +599,18 @@ class InspectTest extends Test[Any]:
         text(outcome)
       )
 
-  "an artifact whose jar has no .tasty file is answered from its sources jar" in:
+  "an artifact whose jar holds only Scala 2.12 class files is answered from its sources jar" in:
     for
       folder <- Path.run(Path.tempDir("kometa-artifact"))
-      sources = SourcesJar(folder / "thing_2.13-1.0-sources.jar", Artifact("thing_2.13"), Present(Version("1.0")))
-      binary = folder / "thing_2.13-1.0.jar"
+      sources = SourcesJar(folder / "thing_2.12-1.0-sources.jar", Artifact("thing_2.12"), Present(Version("1.0")))
+      binary = folder / "thing_2.12-1.0.jar"
       _ <- TestJar.write(sources.path, "thing/Thing.scala" -> thingText)
-      _ <- TestJar.write(binary, "thing/Thing.class" -> "")
+      _ <- TestJar.write(binary, "thing/Thing.class" -> scala212Class)
       outcome <- inArtifact(Result.succeed(Present(sources)), _ => Result.succeed(Chunk(binary)), InspectInput("Thing"))
     yield
       val expected =
-        """thing.Thing from sources: its jar holds no .tasty file, as Java and Scala 2 jars have none. Missing: inherited members and inferred types. There's no fuller answer.
-          |class Thing  // thing_2.13:1.0 thing/Thing.scala:3
+        """thing.Thing from sources: its jar holds no .tasty or Scala 2.13 class file; Java and Scala 2.12 and older aren't supported. Missing: inherited members and inferred types. There's no fuller answer.
+          |class Thing  // thing_2.12:1.0 thing/Thing.scala:3
           |  Members:
           |    def name: String  // line 4""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
@@ -527,6 +668,87 @@ class InspectTest extends Test[Any]:
           |    sealed abstract class Indexed[A] extends Chunk[A]  // line 6""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  /** `Overloads.scala` in the 2.13 test classes' sources. */
+  private val overloadsText =
+    """package kometa.scala213
+      |
+      |/** Overloads sharing parameter names, a private one between them, a context bound, and a nested companion pair. */
+      |class Overloads(val size: Int) {
+      |  def this(text: String) = this(text.length)
+      |  def this(size: Long) = this(size.toInt)
+      |  def add(value: Int): Int = size + value
+      |  private def add(value: Long): Int = add(value.toInt)
+      |  def add(value: String): Int = add(value.length.toLong)
+      |  def sorted[A: Ordering](values: List[A]): List[A] = values.sorted
+      |  def sorted(values: Array[Int]): Array[Int] = values.sorted
+      |  class Inner(val value: Int)
+      |  object Inner {
+      |    def zero: Inner = new Inner(0)
+      |  }
+      |}
+      |
+      |object Overloads {
+      |  def empty: Overloads = new Overloads(0)
+      |}
+      |
+      |/** Inherits from a class in the same sources. */
+      |class Sized extends Overloads(1)
+      |
+      |/** A private constructor sharing its parameter's name with a public one. */
+      |class Hidden private (value: Int) {
+      |  def this(value: String) = this(value.length)
+      |}
+      |""".stripMargin
+
+  private val overloadsFile = "kometa/scala213/Overloads.scala"
+
+  /** `Overloads.empty` inspected in `<baseName>-test`, whose file under `root` is `shift` lines down. */
+  private def overloadsEmpty(baseName: String, shift: Int, root: Path = Path("/repos/kometa")): String =
+    val line = 18 + shift
+    s"""kometa.scala213.Overloads.empty from Scala 2.13 class file, module $baseName-test.
+       |object Overloads extends AnyRef  // ${root / baseName / "src/main/scala" / overloadsFile}:$line
+       |  Members:
+       |    def empty: Overloads  // line ${line + 1}""".stripMargin
+
+  /** Modules `a-test` and `b-test`, each compiling its own `Overloads.scala` from its source folder under `root`. */
+  private def twoModules(root: Path)(using
+      Frame,
+      AssertScope
+  ): (Chunk[ModuleClasspath], Chunk[ScalaSources]) < (Sync & Scope & Abort[FileSystemException]) =
+    for
+      classes <- testPath("KOMETA_SCALA213_CLASSES")
+      copied <- Path.run(Path.tempDir("kometa-classes"))
+      _ <- Kyo.foreachDiscard(Chunk("Overloads.class", "Overloads$.class", "Sized.class")): name =>
+        Path.run((classes / "kometa/scala213" / name).readBytes.map((copied / "kometa/scala213" / name).writeBytes(_)))
+    yield
+      val modules = Chunk(classpath(classes, Chunk(classes), "a"), classpath(copied, Chunk(copied), "b"))
+      val sources = Chunk("a", "b").map: baseName =>
+        val folder = SourceEntry(root / baseName / "src/main/scala", isDirectory = true, generated = false)
+        ScalaSources(ModuleId(s"$baseName-test"), ScalaVersion("2.13.18"), Chunk(folder))
+      (modules, sources)
+
+  /** `query` inspected in modules `a-test` and `b-test`, each compiling its own `Overloads.scala`, `b`'s shifted a line
+    * down, with either's definitions first in the index: each answer with its module's base name and shift.
+    */
+  private def inTwoModules(query: String)(using
+      Frame,
+      AssertScope
+  ): Chunk[(String, Int, String)] < (Sync & Scope & Abort[FileSystemException | ParseError]) =
+    for
+      inA <- Scala213Language.outline(Path(s"a/src/main/scala/$overloadsFile"), overloadsText)
+      inB <- Scala213Language.outline(Path(s"b/src/main/scala/$overloadsFile"), s"\n$overloadsText")
+      (modules, sources) <- twoModules(Path("/repos/kometa"))
+      answers <- Kyo.foreach(Chunk(("a", 0), ("b", 1))): (baseName, shift) =>
+        Kyo.foreach(Chunk(inA ++ inB, inB ++ inA)): definitions =>
+          Inspect
+            .reply(
+              Chunk(searched(definitions, modules, sources)),
+              noDependencies,
+              InspectInput(query, module = Present(s"$baseName-test"))
+            )
+            .map(outcome => (baseName, shift, text(outcome)))
+    yield answers.flatten
+
   private val thingText =
     """package thing
       |
@@ -534,6 +756,22 @@ class InspectTest extends Test[Any]:
       |  def name: String = "thing"
       |}
       |""".stripMargin
+
+  /** A class file holding a Scala 2.12 signature: version 5.0, without entries. */
+  private val scala212Class: Array[Byte] =
+    def u2(value: Int): Seq[Int] = Seq(value >> 8, value & 0xff)
+    // The last is the signature's bytes 5, 0, 0 as Scala 2 stores them: 7 bits a byte, each plus 1.
+    val texts = Seq("ScalaSig", "RuntimeVisibleAnnotations", "Lscala/reflect/ScalaSignature;", "bytes")
+      .map(_.map(_.toInt)) :+ Seq(6, 1, 1, 1)
+    val constants = texts.flatMap(text => 1 +: (u2(text.size) ++ text))
+    // `ScalaSignature(bytes = <the last constant>)`
+    val annotations = u2(1) ++ u2(3) ++ u2(1) ++ u2(4) ++ Seq('s'.toInt) ++ u2(texts.size)
+    // Access flags, this class and superclass, then no interfaces, fields or methods.
+    val members = Seq(0, 0x21, 0, 1, 0, 0) ++ Seq.fill(6)(0)
+    val attributes = u2(2) ++ u2(1) ++ Seq.fill(4)(0) ++ u2(2) ++ Seq(0, 0) ++ u2(annotations.size) ++ annotations
+    (Seq(0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52) ++ u2(texts.size + 1) ++ constants ++ members ++ attributes)
+      .map(_.toByte)
+      .toArray
 
   /** A copy of kyo-data's jar, and a sources jar beside it declaring `kyo.Chunk` and `kyo.Chunk.Indexed`. */
   private def kyoDataSources(using
@@ -637,16 +875,21 @@ class InspectTest extends Test[Any]:
       Signature(s"trait $name")
     )
 
-  private def searched(definitions: Chunk[Definition], classpaths: Chunk[ModuleClasspath]): Inspect.Searched =
+  private def searched(
+      definitions: Chunk[Definition],
+      classpaths: Chunk[ModuleClasspath],
+      sources: Chunk[ScalaSources] = Chunk.empty
+  ): Inspect.Searched =
     val snapshot = IndexSnapshot(definitions, failedFiles = Chunk.empty)
-    Inspect.Searched(Indexed(WorkspaceName("kometa"), Path("/repos/kometa"), Right(snapshot)), classpaths)
+    Inspect.Searched(Indexed(WorkspaceName("kometa"), Path("/repos/kometa"), Right(snapshot)), classpaths, sources)
 
-  private def classpath(classFolder: Path, entries: Chunk[Path]): ModuleClasspath =
+  /** Test module `<baseName>-test`'s classpath. */
+  private def classpath(classFolder: Path, entries: Chunk[Path], baseName: String = "server"): ModuleClasspath =
     val module =
       Module(
-        ModuleId("server-test"),
-        ModuleName("server-test"),
-        "server",
+        ModuleId(s"$baseName-test"),
+        ModuleName(s"$baseName-test"),
+        baseName,
         Platform.Jvm,
         isSbtBuild = false,
         isTest = true

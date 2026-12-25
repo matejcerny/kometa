@@ -1,9 +1,8 @@
 package kometa.server
 
-import kometa.domain.{ BuildFailure, ModuleClasspath, SourcesJar }
+import kometa.domain.{ BuildFailure, ModuleClasspath, ScalaSources, SourcesJar }
 import kometa.sbt.SbtServerBuild
 import kometa.sbt.domain.ConnectionFailed
-import kometa.scala3.Scala3Language
 import kometa.server.domain.{ SbtStart, Workspace, WorkspaceName }
 import kometa.{ CommandRunning, Formatting, Reloading, SymbolIndex, Testing }
 import kyo.*
@@ -55,8 +54,8 @@ object Workspaces:
 
   /** Starts indexing every workspace in the background; `sbtStart` says when each workspace's sbt starts.
     *
-    * Each workspace starts with the sources jars and classpaths its last fetch saved in `cacheFolder`. Every fetch
-    * saves them again, and `dependencies` indexes the jars.
+    * Each workspace starts with the sources jars and classpaths its last fetch saved in `cacheFolder`, and the module
+    * sources its last load saved. Every fetch and load saves them again, and `dependencies` indexes the jars.
     *
     * When the scope closes, it waits for the calls `calling` runs to end. Then `shutdown` runs in each workspace whose
     * sbt this process used and a Kometa booted, unless another running Kometa still uses it.
@@ -78,7 +77,7 @@ object Workspaces:
           starting <- Meter.initMutex
           build <- AtomicRef.init(Maybe.empty[domain.BuildSources])
           listings <- AtomicRef.init(Map.empty[Path, Chunk[Path]])
-          index <- SymbolIndex.init(path, Chunk(Scala3Language), BuildSources.files(path, build, listings))
+          index <- SymbolIndex.init(path, BuildSources.files(path, build, listings))
           saved <- SavedJars.read(cacheFolder, path)
           jars <- AtomicRef.init(saved)
           _ <- dependencies.use(path, saved)
@@ -89,7 +88,9 @@ object Workspaces:
             dependencies.use(path, fresh).andThen(jars.set(fresh)).andThen(SavedJars.write(cacheFolder, path, fresh))
           fetchedClasspaths = (fresh: Chunk[ModuleClasspath]) =>
             classpaths.set(fresh).andThen(SavedJars.writeClasspaths(cacheFolder, path, fresh))
-          (sbtBuild, reloading) <- sbtServer(path, starting, start, build, fetched, fetchedClasspaths)
+          savedSources <- SavedJars.readSources(cacheFolder, path)
+          loadedSources = (fresh: Chunk[ScalaSources]) => SavedJars.writeSources(cacheFolder, path, fresh)
+          (sbtBuild, reloading) <- sbtServer(path, starting, start, build, loadedSources, fetched, fetchedClasspaths)
         yield Workspace(
           WorkspaceName(path.name.getOrElse(path.toString)),
           path,
@@ -101,7 +102,9 @@ object Workspaces:
           sbtBuild,
           sbtBuild,
           jars,
-          classpaths
+          classpaths,
+          build,
+          savedSources
         )
       _ <- sbtStart match
         case SbtStart.AtLaunch    => Kyo.foreachDiscard(all)(workspace => Fiber.init(loadAtLaunch(workspace)).unit)
@@ -126,6 +129,7 @@ object Workspaces:
       starting: Meter,
       start: Start,
       build: AtomicRef[Maybe[domain.BuildSources]],
+      loadedSources: Chunk[ScalaSources] => Unit < Sync,
       fetched: Chunk[SourcesJar] => Unit < Async,
       fetchedClasspaths: Chunk[ModuleClasspath] => Unit < Sync
   )(using Frame): (Testing & CommandRunning & Formatting, Reloading) < (Sync & Scope) =
@@ -139,7 +143,7 @@ object Workspaces:
           .map: wanted =>
             def load: Unit < Async =
               BuildSources
-                .refresh(path, sbt.scalaSources, build)
+                .refresh(path, sbt.scalaSources, build, loadedSources)
                 .map(stored => if stored then requestJars else loaded.set(false))
             // The channel closes only with the workspaces' scope.
             def requestJars: Unit < Sync =
