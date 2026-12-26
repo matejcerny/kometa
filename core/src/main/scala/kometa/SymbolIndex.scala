@@ -11,7 +11,7 @@ final class SymbolIndex private (
     workspace: Path,
     files: Chunk[(Path, LanguageModule)] < (Async & Abort[GitFailed]),
     entries: AtomicRef[Map[Path, Entry]],
-    warmUp: Fiber[Any, Abort[GitFailed]]
+    warmUp: Fiber[Unit, Abort[GitFailed]]
 ):
 
   /** Waits for the indexing started by `init`, then re-parses changed files. */
@@ -84,7 +84,7 @@ object SymbolIndex:
     for
       entries <- AtomicRef.init(Map.empty[Path, Entry])
       // Shares `entries` with the returned index.
-      warmUp <- Fiber.init(SymbolIndex(workspace, files, entries, Fiber.unit).refresh)
+      warmUp <- Fiber.init(SymbolIndex(workspace, files, entries, Fiber.unit).refresh.unit)
       // A waiter's interrupt would otherwise stop the indexing.
       waitable <- warmUp.uninterruptible
     yield SymbolIndex(workspace, files, entries, waitable)

@@ -1,6 +1,16 @@
 package kometa.server
 
-import kometa.domain.{ Artifact, Module, ModuleClasspath, ModuleId, ModuleName, Platform, SourcesJar, Version }
+import kometa.domain.{
+  Artifact,
+  JarEntry,
+  Module,
+  ModuleClasspath,
+  ModuleId,
+  ModuleName,
+  Platform,
+  SourcesJar,
+  Version
+}
 import kometa.server.domain.{ FetchFailed, SbtStart, SearchTextInput, Workspace }
 import kyo.*
 import kyo.McpHandler.ToolOutcome
@@ -263,6 +273,82 @@ class SearchTextTest extends Test[Any]:
       cache <- Path.run(Path.tempDir("kometa-cache"))
       outcome <- inWorkspace(cache, jars = Chunk.empty, SearchTextInput("class"))
     yield assert(!outcome.isError && text(outcome) == "No dependency sources jars to search.", text(outcome))
+
+  "a workspace search reads only the matched entries' definitions" in:
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      matching <- write(
+        cache,
+        "cats-effect_3",
+        "3.7.1",
+        "cats/effect/IO.scala" -> ioScala,
+        "cats/effect/Other.scala" -> "class Other\n"
+      )
+      unmatched <- write(cache, "fs2-core_3", "3.12.0", "fs2/Stream.scala" -> "class Stream\n")
+      dependencies <- DependencyIndex.init(cache)
+      recording <- RecordingIndex.init(dependencies)
+      covered <- workspaces(cache, recording, Chunk(matching, unmatched))
+      outcome <- SearchText.search(covered, recording, SearchTextInput("flat"))
+      requested <- recording.requested.get
+    yield
+      val expected = "cats-effect_3:3.7.1 cats/effect/IO.scala:4 in cats.effect.IO.flatMap\n        def flatMap = ???"
+      assert(text(outcome) == expected, text(outcome))
+      assert(requested == Chunk((matching, Set(JarEntry("cats/effect/IO.scala")))), requested.toString)
+
+  "an artifact search reads only the matched entries' definitions" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar <- write(
+        folder,
+        "cats-core_3",
+        "2.10.0",
+        "cats/Functor.scala" -> "trait Functor\n",
+        "cats/Other.scala" -> "trait Other\n"
+      )
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      recording <- RecordingIndex.init(dependencies)
+      fetcher = FakeFetcher(Result.succeed(Present(jar)))
+      outcome <- SearchText.inArtifact(
+        "org.typelevel::cats-core:2.10.0",
+        fetcher,
+        recording,
+        SearchTextInput("Functor")
+      )
+      requested <- recording.requested.get
+    yield
+      assert(!outcome.isError, text(outcome))
+      assert(requested == Chunk((jar, Set(JarEntry("cats/Functor.scala")))), requested.toString)
+
+  "with an unusable DB, a workspace search shows its matches without symbols, then that dependencies are unavailable" in:
+    for
+      cache <- UnusableCache.init
+      jar <- write(cache, "cats-effect_3", "3.7.1", "cats/effect/IO.scala" -> ioScala)
+      dependencies <- DependencyIndex.init(cache)
+      covered <- workspaces(cache, dependencies, Chunk(jar))
+      outcome <- SearchText.search(covered, dependencies, SearchTextInput("flat"))
+      message <- UnusableCache.message(dependencies)
+    yield
+      val expected = s"cats-effect_3:3.7.1 cats/effect/IO.scala:4\n        def flatMap = ???\n$message"
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "with an unusable DB, an artifact search shows its matches without symbols, then that dependencies are unavailable" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar <- write(folder, "cats-core_3", "2.10.0", "cats/Functor.scala" -> "trait Functor\n")
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      fetcher = FakeFetcher(Result.succeed(Present(jar)))
+      outcome <- SearchText.inArtifact(
+        "org.typelevel::cats-core:2.10.0",
+        fetcher,
+        dependencies,
+        SearchTextInput("Functor")
+      )
+      message <- UnusableCache.message(dependencies)
+    yield
+      val expected = s"cats-core_3:2.10.0 cats/Functor.scala:1\n        trait Functor\n$message"
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
   /** Module `name`, compiling against the binaries of `jars`, each beside its sources jar. */
   private def holding(name: String, jars: Chunk[SourcesJar]): ModuleClasspath =

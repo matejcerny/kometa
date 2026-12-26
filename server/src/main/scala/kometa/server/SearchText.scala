@@ -2,7 +2,7 @@ package kometa.server
 
 import java.util.regex.{ Pattern, PatternSyntaxException }
 import kometa.domain.{ Artifact, Definition, DefinitionName, JarEntry, Location, ModuleClasspath, SourcesJar }
-import kometa.server.domain.{ SearchTextInput as Input, TextMatch, TextMatches, Workspace }
+import kometa.server.domain.{ DependenciesUnavailable, SearchTextInput as Input, TextMatch, TextMatches, Workspace }
 import kometa.tasty.Lookup
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
@@ -38,7 +38,7 @@ private[server] object SearchText:
                   search(covered, dependencies, input)
                 )
 
-  /** Searches only `artifact`'s sources jar, keeping it indexed for the session when it matches. */
+  /** Searches only `artifact`'s sources jar, indexing it when it matches. */
   def inArtifact(artifact: String, fetcher: ArtifactFetcher, dependencies: DependencyIndex, input: Input)(using
       Frame
   ): ToolOutcome < Async =
@@ -49,7 +49,7 @@ private[server] object SearchText:
         .sourcesJar(artifact, combined, fetcher)
         .map:
           case Left(problem) => ToolOutcome.error(problem)
-          case Right(jar)    => scan(Chunk(jar), pattern, input, dependencies.keep)
+          case Right(jar)    => scan(Chunk(jar), pattern, input, dependencies.await(_, _))
 
   /** Searches `covered`'s sources jars, only those on `input`'s module's classpath when it names one. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using
@@ -62,7 +62,7 @@ private[server] object SearchText:
         classpaths <- Kyo.foreach(covered)(_.classpaths.get).map(_.flatten)
         outcome <- onClasspath(jars, classpaths, input.module) match
           case Left(problem)   => Kyo.lift(ToolOutcome.error(problem))
-          case Right(searched) => scan(searched, pattern, input, dependencies.await)
+          case Right(searched) => scan(searched, pattern, input, dependencies.await(_, _))
       yield outcome
 
   /** `jars`, or those whose binary is on `module`'s classpath. */
@@ -97,21 +97,28 @@ private[server] object SearchText:
   private def compiles(pattern: String): Boolean =
     Result.catching[PatternSyntaxException](Pattern.compile(pattern)).isSuccess
 
-  /** Scans `jars`, waiting with `definitions` only for the jars of the matches shown. */
+  /** Scans `jars`, waiting with `definitions` only for the entries of the matches shown; without their symbols when
+    * dependencies are unavailable.
+    */
   private def scan(
       jars: Chunk[SourcesJar],
       pattern: Pattern,
       input: Input,
-      definitions: SourcesJar => Chunk[Definition] < Async
+      definitions: (SourcesJar, Set[JarEntry]) => Chunk[Definition] < (Async & Abort[DependenciesUnavailable])
   )(using Frame): ToolOutcome < Async =
     if jars.isEmpty then ToolOutcome.ok(McpContent.Text("No dependency sources jars to search."))
     else
       Abort.recover[TextScan.TooSlow | TextScan.TooDeep](failed(input.pattern, _)):
         for
           found <- TextScan.scan(jars, pattern, input.limit)
-          matched = found.matches.map(_.location.jar).toSet
-          indexed <- Async.foreach(jars.filter(jar => matched.contains(jar.path)))(definitions)
-        yield ToolOutcome.ok(McpContent.Text(render(input.pattern, found, indexed.flatten.groupBy(_.location))))
+          matched = found.matches.groupMap(_.location.jar)(_.location.entry).view.mapValues(_.toSet).toMap
+          (byFile, notes) <- Abort.recover[DependenciesUnavailable](problem =>
+            (Map.empty[Location, Chunk[Definition]], Chunk(problem.message))
+          ):
+            Async
+              .foreach(jars.filter(jar => matched.contains(jar.path)))(jar => definitions(jar, matched(jar.path)))
+              .map(indexed => (indexed.flatten.groupBy(_.location), Chunk.empty[String]))
+        yield ToolOutcome.ok(McpContent.Text(render(input.pattern, found, byFile, notes)))
 
   /** The error for `pattern` failing to match a line. */
   private def failed(pattern: String, failure: TextScan.TooSlow | TextScan.TooDeep): ToolOutcome =
@@ -127,7 +134,12 @@ private[server] object SearchText:
             "Repeat a character class instead of alternatives, e.g. `[\\w.]+` instead of `(\\w|\\.)+`."
         )
 
-  private def render(pattern: String, found: TextMatches, byFile: Map[Location, Chunk[Definition]]): String =
+  private def render(
+      pattern: String,
+      found: TextMatches,
+      byFile: Map[Location, Chunk[Definition]],
+      notes: Chunk[String]
+  ): String =
     val lines = collapsed(found.matches, byFile).map: (matched, symbol, copies) =>
       val place = FindSymbol.place(matched.location, matched.line, copies)
       val shownSymbol = symbol.fold("")(name => s" in ${name.value}")
@@ -135,7 +147,7 @@ private[server] object SearchText:
     val more =
       if found.more == 0 then Chunk.empty
       else Chunk(s"… ${found.more} more matching ${if found.more == 1 then "line" else "lines"}, raise limit")
-    if lines.isEmpty && more.isEmpty then s"""No lines match "$pattern".""" else (lines ++ more).mkString("\n")
+    if lines.isEmpty && more.isEmpty then s"""No lines match "$pattern".""" else (lines ++ more ++ notes).mkString("\n")
 
   /** `line`, or its `maxLineLength` characters from a little before `matchStart` when longer. */
   private def cut(line: String, matchStart: Int): String =

@@ -446,10 +446,12 @@ class WorkspacesTest extends Test[Any]:
       workspaces <- initWorkspacesIn(cache, Chunk(repository))
       started <- workspaces.all.head.sourcesJars.get
       startedClasspaths <- workspaces.all.head.classpaths.get
-      outlines <- polled(jarOutlines(cache))(_.nonEmpty)
+      store <- IndexStore.init(DependencyIndex.database(cache), DependencyIndex.outlineVersion)
+      stamp <- Path.runReadOnly(jarPath.stat)
+      indexed <- polled(store.has(jarPath, stamp))(identity)
     yield assert(
-      started == Chunk(jar) && startedClasspaths == Chunk(classpath) && outlines.size == 1,
-      s"$started $startedClasspaths $outlines"
+      started == Chunk(jar) && startedClasspaths == Chunk(classpath) && indexed,
+      s"$started $startedClasspaths $indexed"
     )
 
   "a new launch starts with the last listed jars, classpaths and module sources, unloaded".ignoredOnNativeMac in:
@@ -547,18 +549,15 @@ class WorkspacesTest extends Test[Any]:
       start: Workspaces.Start = noStart,
       shutdown: Workspaces.Shutdown = noShutdown,
       sbtStart: SbtStart = SbtStart.OnFirstCall
-  )(using Frame): Workspaces < (Async & Scope) =
+  )(using Frame): Workspaces < (Async & Scope & Abort[FileSystemException]) =
     DependencyIndex.init(cache).map(Workspaces.init(folders, _, cache, sbtStart, start, shutdown))
 
-  /** The jar outlines `cache` holds, none while it can't be listed. */
-  private def jarOutlines(cache: Path)(using Frame): Chunk[Path] < Sync =
-    Abort.recover[FileSystemException](_ => Chunk.empty)(
-      Path.runReadOnly(cache.list).map(_.filter(_.name.exists(_.endsWith(".json"))))
-    )
-
   /** Reads until `done`, for at most 5 seconds. */
-  private def polled[A](read: A < Async)(done: A => Boolean)(using Frame): A < (Async & Abort[Timeout]) =
-    def poll: A < Async = read.map(value => if done(value) then value else Async.sleep(10.millis).andThen(poll))
+  private def polled[A](read: A < (Async & Abort[FileSystemException | SqlException]))(done: A => Boolean)(using
+      Frame
+  ): A < (Async & Abort[Timeout | FileSystemException | SqlException]) =
+    def poll: A < (Async & Abort[FileSystemException | SqlException]) =
+      read.map(value => if done(value) then value else Async.sleep(10.millis).andThen(poll))
     Async.timeout(5.seconds)(poll)
 
   /** One module, `core`, depending on cats-effect_3 `version`. Answers one reload; runs `beforeJars` before listing the

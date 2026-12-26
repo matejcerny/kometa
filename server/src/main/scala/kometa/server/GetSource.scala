@@ -46,11 +46,12 @@ private[server] object GetSource:
     val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
       .collect { case (name, true) => name }
     ArtifactSources
-      .definitions(artifact, combined, fetcher, dependencies)
+      .named(artifact, combined, fetcher, dependencies, input.name)
       .map:
         case Left(problem)      => ToolOutcome.error(problem)
         case Right(definitions) =>
-          reply(indexes = Chunk.empty, classpaths = Chunk.empty, DependencyMatches(definitions, pending = 0), input)
+          val found = DependencyMatches.Found(definitions, pending = 0)
+          reply(indexes = Chunk.empty, classpaths = Chunk.empty, found, input)
 
   /** Reads from `covered` and their sources jars, without waiting for jars still indexing. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using
@@ -61,8 +62,8 @@ private[server] object GetSource:
       classpaths <- Kyo.foreach(covered)(_.classpaths.get).map(_.flatten)
       // Workspaces may list the same jars.
       jars <- Kyo.foreach(covered)(_.sourcesJars.get).map(_.flatten.distinct)
-      indexed <- dependencies.indexed(jars)
-      outcome <- reply(indexes, classpaths, indexed, input)
+      named <- dependencies.named(jars, input.name)
+      outcome <- reply(indexes, classpaths, named, input)
     yield outcome
 
   def reply(
@@ -72,7 +73,7 @@ private[server] object GetSource:
       input: Input
   )(using Frame): ToolOutcome < Sync =
     val skipped = indexes.collect { case Indexed(name, _, Left(failed)) => s"Skipped $name: ${failed.message}" }
-    val notes = skipped ++ Inspect.pendingLine(dependencies.pending)
+    val notes = skipped ++ dependencies.notes
     def error(lines: Chunk[String]): ToolOutcome = ToolOutcome.error((lines ++ notes).mkString("\n"))
     val inWorkspaces = indexes.flatMap:
       case Indexed(_, root, Right(snapshot)) =>

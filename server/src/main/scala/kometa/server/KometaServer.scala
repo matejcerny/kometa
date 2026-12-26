@@ -40,9 +40,7 @@ object KometaServer:
       start: Workspaces.Start,
       shutdown: Workspaces.Shutdown,
       cacheFolder: Path
-  )(using
-      Frame
-  ): Unit < (Async & Scope) =
+  )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
     for
       dependencies <- DependencyIndex.init(cacheFolder)
       workspaces <- Workspaces.init(folders, dependencies, cacheFolder, sbtStart, start, shutdown)
