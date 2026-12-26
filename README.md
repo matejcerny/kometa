@@ -6,13 +6,13 @@
 
 <p align="center">
   An MCP server for Scala projects.<br>
-  <sub>Scala 3 and sbt only</sub>
+  <sub>Scala 3, Scala 2.13, and sbt only</sub>
 </p>
 
 - **Multiple workspaces:** Search and work across repositories and Git worktrees through one MCP connection.
 - **Direct sbt:** Build and test through each workspace’s sbt server, without Bloop, a BSP session, or an integration plugin.
 - **Focused tools:** Find symbols, inspect a member, retrieve a definition’s source instead of the whole file, or search dependency sources by regex.
-- **Source and types:** Indexes workspace Scala sources and dependency Scala and Java sources, and reads TASTy for compiled type information.
+- **Source and types:** Indexes workspace Scala sources and dependency Scala and Java sources, and reads TASTy and Scala 2.13 class files for compiled type information.
 - **Scala Native:** The primary target, currently blocked by a Kyo issue. Kometa runs on the JVM for now.
 
 ## Feature parity with Metals MCP

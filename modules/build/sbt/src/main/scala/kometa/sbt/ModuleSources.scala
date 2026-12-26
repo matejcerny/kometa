@@ -1,6 +1,6 @@
 package kometa.sbt
 
-import kometa.domain.{ Platform, ScalaSources }
+import kometa.domain.{ ModuleId, Platform, ScalaSources }
 import kometa.sbt.domain.Target
 import kyo.*
 
@@ -14,4 +14,5 @@ object ModuleSources:
   /** Each of `modules`' sources, with its Scala version. */
   def scalaSources(modules: Chunk[Target], sources: Chunk[domain.ModuleSources]): Chunk[ScalaSources] =
     val versions = modules.map(module => module.id -> module.scalaVersion).toMap
-    sources.flatMap(item => Chunk.from(versions.get(item.module)).map(ScalaSources(_, item.entries)))
+    sources.flatMap: item =>
+      Chunk.from(versions.get(item.module)).map(ScalaSources(ModuleId(item.module.uri), _, item.entries))

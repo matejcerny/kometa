@@ -6,6 +6,7 @@ import tastyquery.Contexts.Context
 import tastyquery.Modifiers.Visibility
 import tastyquery.Symbols.{
   ClassSymbol,
+  PackageSymbol,
   ParamSymbolsClause,
   Symbol,
   TermOrTypeSymbol,
@@ -17,6 +18,7 @@ import tastyquery.{
   ClassTypeParams,
   Constants as QueryConstants,
   Names as QueryNames,
+  SourceLanguage,
   Trees as QueryTrees,
   Types as QueryTypes
 }
@@ -42,11 +44,50 @@ object TastyQueryAdapter:
       name(cls.name),
       modifiers(cls),
       Chunk.from(cls.typeParams).map(typeParam(_, seen)),
-      Chunk.from(cls.parents).map(parent => tpe(seen(parent))),
-      Maybe.fromOption(cls.givenSelfType).map(self => tpe(seen(self))),
-      Chunk.from(cls.declarations).map(member),
+      Chunk.from(parents(cls)).map(parent => tpe(seen(parent))),
+      Maybe.fromOption(selfType(cls)).map(self => tpe(seen(self))),
+      Chunk.from(declarations(cls)).map(member),
       line = Absent
     )
+
+  /** `cls`'s parents; tasty-query adds `Matchable` to Scala 2's `AnyVal`. */
+  private def parents(cls: ClassSymbol)(using Context): List[QueryTypes.Type] =
+    if cls.sourceLanguage != SourceLanguage.Scala2 then cls.parents
+    else cls.parents.filterNot(parent => tpe(parent) == scalaType("Matchable"))
+
+  /** `cls`'s self type as `.tasty` files have it: for a Scala 2 object's class, its object's type; for another Scala 2
+    * class, without the class's own type, which Scala 2 intersects it with.
+    */
+  private def selfType(cls: ClassSymbol)(using Context): Option[QueryTypes.Type] =
+    def isOwn(part: QueryTypes.Type): Boolean = part match
+      case applied: QueryTypes.AppliedType => isOwn(applied.tycon)
+      case ref: QueryTypes.TypeRef         => ref.optSymbol.contains(cls)
+      case _                               => false
+    def parts(self: QueryTypes.Type): List[QueryTypes.Type] = self match
+      case and: QueryTypes.AndType => parts(and.first) ++ parts(and.second)
+      case other                   => List(other)
+    val declared =
+      if cls.sourceLanguage != SourceLanguage.Scala2 then cls.givenSelfType
+      else cls.givenSelfType.flatMap(self => parts(self).filterNot(isOwn).reduceLeftOption(QueryTypes.AndType(_, _)))
+    declared.orElse:
+      val prefix: Option[QueryTypes.Prefix] = cls.owner match
+        case pkg: PackageSymbol => Some(pkg.packageRef)
+        case outer: ClassSymbol => Some(outer.thisType)
+        case _                  => None
+      for
+        value <- cls.moduleValue if cls.sourceLanguage == SourceLanguage.Scala2
+        prefix <- prefix
+      yield QueryTypes.TermRef(prefix, value)
+  end selfType
+
+  /** A Scala 2 class's declarations as the reader decodes them: without setters, which `.tasty` files don't have, nor
+    * the methods tasty-query adds, e.g. to `Predef`.
+    */
+  def declarations(cls: ClassSymbol)(using Context): List[TermOrTypeSymbol] =
+    if cls.sourceLanguage != SourceLanguage.Scala2 then cls.declarations
+    else
+      cls.declarations.filter: symbol =>
+        symbol.sourceLanguage == SourceLanguage.Scala2 && !(symbol.isTerm && Flags.is(symbol, Flags.accessor))
 
   /** `symbol` as its subclass `site` sees it, with `site`'s type arguments; a term's method type parameters or a
     * class's type parameters named like a type they bring in are renamed to the first free `<name><n>`, `n` from 1.
@@ -80,9 +121,9 @@ object TastyQueryAdapter:
       renamed(paramNames, seen)
   end seenClass
 
-  /** A class parameter's alias is a method too, but its tree is a val's. */
-  private def termMember(term: TermSymbol, methodic: QueryTypes.TypeOrMethodic): Member =
-    if term.tree.exists(_.isInstanceOf[QueryTrees.DefDef]) then
+  /** A class parameter's alias is a method too, but its tree is a val's; Scala 2 symbols have no tree. */
+  private def termMember(term: TermSymbol, methodic: QueryTypes.TypeOrMethodic)(using Context): Member =
+    if term.tree.fold(term.isMethod)(_.isInstanceOf[QueryTrees.DefDef]) then
       val clauses = paramClauses(term.paramSymss, methodic)
       val isPrimaryConstructor = term.owner match
         case cls: ClassSymbol => cls.tree.exists(_.rhs.constr.symbol == term)
@@ -187,7 +228,9 @@ object TastyQueryAdapter:
       .getOrElse(Name.Simple("_root_"))
 
   /** Parameter types come from the method's type, where a repeated parameter's `Seq[A] @Repeated` reads as `A*`. */
-  private def paramClauses(clauses: List[ParamSymbolsClause], methodic: QueryTypes.TypeOrMethodic): Chunk[ParamClause] =
+  private def paramClauses(clauses: List[ParamSymbolsClause], methodic: QueryTypes.TypeOrMethodic)(using
+      Context
+  ): Chunk[ParamClause] =
     (clauses, methodic) match
       case (Left(params) :: rest, method: QueryTypes.MethodType) =>
         val terms = params
@@ -228,14 +271,18 @@ object TastyQueryAdapter:
     case poly: QueryTypes.PolyType     => finalResult(poly.resultType)
     case value: QueryTypes.Type        => value
 
-  private def typeParam(symbol: TypeParamSymbol, seen: QueryTypes.Type => QueryTypes.Type = identity): TypeParam =
+  private def typeParam(symbol: TypeParamSymbol, seen: QueryTypes.Type => QueryTypes.Type = identity)(using
+      Context
+  ): TypeParam =
     val paramBounds = symbol.tree match
       case Some(tree: QueryTrees.TypeParam) => definition(tree.bounds, seen)
       case _                                => bounds(symbol.declaredBounds, seen)
     TypeParam(name(symbol.name), modifiers(symbol), paramBounds)
 
   /** A type definition's right-hand side; an opaque type's alias only when it has no bounds. */
-  private def definition(tree: QueryTrees.TypeDefinitionTree, seen: QueryTypes.Type => QueryTypes.Type): Type =
+  private def definition(tree: QueryTrees.TypeDefinitionTree, seen: QueryTypes.Type => QueryTypes.Type)(using
+      Context
+  ): Type =
     tree match
       case QueryTrees.PolyTypeDefinitionTree(params, body) =>
         Type.Lambda(Chunk.from(params).map(param => typeParam(param.symbol, seen)), definition(body, seen))
@@ -246,7 +293,9 @@ object TastyQueryAdapter:
       case explicit: QueryTrees.TypeBoundsTree                   => bounds(explicit.toTypeBounds, seen)
       case QueryTrees.NamedTypeBoundsTree(_, namedBounds)        => bounds(namedBounds, seen)
 
-  private def bounds(typeBounds: QueryTypes.TypeBounds, seen: QueryTypes.Type => QueryTypes.Type = identity): Type =
+  private def bounds(typeBounds: QueryTypes.TypeBounds, seen: QueryTypes.Type => QueryTypes.Type = identity)(using
+      Context
+  ): Type =
     typeBounds match
       case QueryTypes.TypeAlias(alias)              => tpe(seen(alias))
       case QueryTypes.AbstractTypeBounds(low, high) => Type.Bounds(tpe(seen(low)), tpe(seen(high)))
@@ -254,11 +303,11 @@ object TastyQueryAdapter:
   private def scalaType(typeName: String): Type =
     Type.TypeRef(Type.PackageRef(Name.Simple("scala")), Name.Simple(typeName))
 
-  def tpe(mappable: QueryTypes.TypeMappable): Type = mappable match
+  def tpe(mappable: QueryTypes.TypeMappable)(using Context): Type = mappable match
     case QueryTypes.NoPrefix                   => Type.NoPrefix
     case ref: QueryTypes.PackageRef            => Type.PackageRef(packageName(ref.symbol.fullName))
     case ref: QueryTypes.TypeRef               => Type.TypeRef(tpe(ref.prefix), name(ref.name))
-    case ref: QueryTypes.TermRef               => Type.TermRef(tpe(ref.prefix), name(ref.name))
+    case ref: QueryTypes.TermRef               => Type.TermRef(termPrefix(ref), name(ref.name))
     case self: QueryTypes.ThisType             => Type.This(tpe(self.tref))
     case _: QueryTypes.NothingType             => scalaType("Nothing")
     case _: QueryTypes.AnyKindType             => scalaType("AnyKind")
@@ -300,33 +349,42 @@ object TastyQueryAdapter:
     case and: QueryTypes.AndType => Type.And(tpe(and.first), tpe(and.second))
     case _                       => Type.Unknown(0)
 
-  private def methodType(methodic: QueryTypes.TypeOrMethodic): (Chunk[ParamClause], Type) = methodic match
-    case method: QueryTypes.MethodType =>
-      val paramModifiers: Set[Modifier] = method.companion match
-        case QueryTypes.ContextualMethodType => Set(Modifier.Given)
-        case QueryTypes.ImplicitMethodType   => Set(Modifier.Implicit)
-        case _                               => Set.empty
-      val params = method.paramNames
-        .lazyZip(method.paramTypes)
-        .map: (paramName, paramType) =>
-          TermParam(name(paramName), paramModifiers, tpe(paramType))
-      val (clauses, result) = methodType(method.resultType)
-      (ParamClause.Terms(Chunk.from(params)) +: clauses, result)
-    case poly: QueryTypes.PolyType =>
-      val params = poly.paramNames
-        .lazyZip(poly.paramTypeBounds)
-        .map: (paramName, paramBounds) =>
-          TypeParam(name(paramName), Set.empty, bounds(paramBounds))
-      val (clauses, result) = methodType(poly.resultType)
-      (ParamClause.Types(Chunk.from(params)) +: clauses, result)
-    case value: QueryTypes.Type => (Chunk.empty, tpe(value))
+  /** tasty-query reads a pickled `this` of an external object without a prefix; the reader has its package. */
+  private def termPrefix(ref: QueryTypes.TermRef)(using Context): Type = ref.prefix match
+    case QueryTypes.NoPrefix =>
+      ref.symbol.owner match
+        case pkg: PackageSymbol => tpe(pkg.packageRef)
+        case _                  => Type.NoPrefix
+    case prefix => tpe(prefix)
+
+  private def methodType(methodic: QueryTypes.TypeOrMethodic)(using Context): (Chunk[ParamClause], Type) =
+    methodic match
+      case method: QueryTypes.MethodType =>
+        val paramModifiers: Set[Modifier] = method.companion match
+          case QueryTypes.ContextualMethodType => Set(Modifier.Given)
+          case QueryTypes.ImplicitMethodType   => Set(Modifier.Implicit)
+          case _                               => Set.empty
+        val params = method.paramNames
+          .lazyZip(method.paramTypes)
+          .map: (paramName, paramType) =>
+            TermParam(name(paramName), paramModifiers, tpe(paramType))
+        val (clauses, result) = methodType(method.resultType)
+        (ParamClause.Terms(Chunk.from(params)) +: clauses, result)
+      case poly: QueryTypes.PolyType =>
+        val params = poly.paramNames
+          .lazyZip(poly.paramTypeBounds)
+          .map: (paramName, paramBounds) =>
+            TypeParam(name(paramName), Set.empty, bounds(paramBounds))
+        val (clauses, result) = methodType(poly.resultType)
+        (ParamClause.Types(Chunk.from(params)) +: clauses, result)
+      case value: QueryTypes.Type => (Chunk.empty, tpe(value))
 
   /** Joins nested refinements into one, as the reader does. */
   private def refined(parent: Type, refinement: Member): Type = parent match
     case Type.Refined(innerParent, inner) => Type.Refined(innerParent, inner :+ refinement)
     case _                                => Type.Refined(parent, Chunk(refinement))
 
-  private def constant(value: QueryConstants.Constant): Constant = value.tag match
+  private def constant(value: QueryConstants.Constant)(using Context): Constant = value.tag match
     case QueryConstants.UnitTag    => Constant.UnitValue
     case QueryConstants.NullTag    => Constant.NullValue
     case QueryConstants.BooleanTag => Constant.BooleanValue(value.booleanValue)
@@ -354,7 +412,10 @@ object TastyQueryAdapter:
       case UniqueName(underlying, separator, number) =>
         val shownUnderlying = if underlying == SimpleName("") then Absent else Present(name(underlying))
         Name.Unique(shownUnderlying, separator, number)
-      case DefaultGetterName(underlying, index)    => Name.DefaultGetter(name(underlying), index)
+      case DefaultGetterName(underlying, index) => Name.DefaultGetter(name(underlying), index)
+      // Scala 2 names a wildcard's parameter, e.g. `F[_]`'s, `_$1`.
+      case SimpleTypeName(s"_$$$number") if number.stripPrefix("$").toIntOption.nonEmpty =>
+        Name.Unique(Absent, "_$", number.stripPrefix("$").toInt)
       case typeName: SimpleTypeName                => name(typeName.toTermName)
       case ObjectClassTypeName(underlying)         => Name.ObjectClass(name(underlying))
       case UniqueTypeName(base, separator, number) => name(UniqueName(base.toTermName, separator, number))
@@ -372,6 +433,9 @@ object TastyQueryAdapter:
 
     val module: Long = flag("Module")
     val absOverride: Long = flag("AbsOverride")
+
+    /** A Scala 2 setter's; tasty-query clears it on getters. */
+    val accessor: Long = flag("Accessor")
 
     val modifiers: Chunk[(Long, Modifier)] = Chunk(
       "Private" -> Modifier.Private,
@@ -401,10 +465,12 @@ object TastyQueryAdapter:
     ).map((flagName, modifier) => (flag(flagName), modifier))
 
     def of(symbol: Symbol): Long = flagsOf.invoke(symbol).asInstanceOf[Long]
+
+    def is(symbol: Symbol, flag: Long): Boolean = (of(symbol) & flag) != 0
   end Flags
 
   /** The modifiers the file records; tasty-query adds `lazy` and `final` to objects, and turns `abstract override` into
-    * a flag of its own.
+    * a flag of its own. Scala 2 flags a case companion's `apply` and `unapply` as case, which the reader drops.
     */
   private def modifiers(symbol: Symbol): Set[Modifier] =
     val flags = Flags.of(symbol)
@@ -418,5 +484,9 @@ object TastyQueryAdapter:
     val abstractOverride: Set[Modifier] =
       if (flags & Flags.absOverride) != 0 then Set(Modifier.Abstract, Modifier.Override) else Set.empty
     val implied: Set[Modifier] = if (flags & Flags.module) != 0 then Set(Modifier.Lazy, Modifier.Final) else Set.empty
-    read ++ qualified ++ abstractOverride -- implied
+    val scala2Case: Set[Modifier] = symbol match
+      case term: TermSymbol if term.sourceLanguage == SourceLanguage.Scala2 && term.isMethod => Set(Modifier.Case)
+      case _                                                                                 => Set.empty
+    read ++ qualified ++ abstractOverride -- implied -- scala2Case
+  end modifiers
 end TastyQueryAdapter

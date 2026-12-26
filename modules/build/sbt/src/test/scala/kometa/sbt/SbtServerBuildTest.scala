@@ -580,8 +580,8 @@ class SbtServerBuildTest extends Test[Any]:
           def folder(name: String): Chunk[SourceEntry] =
             Chunk(SourceEntry(Path(s"/work/lib/$name"), isDirectory = true, generated = false))
           val expected = Chunk(
-            ScalaSources(ScalaVersion("3.9.0"), folder("jvm/src")),
-            ScalaSources(ScalaVersion("3.9.0"), folder("js/src"))
+            ScalaSources(ModuleId("file:/work/#lib/Compile"), ScalaVersion("3.9.0"), folder("jvm/src")),
+            ScalaSources(ModuleId("file:/work/#libJS/Compile"), ScalaVersion("3.9.0"), folder("js/src"))
           )
           assert(result == Result.succeed(expected), result.toString)
 

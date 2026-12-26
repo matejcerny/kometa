@@ -13,14 +13,33 @@ object Scala3Language extends LanguageModule:
   def handles(path: Path): Boolean =
     path.name.exists(_.endsWith(".scala")) && !path.parts.headOption.contains("project")
 
+  /** Retries a file Scala 3 rejects as Scala 2.13, failing with Scala 3's error. */
   def outline(path: Path, text: String): Chunk[Definition] < Abort[ParseError] =
-    Abort.get(outline(Location.Workspace(path), text))
+    val location = Location.Workspace(path)
+    val outlined = outlineAs(location, text, dialects.Scala3) match
+      case Left(error) => outlineScala213(location, text).left.map(_ => error)
+      case parsed      => parsed
+    Abort.get(outlined)
 
   /** Parses Scala 2 artifacts' entries as Scala 2, everything else as Scala 3. */
   def outline(location: Location, text: String): Either[ParseError, Chunk[Definition]] =
+    if isScala2(location) then outlineScala213(location, text) else outlineAs(location, text, dialects.Scala3)
+
+  /** Retries a file Scala 2.13 rejects with `-Xsource:3` syntax, failing with Scala 2.13's error. */
+  private[scala3] def outlineScala213(location: Location, text: String): Either[ParseError, Chunk[Definition]] =
+    // Not Source3 first: it parses some plain 2.13 code differently.
+    outlineAs(location, text, dialects.Scala213) match
+      case Left(error) => outlineAs(location, text, dialects.Scala213Source3).left.map(_ => error)
+      case parsed      => parsed
+
+  private def outlineAs(
+      location: Location,
+      text: String,
+      dialect: Dialect
+  ): Either[ParseError, Chunk[Definition]] =
     // Scalameta's parser and printer recurse once per nesting level.
     catching(classOf[StackOverflowError])
-      .opt(parse(location, text, dialect(location)))
+      .opt(parse(location, text, dialect))
       .getOrElse(Left(ParseError("nested too deeply")))
 
   private val scala2Suffix = """.*_2\.\d+""".r
@@ -29,12 +48,10 @@ object Scala3Language extends LanguageModule:
   private val scala2Jars = Set("scala-library", "scala-reflect", "scala-compiler")
 
   // Scala 2.13 syntax also parses every 2.12 jar we tried.
-  private def dialect(location: Location): Dialect = location match
-    case Location.Dependency(_, artifact, version, _)
-        if scala2Suffix.matches(artifact.value) ||
-          (scala2Jars(artifact.value) && version.exists(_.value.startsWith("2."))) =>
-      dialects.Scala213
-    case _ => dialects.Scala3
+  private def isScala2(location: Location): Boolean = location match
+    case Location.Dependency(_, artifact, version, _) =>
+      scala2Suffix.matches(artifact.value) || (scala2Jars(artifact.value) && version.exists(_.value.startsWith("2.")))
+    case _ => false
 
   @tailrec
   private def parse(location: Location, text: String, dialect: Dialect): Either[ParseError, Chunk[Definition]] =

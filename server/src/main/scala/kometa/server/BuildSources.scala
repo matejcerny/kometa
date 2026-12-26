@@ -1,46 +1,49 @@
 package kometa.server
 
-import kometa.GitFiles
 import kometa.domain.{ BuildFailure, GitFailed, ScalaSources }
+import kometa.scala3.Scala3Language
+import kometa.{ GitFiles, LanguageModule }
 import kyo.*
 
 private[server] object BuildSources:
 
-  /** The files to index, relative to `workspace`: git's, plus, once `build` is known, generated Scala 3 sources, minus
-    * the files only Scala 2 modules hold.
+  /** The Scala files to index, relative to `workspace`, with their languages: git's as Scala 3 until `build` loads;
+    * then also the generated sources, each with `build`'s language.
     */
   def files(
       workspace: Path,
       build: AtomicRef[Maybe[domain.BuildSources]],
       listings: AtomicRef[Map[Path, Chunk[Path]]]
-  )(using Frame): Chunk[Path] < (Async & Abort[GitFailed]) =
+  )(using Frame): Chunk[(Path, LanguageModule)] < (Async & Abort[GitFailed]) =
     GitFiles
       .list(workspace)
       .map: listed =>
         build.get.map:
-          case Absent           => listed
+          case Absent           => listed.map((_, Scala3Language))
           case Present(sources) =>
             generated(workspace, sources, listings).map: added =>
-              (listed ++ added).distinct.filterNot(file => sources.scala2Only(workspace / file))
+              (listed ++ added).distinct.flatMap(file => sources.language(workspace / file).map((file, _)).toChunk)
+      .map(_.filter((file, language) => language.handles(file)))
 
-  /** Replaces `build` with the build's `sources`, or keeps the previous one when sbt can't answer. True if replaced. */
+  /** Replaces `build` with the build's `sources` and passes them to `stored`, or keeps the previous one when sbt can't
+    * answer. True if replaced.
+    */
   def refresh(
       workspace: Path,
       sources: Chunk[ScalaSources] < (Async & Abort[BuildFailure]),
-      build: AtomicRef[Maybe[domain.BuildSources]]
+      build: AtomicRef[Maybe[domain.BuildSources]],
+      stored: Chunk[ScalaSources] => Unit < Sync
   )(using Frame): Boolean < Async =
     Abort.recover[BuildFailure](failure =>
       Log.warn(s"Could not read the module sources of $workspace: ${failure.message}").andThen(false)
     ):
-      sources.map: items =>
-        val (scala2, scala3) = items.partition(_.scalaVersion.isScala2)
-        build.set(Present(domain.BuildSources(scala3.flatMap(_.entries), scala2.flatMap(_.entries)))).andThen(true)
+      sources.map(modules => build.set(Present(domain.BuildSources(modules))).andThen(stored(modules)).andThen(true))
 
   private def generated(workspace: Path, sources: domain.BuildSources, listings: AtomicRef[Map[Path, Chunk[Path]]])(
       using Frame
   ): Chunk[Path] < Async =
     Kyo
-      .foreach(sources.scala3.filter(_.generated)): entry =>
+      .foreach(sources.generated): entry =>
         if entry.isDirectory then filesUnder(entry.path, listings) else Chunk(entry.path)
       .map(_.flatten.flatMap(relativeTo(workspace)))
 

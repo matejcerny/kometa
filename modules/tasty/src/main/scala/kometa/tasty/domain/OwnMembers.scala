@@ -2,10 +2,10 @@ package kometa.tasty.domain
 
 import kyo.*
 
-/** A definition and its companion, as one `.tasty` file declares them.
+/** A definition and its companion, as one `.tasty` or Scala 2.13 class file declares them.
   *
   * @param sourcePath
-  *   the source file's path, as `Definitions.sourcePath` reads it
+  *   the source file's path, as `Definitions.sourcePath` reads it; for Scala 2, its file name
   * @param owners
   *   the class, trait or type first, then its companion object; empty when the file has neither
   */

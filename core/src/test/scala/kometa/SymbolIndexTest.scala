@@ -6,6 +6,7 @@ import kometa.domain.{
   Definition,
   DefinitionName,
   FailedFile,
+  GitFailed,
   IndexSnapshot,
   Kind,
   LineRange,
@@ -25,7 +26,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha\nbeta")
       _ <- write(repository, "README.md", text = "gamma")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       snapshot <- index.refresh
     yield
       val expected = Chunk(definition("alpha", line = 1), definition("beta", line = 2))
@@ -36,7 +37,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
       language = FakeLanguage()
-      _ <- SymbolIndex.init(repository, Chunk(language), GitFiles.list(repository))
+      _ <- SymbolIndex.init(repository, handled(repository, language))
       _ <- awaitParses(language, count = 1)
     yield assert(language.parses.get == 1, language.parses.toString)
 
@@ -46,7 +47,7 @@ class SymbolIndexTest extends Test[Any]:
       _ <- write(repository, source, text = "alpha")
       // Slow enough that a refresh not waiting would parse the file again.
       language = FakeLanguage(parseMillis = 200)
-      index <- SymbolIndex.init(repository, Chunk(language), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, language))
       snapshot <- index.refresh
     yield
       assert(names(snapshot) == Chunk("alpha"), snapshot.toString)
@@ -56,7 +57,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       _ <- index.refresh
       modified <- lastModified(repository)
       _ <- write(repository, source, text = "omega")
@@ -68,7 +69,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       _ <- index.refresh
       modified <- lastModified(repository)
       _ <- write(repository, source, text = "beta")
@@ -81,11 +82,22 @@ class SymbolIndexTest extends Test[Any]:
       assert(names(resized) == Chunk("beta"), resized.toString)
       assert(names(touched) == Chunk("gamm"), touched.toString)
 
+  "a file is re-parsed when its language changes" in:
+    for
+      repository <- gitRepository
+      _ <- write(repository, source, text = "alpha")
+      chosen <- AtomicRef.init[LanguageModule](FakeLanguage())
+      index <- SymbolIndex.init(repository, chosen.get.map(handled(repository, _)))
+      _ <- index.refresh
+      _ <- chosen.set(FakeLanguage(prefix = "other."))
+      snapshot <- index.refresh
+    yield assert(names(snapshot) == Chunk("other.alpha"), snapshot.toString)
+
   "a file that fails to parse keeps its last good definitions and is named" in:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       _ <- index.refresh
       _ <- write(repository, source, text = "broken")
       failed <- index.refresh
@@ -101,7 +113,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
       _ <- git(repository, "add", source)
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       _ <- index.refresh
       _ <- Path.run((repository / source).remove)
       snapshot <- index.refresh
@@ -112,7 +124,7 @@ class SymbolIndexTest extends Test[Any]:
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
       _ <- git(repository, "add", source)
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       _ <- index.refresh
       // Lets the temporary directory be removed even if the test fails.
       _ <- Scope.ensure(Abort.run(chmod(repository, target = "src", mode = "755")))
@@ -130,7 +142,7 @@ class SymbolIndexTest extends Test[Any]:
     for
       repository <- gitRepository
       _ <- write(repository, source, text = "alpha")
-      index <- SymbolIndex.init(repository, Chunk(FakeLanguage()), GitFiles.list(repository))
+      index <- SymbolIndex.init(repository, handled(repository, FakeLanguage()))
       _ <- index.refresh
       _ <- write(repository, source, text = "beta")
       _ <- chmod(repository, target = source, mode = "000")
@@ -143,8 +155,8 @@ class SymbolIndexTest extends Test[Any]:
       val expected = IndexSnapshot(Chunk(definition("beta", line = 1)), failedFiles = Chunk.empty)
       assert(restored == expected, restored.toString)
 
-  /** One method per line, named by the line's text. */
-  private class FakeLanguage(parseMillis: Long = 0) extends LanguageModule:
+  /** One method per line, named by `prefix` and the line's text. */
+  private class FakeLanguage(parseMillis: Long = 0, prefix: String = "") extends LanguageModule:
     val parses = AtomicInteger()
 
     def handles(path: Path): Boolean = path.name.exists(_.endsWith(".scala"))
@@ -153,7 +165,13 @@ class SymbolIndexTest extends Test[Any]:
       parses.incrementAndGet()
       Thread.sleep(parseMillis)
       if text == "broken" then Abort.fail(ParseError("broken"))
-      else Chunk.from(text.linesIterator.zipWithIndex.map((name, index) => definition(name, line = index + 1)))
+      else Chunk.from(text.linesIterator.zipWithIndex.map((name, index) => definition(prefix + name, line = index + 1)))
+
+  /** git's files that `language` handles, each with `language`. */
+  private def handled(repository: Path, language: LanguageModule)(using
+      Frame
+  ): Chunk[(Path, LanguageModule)] < (Async & Abort[GitFailed]) =
+    GitFiles.list(repository).map(_.filter(language.handles).map((_, language)))
 
   private def definition(name: String, line: Int): Definition =
     Definition(

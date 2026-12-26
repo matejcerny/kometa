@@ -516,6 +516,41 @@ class Scala3LanguageTest extends Test[Any]:
       .map: result =>
         assert(result.failure.exists(_.message.startsWith("2:14: ")), result.toString)
 
+  "a file Scala 3 rejects parses as Scala 2.13" in:
+    Scala3Language
+      .outline(path, text = "object Names {\n  def given(enum: Int): Int = enum\n}\n")
+      .map: definitions =>
+        val signatures = definitions.map(_.signature)
+        assert(signatures == Chunk("object Names", "def given(enum: Int): Int"), signatures.toString)
+
+  "a Scala 2.13 file parses with Scala 2.13 syntax only" in:
+    val backticked = "object Names {\n  def `given`(`enum`: Int): Int = `enum`\n}\n"
+    for
+      scala213 <- Scala213Language.outline(path, backticked)
+      scala3 <- Scala3Language.outline(path, backticked)
+      scala3Only <- Abort.run(Scala213Language.outline(path, text = "enum Color:\n  case Red\n"))
+    yield
+      val signatures = Chunk(scala213, scala3).map(_.map(_.signature).last)
+      assert(signatures == Chunk("def given(enum: Int): Int", "def `given`(`enum`: Int): Int"), signatures.toString)
+      assert(scala3Only.isFailure, scala3Only.toString)
+
+  "a Scala 2 file written with -Xsource:3 syntax parses" in:
+    val text =
+      """import scala.util.Try as Attempt
+        |open class Box(val enum: Int) {
+        |  infix def plus(other: Box): Box = this
+        |}
+        |""".stripMargin
+    val scala2Dependency = dependency(Artifact("cats-core_2.13"), Present(Version("2.13.0")))
+    for
+      scala213 <- Scala213Language.outline(path, text)
+      scala3 <- Scala3Language.outline(path, text)
+      fromDependency <- Abort.get(Scala3Language.outline(scala2Dependency, text))
+    yield
+      val signatures = Chunk(scala213, scala3, fromDependency).map(_.map(_.signature))
+      val expected = Chunk("open class Box(val enum: Int)", "val enum: Int", "infix def plus(other: Box): Box")
+      assert(signatures == Chunk.fill(3)(expected), signatures.toString)
+
   "a file importing an experimental feature parses with future syntax" in:
     val text =
       """import language.experimental.captureChecking
@@ -563,6 +598,59 @@ class Scala3LanguageTest extends Test[Any]:
     val outlined = Scala3Language.outline(location, "object Names {\n  def given(enum: Int): Int = enum\n}\n")
     val signatures = outlined.map(_.map(_.signature))
     assert(signatures == Right(Chunk("object Names", "def given(enum: Int): Int")), outlined.toString)
+
+  "a Scala 2.13 signature's parameter names are read per clause" in:
+    val signatures = Chunk(
+      "def add(value: Int, other: String = \"(,\"): Int",
+      "def sorted[A](values: List[A])(implicit ordering: Ordering[A]): List[A]",
+      "def this(text: String)",
+      "class Box[F[_]] private (val size: Int) extends Named",
+      "def empty(): Int",
+      "val size: Int",
+      "def given(enum: Int): Int",
+      "extension (meters: Meters) def value: Double",
+      "open class Box(val size: Int)",
+      "infix def plus(other: Box): Box"
+    ).map(Signature(_))
+    val names = signatures.map(Scala213Language.paramNames)
+    val expected = Chunk(
+      Present(Chunk(Chunk("value", "other"))),
+      Present(Chunk(Chunk("values"), Chunk("ordering"))),
+      Present(Chunk(Chunk("text"))),
+      Present(Chunk(Chunk("size"))),
+      Present(Chunk(Chunk.empty)),
+      Present(Chunk.empty),
+      Present(Chunk(Chunk("enum"))),
+      Absent,
+      Present(Chunk(Chunk("size"))),
+      Present(Chunk(Chunk("other")))
+    )
+    assert(names == expected, names.toString)
+
+  "a Scala 2.13 signature is private when it, not its class's constructor, is" in:
+    val signatures = Chunk(
+      "private def add(value: Int): Int",
+      "private[this] val hidden: Int",
+      "@deprecated(\"old\", \"1.0\") private[scala213] def old: Int",
+      "private class Inner(val value: Int)",
+      "final case class Id private (value: String)",
+      "protected def shared: Int",
+      "def this(text: String)"
+    ).map(Signature(_))
+    val privates = signatures.map(Scala213Language.isPrivate)
+    assert(privates == Chunk(true, true, true, true, false, false, false), privates.toString)
+
+  "a Scala 2.13 constructor is private when its class's or its own signature says so" in:
+    val signatures = Chunk(
+      "final case class Id private (value: String)",
+      "class Box private[scala213] (val size: Int)",
+      "private class Inner(val value: Int)",
+      "private def this(text: String)",
+      "def this(text: String)",
+      "private def add(value: Int): Int"
+    ).map(Signature(_))
+    val privates = signatures.map(Scala213Language.isPrivateConstructor)
+    assert(privates == Chunk(true, true, false, true, false, false), privates.toString)
 
   private def dependency(artifact: Artifact, version: Maybe[Version]): Location =
     Location.Dependency(Path("/cache/sources.jar"), artifact, version, JarEntry("Names.scala"))

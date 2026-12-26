@@ -1,10 +1,12 @@
 package kometa.server
 
-import kometa.domain.{ ModuleClasspath, SourcesJar }
-import kometa.server.domain.{ SavedClasspaths, SavedJar, SavedList }
+import kometa.domain.{ ModuleClasspath, ScalaSources, SourcesJar }
+import kometa.server.domain.{ SavedClasspaths, SavedJar, SavedList, SavedSources }
 import kyo.*
 
-/** Each workspace's sources jars and module classpaths from its last fetch, kept across launches. */
+/** Each workspace's sources jars and module classpaths from its last fetch, and module sources from its last load, kept
+  * across launches.
+  */
 object SavedJars:
 
   /** Empty when the list is missing, unreadable or written by another workspace. */
@@ -25,6 +27,13 @@ object SavedJars:
       Frame
   ): Unit < Sync =
     save(classpathsFolder(cacheFolder), workspace, SavedClasspaths(workspace.toString, classpaths))
+
+  /** Empty when the list is missing, unreadable or written by another workspace. */
+  def readSources(cacheFolder: Path, workspace: Path)(using Frame): Chunk[ScalaSources] < Sync =
+    load[SavedSources](sourcesFolder(cacheFolder), workspace)(_.workspace).map(_.fold(Chunk.empty)(_.modules))
+
+  def writeSources(cacheFolder: Path, workspace: Path, sources: Chunk[ScalaSources])(using Frame): Unit < Sync =
+    save(sourcesFolder(cacheFolder), workspace, SavedSources(workspace.toString, sources))
 
   private def load[A: Schema](folder: Path, workspace: Path)(owner: A => String)(using Frame): Maybe[A] < Sync =
     Abort.recover[FileSystemException](_ => Absent):
@@ -47,6 +56,8 @@ object SavedJars:
   private def jarsFolder(cacheFolder: Path): Path = cacheFolder / "workspaces"
 
   private def classpathsFolder(cacheFolder: Path): Path = cacheFolder / "classpaths"
+
+  private def sourcesFolder(cacheFolder: Path): Path = cacheFolder / "sources"
 
   /** Workspaces of the same name in other folders rarely share a file; `load` checks the owner. */
   private def file(folder: Path, workspace: Path): Path =

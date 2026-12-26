@@ -3,7 +3,7 @@ package kometa.tasty
 import java.io.ByteArrayOutputStream
 import java.util.zip.{ ZipEntry, ZipOutputStream }
 import kometa.domain.*
-import kometa.tasty.domain.FoundTasty
+import kometa.tasty.domain.{ CompiledFile, FoundTasty }
 import kyo.*
 import kyo.test.*
 import scala.util.Using
@@ -108,6 +108,41 @@ class LookupTest extends Test[Any]:
       found <- Lookup.parent("p.<:<", module(folder, folder))
     yield assert(place(found) == Present((folder, "p/$less$colon$less.tasty")), place(found).toString)
 
+  "a Scala 2.13 class, object without a class, package object or nested class is in its outermost class file" in:
+    for
+      classes <- testPath("KOMETA_SCALA213_CLASSES")
+      empty <- Path.run(Path.tempDir("kometa-classes"))
+      classpath = module(empty, classes)
+      cls <- Lookup.file(workspace("kometa.scala213.Shapes", Kind.Class), classpath)
+      obj <- Lookup.file(workspace("kometa.scala213.Black", Kind.Object), classpath)
+      packageObject <- Lookup.file(workspace("kometa.scala213", Kind.Object), classpath)
+      nested <- Lookup.file(workspace("kometa.scala213.Plain.Nested", Kind.Class), classpath)
+    yield
+      val found = Chunk(cls, obj, packageObject, nested).map(place)
+      val expected = Chunk("Shapes.class", "Black.class", "package.class", "Plain.class")
+        .map(file => Present((classes, s"kometa/scala213/$file")))
+      assert(found == expected, found.toString)
+      assert(Chunk(cls, obj).forall(_.exists(_.file.isInstanceOf[CompiledFile.Scala2])), cls.toString)
+
+  "a class file is read only with a Scala 2.13 signature: not Scala 2.12's, nor a Scala 3 class's" in:
+    for
+      core <- testPath("KOMETA_CORE_CLASSES")
+      scala3Class <- Path.runReadOnly((core / "kometa/domain/Definition.class").readBytes)
+      files = Chunk(
+        "p/Old.class" -> TestClassFiles.scala2(5, 0),
+        "p/New.class" -> TestClassFiles.scala2(5, 2),
+        "p/Scala3.class" -> scala3Class
+      )
+      folder <- Path.run(Path.tempDir("kometa-classes"))
+      _ <- Kyo.foreachDiscard(files)((entry, bytes) => Path.run((folder / entry).writeBytes(bytes)))
+      jar <- jarHolding(files*)()
+      found <- Kyo.foreach(Chunk(folder, jar))(root =>
+        Kyo.foreach(Chunk("p.Old", "p.New", "p.Scala3"))(name => Lookup.parent(name, module(folder, root)))
+      )
+    yield
+      val expected = Chunk(folder, jar).map(root => Chunk(Absent, Present((root, "p/New.class")), Absent))
+      assert(found.map(_.map(place)) == expected, found.map(_.map(place)).toString)
+
   "a name finds the definitions with that full name, else those it ends" in:
     val definitions = Chunk("kyo.Chunk", "kyo.Chunk.Indexed", "kyo.internal.Chunk", "kyo.ChunkBuilder")
       .map(workspace(_, Kind.Class))
@@ -134,14 +169,22 @@ class LookupTest extends Test[Any]:
   private def jarWith(classes: Path, entry: String, at: String = "other.jar")(using
       Frame
   ): Path < (Sync & Scope & Abort[FileSystemException]) =
+    Path
+      .runReadOnly((classes / "kometa/domain/Definition.tasty").readBytes)
+      .map(tasty => jarHolding(entry -> tasty)(at = at))
+
+  /** A temporary jar, at `at` in a fresh folder, holding `entries`. */
+  private def jarHolding(entries: (String, Span[Byte])*)(at: String = "other.jar")(using
+      Frame
+  ): Path < (Sync & Scope & Abort[FileSystemException]) =
     for
       folder <- Path.run(Path.tempDir("kometa-jar"))
-      tasty <- Path.runReadOnly((classes / "kometa/domain/Definition.tasty").readBytes)
       bytes <- Sync.defer:
         val out = ByteArrayOutputStream()
         Using.resource(ZipOutputStream(out)): zip =>
-          zip.putNextEntry(ZipEntry(entry))
-          zip.write(tasty.toArray)
+          entries.foreach: (entry, bytes) =>
+            zip.putNextEntry(ZipEntry(entry))
+            zip.write(bytes.toArray)
         out.toByteArray
       _ <- Path.run((folder / at).writeBytes(Span.from(bytes), Path.WriteOptions(createFolders = true)))
     yield folder / at
