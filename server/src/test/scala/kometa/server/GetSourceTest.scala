@@ -16,7 +16,14 @@ import kometa.domain.{
   Version
 }
 import kometa.scala3.Scala3Language
-import kometa.server.domain.{ DependencyMatches, FetchFailed, GetSourceInput, Indexed, WorkspaceName }
+import kometa.server.domain.{
+  DependenciesUnavailable,
+  DependencyMatches,
+  FetchFailed,
+  GetSourceInput,
+  Indexed,
+  WorkspaceName
+}
 import kyo.*
 import kyo.McpHandler.ToolOutcome
 import kyo.test.*
@@ -43,7 +50,7 @@ class GetSourceTest extends Test[Any]:
       |  val unit: Square = Square(1)
       |""".stripMargin
 
-  private val noDependencies = DependencyMatches(Chunk.empty, pending = 0)
+  private val noDependencies = DependencyMatches.Found(Chunk.empty, pending = 0)
 
   "a workspace definition shows its file's lines, without their shared indentation" in:
     inShapes("Square.area").map: (root, outcome) =>
@@ -145,6 +152,12 @@ class GetSourceTest extends Test[Any]:
           |  IO.FlatMap(this, f)""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  "a member a dependency type doesn't declare in its sources is an error pointing to inspect" in:
+    inJars("cats.effect.IO.describe", Chunk("3.7.1")).map: outcome =>
+      val expected =
+        """No definition is named "cats.effect.IO.describe". If cats.effect.IO inherits it, call inspect with "cats.effect.IO.describe" to see where it's declared."""
+      assert(outcome.isError && text(outcome) == expected, text(outcome))
+
   "a module shows the copy in the jar on its classpath" in:
     val modules = Chunk(holding("app", "3.6.0"), holding("core", "3.7.1"))
     for
@@ -197,7 +210,7 @@ class GetSourceTest extends Test[Any]:
       outcome <- GetSource.reply(
         Chunk(workspace(root, definitions), failed),
         classpaths = Chunk.empty,
-        DependencyMatches(Chunk.empty, pending = 2),
+        DependencyMatches.Found(Chunk.empty, pending = 2),
         GetSourceInput("Square.unit")
       )
     yield
@@ -279,7 +292,7 @@ class GetSourceTest extends Test[Any]:
       jar = folder / "geometry_3-1.0-sources.jar"
       _ <- TestJar.write(jar, "shapes/Circle.scala" -> "package shapes\n\nobject Circle:\n  val unit: Int = 2\n")
       outlined <- JarOutliner.outline(jar, Artifact("geometry_3"), Present(Version("1.0")))
-      dependencies = DependencyMatches(outlined.definitions, pending = 0)
+      dependencies = DependencyMatches.Found(outlined.definitions, pending = 0)
       (root, outcome) <- withBroken("object Circle:\n  val unit: Int = 1\n", "shapes.Circle.unit", dependencies)
     yield
       val expected =
@@ -342,6 +355,34 @@ class GetSourceTest extends Test[Any]:
           |}""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  "with an unusable DB, a workspace definition shows, then that dependencies are unavailable" in:
+    for
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      workspace <- UnusableCache.workspace(
+        cache,
+        dependencies,
+        "src/Shapes.scala" -> "package shapes\n\nclass Circle\n"
+      )
+      outcome <- GetSource.search(Chunk(workspace), dependencies, GetSourceInput("shapes.Circle"))
+      message <- UnusableCache.message(dependencies)
+    yield
+      val expected = s"${workspace.path}/src/Shapes.scala:3\nclass Circle\n\n$message"
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "with an unusable DB, an artifact's definition is an error saying dependencies are unavailable" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / "cats-effect_3-3.7.1-sources.jar", Artifact("cats-effect_3"), Present(Version("3.7.1")))
+      _ <- TestJar.write(jar.path, "cats/effect/IO.scala" -> ioText("3.7.1"))
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      fetcher = FakeFetcher(Result.succeed(Present(jar)))
+      input = GetSourceInput("cats.effect.IO.flatMap")
+      outcome <- GetSource.inArtifact("org.typelevel::cats-effect:3.7.1", fetcher, dependencies, input)
+      message <- UnusableCache.message(dependencies)
+    yield assert(outcome.isError && text(outcome) == message, text(outcome))
+
   "an artifact with a module or workspaces is an error" in:
     val notFetched = Result.fail(FetchFailed("cs ran"))
     for
@@ -376,22 +417,25 @@ class GetSourceTest extends Test[Any]:
     yield outcome
 
   /** The source of `name` in `module`, with no workspace definitions and cats-effect_3's sources jar in each of
-    * `versions`, and `classpaths`' jars in the same folder.
+    * `versions`, indexed, and `classpaths`' jars in the same folder.
     */
   private def inJars(
       name: String,
       versions: Chunk[String],
       classpaths: Chunk[ModuleClasspath] = Chunk.empty,
       module: Maybe[String] = Absent
-  )(using Frame): ToolOutcome < (Sync & Scope & Abort[FileSystemException]) =
+  )(using Frame): ToolOutcome < (Async & Scope & Abort[FileSystemException | DependenciesUnavailable]) =
     for
       folder <- Path.run(Path.tempDir("kometa-jars"))
-      outlined <- Kyo.foreach(versions): version =>
-        val jar = folder / s"cats-effect_3-$version-sources.jar"
+      jars <- Kyo.foreach(versions): version =>
+        val path = folder / s"cats-effect_3-$version-sources.jar"
         TestJar
-          .write(jar, "cats/effect/IO.scala" -> ioText(version))
-          .andThen(JarOutliner.outline(jar, Artifact("cats-effect_3"), Present(Version(version))))
-      dependencies = DependencyMatches(outlined.flatMap(_.definitions), pending = 0)
+          .write(path, "cats/effect/IO.scala" -> ioText(version))
+          .andThen(SourcesJar(path, Artifact("cats-effect_3"), Present(Version(version))))
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      index <- DependencyIndex.init(cache)
+      _ <- Kyo.foreachDiscard(jars)(index.awaitNamed(_, name))
+      dependencies <- index.named(jars, name)
       input = GetSourceInput(name, module = module)
       resolved = classpaths.map(module => module.copy(classpath = module.classpath.map(jar => folder / jar.toString)))
       outcome <- GetSource.reply(Chunk(workspace(folder, Chunk.empty)), resolved, dependencies, input)

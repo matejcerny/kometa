@@ -27,6 +27,13 @@ lazy val nativeSettings = Seq(
   nativeConfig ~= (config => config.withLinkingOptions(config.linkingOptions ++ Seq("-lssl", "-lcrypto")))
 )
 
+// Native resolves service providers at link time; a computed SQLite URL needs the driver listed.
+lazy val nativeSqliteSettings = Seq(
+  nativeConfig ~= (config =>
+    config.withServiceProviders(Map("kyo.db.Backend" -> Seq("kyo.internal.sqlite.SqliteBackendFactory")))
+  )
+)
+
 Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
 
 addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll")
@@ -184,7 +191,10 @@ lazy val buildSbtIt = (projectMatrix in file("modules/build/sbt-it"))
   )
   .jvmPlatform(scalaVersions = Seq(scala3), settings = jvmSettings)
   // Each suite boots sbt servers; run them one at a time to limit memory.
-  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings :+ (Test / parallelExecution := false))
+  .nativePlatform(
+    scalaVersions = Seq(scala3),
+    settings = nativeSettings ++ nativeSqliteSettings :+ (Test / parallelExecution := false)
+  )
 
 lazy val server = (projectMatrix in file("server"))
   .dependsOn(
@@ -198,7 +208,7 @@ lazy val server = (projectMatrix in file("server"))
   .settings(
     name := "kometa-server",
     Compile / mainClass := Some("kometa.server.Main"),
-    libraryDependencies ++= Seq(kyoMcp, scalaXml, kyoTestApi, kyoTestRunner),
+    libraryDependencies ++= Seq(kyoMcp, kyoSql, kyoSqlSqlite, scalaXml, kyoTestApi, kyoTestRunner),
     // The inspect tests read TASTy files from the test classes and from kyo-data's jar, and Scala 2.13 class files.
     Test / envVars ++= Def.uncached(
       Map(
@@ -214,4 +224,4 @@ lazy val server = (projectMatrix in file("server"))
     axisValues = Nil,
     configure = _.enablePlugins(JavaAppPackaging).settings(jvmSettings, executableScriptName := "kometa")
   )
-  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings)
+  .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings ++ nativeSqliteSettings)

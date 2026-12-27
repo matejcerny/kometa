@@ -2,7 +2,7 @@ package kometa.server
 
 import kometa.domain.CompileStatus
 import kometa.sbt.{ SbtLauncher, ignoredOnNativeMac }
-import kometa.server.domain.{ FindSymbolInput, GetSourceInput, InspectInput, SbtStart, Workspace }
+import kometa.server.domain.{ DependencyMatches, FindSymbolInput, GetSourceInput, InspectInput, SbtStart, Workspace }
 import kyo.*
 import kyo.test.*
 import scala.util.matching.Regex
@@ -324,10 +324,10 @@ abstract class InspectEndToEndTest(sbtVersion: String, generatedFolder: String) 
     for
       classpaths <- workspace.classpaths.get
       jars <- workspace.sourcesJars.get
-      indexed <- dependencies.indexed(jars)
-      _ <-
-        if classpaths.nonEmpty && jars.nonEmpty && indexed.pending == 0 then Kyo.unit
-        else Async.sleep(500.millis).andThen(untilFetched(workspace, dependencies))
+      indexed <- dependencies.search(jars, query = "IO", kinds = Set.empty, limit = 1)
+      _ <- indexed match
+        case DependencyMatches.Found(_, 0) if classpaths.nonEmpty && jars.nonEmpty => Kyo.unit
+        case _ => Async.sleep(500.millis).andThen(untilFetched(workspace, dependencies))
     yield ()
 
   /** A fresh git repository holding the fixture build; `Workspaces` stops the sbt it boots. */

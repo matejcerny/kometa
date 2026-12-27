@@ -223,6 +223,21 @@ class KometaServerTest extends Test[Any]:
       )
       assert(result == Result.succeed(expected), s"$result\n$output")
 
+  "with a cache DB that isn't a database, starts and finds workspace definitions, saying dependencies are unavailable" in:
+    for
+      repository <- gitRepository
+      _ <- write(repository, "src/Alpha.scala", text = "object Alpha:\n  def beta(x: Int): Int = x\n")
+      cacheFolder <- UnusableCache.init
+      (output, _) <- Console.withOut(
+        Console.withIn(findSymbol("""{"query":"beta"}"""))(serveCaching(Chunk(repository), cacheFolder))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      val text = result.map(_.content.map(_.text).mkString).getOrElse("")
+      val database = DependencyIndex.database(cacheFolder).toString
+      assert(result.exists(!_.isError) && text.contains("Alpha.beta"), s"$result\n$output")
+      assert(text.contains(database) && text.contains("Delete it"), text)
+
   "inspect answers from sources before the build loads" in:
     for
       repository <- gitRepository
@@ -1150,11 +1165,18 @@ class KometaServerTest extends Test[Any]:
       start: Workspaces.Start = noStart,
       shutdown: Workspaces.Shutdown = noShutdown
   )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
-    for
-      logFolder <- Path.run(Path.tempDir("kometa-logs"))
-      cacheFolder <- Path.run(Path.tempDir("kometa-cache"))
-      _ <- KometaServer.serve(workspaces, SbtStart.OnFirstCall, start, shutdown, logFolder, cacheFolder)
-    yield ()
+    Path.run(Path.tempDir("kometa-cache")).map(serveCaching(workspaces, _, start, shutdown))
+
+  /** Like `serve`, caching in `cacheFolder`. */
+  private def serveCaching(
+      workspaces: Chunk[Path],
+      cacheFolder: Path,
+      start: Workspaces.Start = noStart,
+      shutdown: Workspaces.Shutdown = noShutdown
+  )(using Frame): Unit < (Async & Scope & Abort[FileSystemException]) =
+    Path
+      .run(Path.tempDir("kometa-logs"))
+      .map(KometaServer.serve(workspaces, SbtStart.OnFirstCall, start, shutdown, _, cacheFolder))
 
   private val failingStart: Workspaces.Start =
     _ => Abort.fail(ConnectionFailed("build.sbt:3: error: not found: value foo"))

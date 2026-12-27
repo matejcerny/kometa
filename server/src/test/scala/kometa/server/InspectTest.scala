@@ -27,7 +27,7 @@ import kometa.domain.{
 import kometa.scala3.{ Scala213Language, Scala3Language }
 import kometa.server.domain.{
   Coordinates,
-  DependencyMatches,
+  DependenciesUnavailable,
   FetchFailed,
   Indexed,
   InspectInput,
@@ -71,8 +71,6 @@ class InspectTest extends Test[Any]:
       |class Child extends Parent
       |""".stripMargin
 
-  private val noDependencies = DependencyMatches(Chunk.empty, pending = 0)
-
   private val inheritedGreeting =
     """kometa.server.fixture.Inspected.greeting from .tasty, module server-test.
       |class Inspected extends Object, Named  // /repos/kometa/server/src/test/scala/kometa/server/fixture/Inspected.scala:8
@@ -83,9 +81,8 @@ class InspectTest extends Test[Any]:
     for
       definitions <- fixture
       classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("Inspected")
       )
     yield
@@ -114,9 +111,8 @@ class InspectTest extends Test[Any]:
     for
       definitions <- Scala213Language.outline(overloads, overloadsText)
       classes <- testPath("KOMETA_SCALA213_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("Overloads")
       )
     yield
@@ -147,9 +143,8 @@ class InspectTest extends Test[Any]:
     for
       definitions <- Scala213Language.outline(overloads, overloadsText)
       classes <- testPath("KOMETA_SCALA213_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("Hidden")
       )
     yield
@@ -159,16 +154,14 @@ class InspectTest extends Test[Any]:
            |  Constructors:
            |    def this(value: String)  // line 27""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
-    end for
 
   "a 2.13 member shows each overload at its own line, private ones included" in:
     val overloads = Path("modules/tasty-scala213/src/main/scala/kometa/scala213/Overloads.scala")
     for
       definitions <- Scala213Language.outline(overloads, overloadsText)
       classes <- testPath("KOMETA_SCALA213_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("Overloads.add")
       )
     yield
@@ -190,9 +183,8 @@ class InspectTest extends Test[Any]:
       packageObject <- Path.run(Path.tempDir("kometa-classes"))
       bytes <- Path.run((classes / "kometa/scala213/package.class").readBytes)
       _ <- Path.run((packageObject / "kometa/scala213/package.class").writeBytes(bytes))
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(packageObject, Chunk(packageObject, packageObject, classes))))),
-        noDependencies,
         InspectInput("Overloads.empty")
       )
     yield
@@ -288,9 +280,8 @@ class InspectTest extends Test[Any]:
         Path("/repos/kometa/app/classes"),
         Chunk(classes)
       )
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(dependent, classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("Inspected.name")
       )
     yield
@@ -311,7 +302,7 @@ class InspectTest extends Test[Any]:
       assert(!outcome.isError && text(outcome) == inheritedGreeting, text(outcome))
 
   "an opaque type's member is its companion's extension" in:
-    inKyoData("kyo.Maybe.map", Chunk(("kyo.Maybe", Kind.Type), ("kyo.Maybe", Kind.Object))).map: outcome =>
+    inKyoData("kyo.Maybe.map").map: outcome =>
       val lines = text(outcome).linesIterator.toList
       assert(
         !outcome.isError && lines.head == "kyo.Maybe.map from .tasty, module server-test." &&
@@ -322,7 +313,7 @@ class InspectTest extends Test[Any]:
       )
 
   "a nested type is inspected whole, not as its owner's member" in:
-    inKyoData("kyo.Chunk.Indexed", Chunk(("kyo.Chunk", Kind.Class), ("kyo.Chunk.Indexed", Kind.Class))).map: outcome =>
+    inKyoData("kyo.Chunk.Indexed").map: outcome =>
       val lines = text(outcome).linesIterator.toList
       assert(
         !outcome.isError && lines.head == "kyo.Chunk.Indexed from .tasty, module server-test." &&
@@ -350,9 +341,8 @@ class InspectTest extends Test[Any]:
       copies <- Scala3Language.outline(Path("other/Inspected.scala"), fixtureText)
       definitions <- fixture
       classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(copies ++ definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("kometa.server.fixture.Inspected")
       )
     yield
@@ -366,9 +356,8 @@ class InspectTest extends Test[Any]:
     for
       copies <- Scala3Language.outline(Path("other/Inspected.scala"), fixtureText)
       definitions <- fixture
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(copies ++ definitions, Chunk(classpath(Path("/repos/kometa/missing"), Chunk.empty)))),
-        noDependencies,
         InspectInput("kometa.server.fixture.Inspected", module = Present("server-test"))
       )
     yield
@@ -389,9 +378,8 @@ class InspectTest extends Test[Any]:
     for
       definitions <- fixture
       classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("kometa.server.fixture.Inspected", limit = 0)
       )
     yield
@@ -440,8 +428,8 @@ class InspectTest extends Test[Any]:
       )
       mainClasspath = ModuleClasspath(mainModule, Path("/repos/kometa/main-classes"), Chunk.empty)
       indexed = Chunk(searched(definitions, Chunk(mainClasspath, testModule)))
-      filtered <- Inspect.reply(indexed, noDependencies, InspectInput("Inspected.name", module = Present("server")))
-      unfiltered <- Inspect.reply(indexed, noDependencies, InspectInput("Inspected.name"))
+      filtered <- reply(indexed, InspectInput("Inspected.name", module = Present("server")))
+      unfiltered <- reply(indexed, InspectInput("Inspected.name"))
     yield
       val header = text(filtered).linesIterator.next()
       assert(
@@ -492,8 +480,7 @@ class InspectTest extends Test[Any]:
 
   "before the build's classpaths load, the answer comes from sources" in:
     fixture.map: definitions =>
-      Inspect
-        .reply(Chunk(searched(definitions, classpaths = Chunk.empty)), noDependencies, InspectInput("Inspected"))
+      reply(Chunk(searched(definitions, classpaths = Chunk.empty)), InspectInput("Inspected"))
         .map: outcome =>
           val first = text(outcome).linesIterator.next()
           assert(
@@ -506,12 +493,10 @@ class InspectTest extends Test[Any]:
   "a simple name of several definitions lists them" in:
     val other = definition("kometa.other.Inspected", Kind.Trait, line = 3)
     fixture.map: definitions =>
-      Inspect
-        .reply(
-          Chunk(searched(definitions :+ other, classpaths = Chunk.empty)),
-          noDependencies,
-          InspectInput("Inspected")
-        )
+      reply(
+        Chunk(searched(definitions :+ other, classpaths = Chunk.empty)),
+        InspectInput("Inspected")
+      )
         .map: outcome =>
           val path = s"/repos/kometa/$source"
           val expected =
@@ -525,31 +510,30 @@ class InspectTest extends Test[Any]:
     for
       definitions <- fixture
       classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput("Inspected", module = Present("nope"))
       )
     yield assert(outcome.isError && text(outcome) == "Unknown module: nope. Known: server-test.", text(outcome))
 
   "a dependency's class is read from its jar and located in its sources jar" in:
     for
-      kyoData <- testPath("KOMETA_KYO_DATA_JAR")
-      outcome <-
-        val sourcesJar = Path(s"${kyoData.toString.stripSuffix(".jar")}-sources.jar")
-        val chunk = Definition(
-          DefinitionName("kyo.Chunk"),
-          Kind.Class,
-          Location.Dependency(sourcesJar, Artifact("kyo-data_3"), Present(Version("1.0")), JarEntry("kyo/Chunk.scala")),
-          SourceLine(1),
-          LineRange(SourceLine(1), SourceLine(1)),
-          Signature("sealed abstract class Chunk[+A]")
-        )
+      (kyoData, sources) <- kyoDataSources()
+      pending <- Kyo.foreach(Chunk("a", "b"))(otherJar)
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      parsing <- Meter.initSemaphore(1)
+      dependencies <- DependencyIndex.init(cache, parsing)
+      _ <- dependencies.await(sources, Set.empty)
+      // Holding `parsing`'s only permit keeps the other jars indexing.
+      outcome <- parsing.run(
         Inspect.reply(
           Chunk(searched(Chunk.empty, Chunk(classpath(Path("/repos/kometa/classes"), Chunk(kyoData))))),
-          DependencyMatches(Chunk(chunk), pending = 2),
+          dependencies,
+          sources +: pending,
           InspectInput("kyo.Chunk")
         )
+      )
+      _ <- Kyo.foreach(pending)(dependencies.await(_, Set.empty))
     yield
       val lines = text(outcome).linesIterator.toList
       assert(
@@ -564,7 +548,7 @@ class InspectTest extends Test[Any]:
 
   "an artifact's type is read whole from its jar's .tasty file" in:
     for
-      (kyoData, sources) <- kyoDataSources
+      (kyoData, sources) <- kyoDataSources()
       outcome <- inArtifact(
         Result.succeed(Present(sources)),
         _ => Result.succeed(Chunk(kyoData)),
@@ -583,7 +567,7 @@ class InspectTest extends Test[Any]:
 
   "an artifact's inherited member is read from its jar's .tasty file" in:
     for
-      (kyoData, sources) <- kyoDataSources
+      (kyoData, sources) <- kyoDataSources()
       outcome <- inArtifact(
         Result.succeed(Present(sources)),
         _ => Result.succeed(Chunk(kyoData)),
@@ -615,6 +599,37 @@ class InspectTest extends Test[Any]:
           |    def name: String  // line 4""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
 
+  "with an unusable DB, a workspace type shows, then that dependencies are unavailable" in:
+    for
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      workspace <- UnusableCache.workspace(
+        cache,
+        dependencies,
+        "src/Shapes.scala" -> "package shapes\n\nclass Circle\n"
+      )
+      outcome <- Inspect.search(Chunk(workspace), dependencies, InspectInput("shapes.Circle"))
+      message <- UnusableCache.message(dependencies)
+    yield
+      val file = workspace.path / "src/Shapes.scala"
+      val expected =
+        s"""shapes.Circle from sources: the build's classpaths aren't loaded yet. Missing: inherited members and inferred types. Compile the module holding $file, then call inspect again.
+           |class Circle  // $file:3
+           |$message""".stripMargin
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "with an unusable DB, an artifact's type is an error saying dependencies are unavailable" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      sources = SourcesJar(folder / "thing_2.12-1.0-sources.jar", Artifact("thing_2.12"), Present(Version("1.0")))
+      _ <- TestJar.write(sources.path, "thing/Thing.scala" -> thingText)
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      fetcher = FakeFetcher(Result.succeed(Present(sources)), _ => Result.succeed(Chunk.empty))
+      outcome <- Inspect.inArtifact("org.example::thing:1.0", fetcher, dependencies, InspectInput("Thing"))
+      message <- UnusableCache.message(dependencies)
+    yield assert(outcome.isError && text(outcome) == message, text(outcome))
+
   "an artifact with a module or workspaces is an error" in:
     val notFetched = Result.fail(FetchFailed("cs ran"))
     inArtifact(
@@ -628,7 +643,7 @@ class InspectTest extends Test[Any]:
 
   "an artifact without a version reads .tasty from jars at its sources jar's version" in:
     for
-      (kyoData, sources) <- kyoDataSources
+      (kyoData, sources) <- kyoDataSources()
       jars = (coordinates: Coordinates) =>
         if coordinates.value == "org.example::thing:1.0" then Result.succeed(Chunk(kyoData))
         else Result.fail(FetchFailed(s"Fetched ${coordinates.value}"))
@@ -656,7 +671,7 @@ class InspectTest extends Test[Any]:
 
   "a failed fetch of an artifact's jars answers from its sources jar with cs's message" in:
     for
-      (_, sources) <- kyoDataSources
+      (_, sources) <- kyoDataSources()
       failed = FetchFailed("Resolution error: Error downloading org.example:thing_3:1.0")
       outcome <- inArtifact(Result.succeed(Present(sources)), _ => Result.fail(failed), InspectInput("kyo.Chunk"))
     yield
@@ -667,6 +682,69 @@ class InspectTest extends Test[Any]:
           |  Members:
           |    sealed abstract class Indexed[A] extends Chunk[A]  // line 6""".stripMargin
       assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "inspecting a dependency's type reads only its files' definitions" in:
+    for
+      (kyoData, sources) <- kyoDataSources(withOther)
+      unrelated <- otherJar("unrelated")
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      _ <- Kyo.foreach(Chunk(sources, unrelated))(dependencies.await(_, Set.empty))
+      recording <- RecordingIndex.init(dependencies)
+      outcome <- Inspect.reply(
+        Chunk(searched(Chunk.empty, Chunk(classpath(Path("/repos/kometa/classes"), Chunk(kyoData))))),
+        recording,
+        Chunk(sources, unrelated),
+        InspectInput("kyo.Chunk")
+      )
+      requested <- recording.requested.get
+    yield
+      assert(!outcome.isError && text(outcome).startsWith("kyo.Chunk from .tasty"), text(outcome))
+      assert(requested == Chunk((sources, Set(JarEntry("kyo/Chunk.scala")))), requested.toString)
+
+  "workspace inspect uses the original jar stamp without waiting for a replacement" in:
+    val file = "thing/Thing.scala"
+    val original = "package thing\n\nclass Thing:\n  def original: Int = 1\n"
+    val replacement = "package thing\n\n\nclass Thing:\n  def replacementMember: String = \"new\"\n"
+    val input = InspectInput("thing.Thing")
+    for
+      folder <- Path.run(Path.tempDir("kometa-inspect"))
+      sources = SourcesJar(folder / "thing-sources.jar", Artifact("thing"), version = Absent)
+      _ <- TestJar.write(sources.path, file -> original)
+      parsing <- Meter.initSemaphore(1)
+      dependencies <- DependencyIndex.init(folder, parsing)
+      _ <- dependencies.await(sources, entries = Set.empty)
+      replace = Abort.recover[FileSystemException](error => fail(error.getMessage))(
+        TestJar.write(sources.path, file -> replacement)
+      )
+      recording <- RecordingIndex.init(dependencies, beforePinnedRead = replace)
+      originalOutcome <- parsing.run(Inspect.reply(Chunk.empty, recording, Chunk(sources), input))
+      _ <- TestJar.write(sources.path, file -> original)
+      _ <- dependencies.await(sources, entries = Set.empty)
+      recordingReplacement <- RecordingIndex.init(
+        dependencies,
+        beforePinnedRead = replace.andThen(dependencies.await(sources, entries = Set.empty)).unit
+      )
+      skipped <- Inspect.reply(Chunk.empty, recordingReplacement, Chunk(sources), input)
+    yield
+      val originalText = text(originalOutcome)
+      assert(!originalOutcome.isError && originalText.contains("def original: Int"), originalText)
+      val skippedText = text(skipped)
+      assert(skipped.isError && skippedText.contains(s"Skipped ${sources.path}: its index changed"), skippedText)
+    end for
+
+  "inspecting an artifact's type reads only its files' definitions" in:
+    for
+      (kyoData, sources) <- kyoDataSources(withOther)
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      recording <- RecordingIndex.init(dependencies)
+      fetcher = FakeFetcher(Result.succeed(Present(sources)), _ => Result.succeed(Chunk(kyoData)))
+      outcome <- Inspect.inArtifact("org.example::thing:1.0", fetcher, recording, InspectInput("kyo.Chunk"))
+      requested <- recording.requested.get
+    yield
+      assert(!outcome.isError && text(outcome).startsWith("kyo.Chunk from .tasty"), text(outcome))
+      assert(requested == Chunk((sources, Set(JarEntry("kyo/Chunk.scala")))), requested.toString)
 
   /** `Overloads.scala` in the 2.13 test classes' sources. */
   private val overloadsText =
@@ -733,19 +811,17 @@ class InspectTest extends Test[Any]:
   private def inTwoModules(query: String)(using
       Frame,
       AssertScope
-  ): Chunk[(String, Int, String)] < (Sync & Scope & Abort[FileSystemException | ParseError]) =
+  ): Chunk[(String, Int, String)] < (Async & Scope & Abort[FileSystemException | ParseError]) =
     for
       inA <- Scala213Language.outline(Path(s"a/src/main/scala/$overloadsFile"), overloadsText)
       inB <- Scala213Language.outline(Path(s"b/src/main/scala/$overloadsFile"), s"\n$overloadsText")
       (modules, sources) <- twoModules(Path("/repos/kometa"))
       answers <- Kyo.foreach(Chunk(("a", 0), ("b", 1))): (baseName, shift) =>
         Kyo.foreach(Chunk(inA ++ inB, inB ++ inA)): definitions =>
-          Inspect
-            .reply(
-              Chunk(searched(definitions, modules, sources)),
-              noDependencies,
-              InspectInput(query, module = Present(s"$baseName-test"))
-            )
+          reply(
+            Chunk(searched(definitions, modules, sources)),
+            InspectInput(query, module = Present(s"$baseName-test"))
+          )
             .map(outcome => (baseName, shift, text(outcome)))
     yield answers.flatten
 
@@ -773,8 +849,20 @@ class InspectTest extends Test[Any]:
       .map(_.toByte)
       .toArray
 
-  /** A copy of kyo-data's jar, and a sources jar beside it declaring `kyo.Chunk` and `kyo.Chunk.Indexed`. */
-  private def kyoDataSources(using
+  private val chunkText =
+    """package kyo
+      |
+      |sealed abstract class Chunk[+A]
+      |
+      |object Chunk:
+      |  sealed abstract class Indexed[A] extends Chunk[A]
+      |""".stripMargin
+
+  /** kyo-data's `Chunk.scala`, and an unrelated file beside it. */
+  private val withOther = Chunk("kyo/Chunk.scala" -> chunkText, "kyo/Other.scala" -> "package kyo\n\nclass Other\n")
+
+  /** A copy of kyo-data's jar, and a sources jar beside it holding `entries`. */
+  private def kyoDataSources(entries: Chunk[(String, String)] = Chunk("kyo/Chunk.scala" -> chunkText))(using
       Frame,
       AssertScope
   ): (Path, SourcesJar) < (Sync & Scope & Abort[FileSystemException]) =
@@ -785,16 +873,26 @@ class InspectTest extends Test[Any]:
       _ <- Path.run(kyoData.copy(folder / name))
       sources =
         SourcesJar(folder / s"${name.stripSuffix(".jar")}-sources.jar", Artifact("kyo-data_3"), Present(Version("1.0")))
-      chunkText =
-        """package kyo
-          |
-          |sealed abstract class Chunk[+A]
-          |
-          |object Chunk:
-          |  sealed abstract class Indexed[A] extends Chunk[A]
-          |""".stripMargin
-      _ <- TestJar.write(sources.path, "kyo/Chunk.scala" -> chunkText)
+      _ <- TestJar.write(sources.path, entries*)
     yield (folder / name, sources)
+
+  /** A sources jar of artifact `<name>_3` declaring `<name>.Other`. */
+  private def otherJar(name: String)(using Frame): SourcesJar < (Sync & Scope & Abort[FileSystemException]) =
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / s"${name}_3-1.0-sources.jar", Artifact(s"${name}_3"), Present(Version("1.0")))
+      _ <- TestJar.write(jar.path, s"$name/Other.scala" -> s"package $name\n\nclass Other\n")
+    yield jar
+
+  /** inspect's answer in `searched`, with no dependencies. */
+  private def reply(searched: Chunk[Inspect.Searched], input: InspectInput)(using
+      Frame
+  ): ToolOutcome < (Async & Scope & Abort[FileSystemException]) =
+    for
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      outcome <- Inspect.reply(searched, dependencies, jars = Chunk.empty, input)
+    yield outcome
 
   /** inspect's answer for `artifact`, whose sources jar fetches as `sources` and jars as `jars` gives. */
   private def inArtifact(
@@ -812,11 +910,12 @@ class InspectTest extends Test[Any]:
   private def fixture(using Frame): Chunk[Definition] < Abort[ParseError] = Scala3Language.outline(source, fixtureText)
 
   /** Inspects `name` in the fixture, with no module's classpath holding its `.tasty` files. */
-  private def uncompiledFixture(name: String)(using Frame): ToolOutcome < (Sync & Abort[ParseError]) =
+  private def uncompiledFixture(name: String)(using
+      Frame
+  ): ToolOutcome < (Async & Scope & Abort[FileSystemException | ParseError]) =
     fixture.map: definitions =>
-      Inspect.reply(
+      reply(
         Chunk(searched(definitions, Chunk(classpath(Path("/repos/kometa/missing"), Chunk.empty)))),
-        noDependencies,
         InspectInput(name)
       )
 
@@ -824,45 +923,35 @@ class InspectTest extends Test[Any]:
   private def compiledFixture(name: String, limit: Int = 30)(using
       Frame,
       AssertScope
-  ): ToolOutcome < (Sync & Abort[ParseError]) =
+  ): ToolOutcome < (Async & Scope & Abort[FileSystemException | ParseError]) =
     for
       definitions <- fixture
       classes <- testPath("KOMETA_SERVER_TEST_CLASSES")
-      outcome <- Inspect.reply(
+      outcome <- reply(
         Chunk(searched(definitions, Chunk(classpath(classes, Chunk(classes))))),
-        noDependencies,
         InspectInput(name, limit = limit)
       )
     yield outcome
 
-  /** Inspects `name` in kyo-data's jar, among `declared` names and kinds from its sources jar. */
-  private def inKyoData(name: String, declared: Chunk[(String, Kind)])(using
+  /** Inspects `name` in kyo-data's jar, beside a sources jar declaring `kyo.Maybe` and `kyo.Chunk`. */
+  private def inKyoData(name: String)(using
       Frame,
       AssertScope
-  ): ToolOutcome < Sync =
-    testPath("KOMETA_KYO_DATA_JAR").map: kyoData =>
-      val definitions = declared.map: (declaredName, kind) =>
-        val entry = JarEntry(s"kyo/${declaredName.split('.')(1)}.scala")
-        val location =
-          Location.Dependency(
-            Path(s"${kyoData.toString.stripSuffix(".jar")}-sources.jar"),
-            Artifact("kyo-data_3"),
-            Present(Version("1.0")),
-            entry
-          )
-        Definition(
-          DefinitionName(declaredName),
-          kind,
-          location,
-          SourceLine(1),
-          LineRange(SourceLine(1), SourceLine(1)),
-          Signature(declaredName)
-        )
-      Inspect.reply(
+  ): ToolOutcome < (Async & Scope & Abort[FileSystemException | DependenciesUnavailable]) =
+    val maybeText = "package kyo\n\nopaque type Maybe[+A] = A\n\nobject Maybe\n"
+    for
+      (kyoData, sources) <- kyoDataSources(Chunk("kyo/Maybe.scala" -> maybeText, "kyo/Chunk.scala" -> chunkText))
+      cache <- Path.run(Path.tempDir("kometa-cache"))
+      dependencies <- DependencyIndex.init(cache)
+      _ <- dependencies.await(sources, Set.empty)
+      outcome <- Inspect.reply(
         Chunk(searched(Chunk.empty, Chunk(classpath(Path("/repos/kometa/classes"), Chunk(kyoData))))),
-        DependencyMatches(definitions, pending = 0),
+        dependencies,
+        Chunk(sources),
         InspectInput(name)
       )
+    yield outcome
+  end inKyoData
 
   private def definition(name: String, kind: Kind, line: Int): Definition =
     val lines = LineRange(SourceLine(line), SourceLine(line))

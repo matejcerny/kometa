@@ -80,12 +80,12 @@ object Workspaces:
           index <- SymbolIndex.init(path, BuildSources.files(path, build, listings))
           saved <- SavedJars.read(cacheFolder, path)
           jars <- AtomicRef.init(saved)
-          _ <- dependencies.use(path, saved)
+          _ <- dependencies.index(saved)
           savedClasspaths <- SavedJars.readClasspaths(cacheFolder, path)
           classpaths <- AtomicRef.init(savedClasspaths)
           // Used before they're set, so a search can't index fresh jars a second time.
           fetched = (fresh: Chunk[SourcesJar]) =>
-            dependencies.use(path, fresh).andThen(jars.set(fresh)).andThen(SavedJars.write(cacheFolder, path, fresh))
+            dependencies.index(fresh).andThen(jars.set(fresh)).andThen(SavedJars.write(cacheFolder, path, fresh))
           fetchedClasspaths = (fresh: Chunk[ModuleClasspath]) =>
             classpaths.set(fresh).andThen(SavedJars.writeClasspaths(cacheFolder, path, fresh))
           savedSources <- SavedJars.readSources(cacheFolder, path)

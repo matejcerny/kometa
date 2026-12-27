@@ -3,7 +3,7 @@ package kometa.server
 import java.util.Locale
 import kometa.Search
 import kometa.domain.{ Definition, FailedFile, GitFailed, Kind, LineRange, Location, SourceLine }
-import kometa.server.domain.{ DependencyMatches, FindSymbolInput as Input, Indexed, Workspace }
+import kometa.server.domain.{ DependenciesUnavailable, DependencyMatches, FindSymbolInput as Input, Indexed, Workspace }
 import kyo.*
 import kyo.McpHandler.{ ToolAnnotations, ToolOutcome }
 
@@ -42,11 +42,16 @@ private[server] object FindSymbol:
       Frame
   ): ToolOutcome < Async =
     val combined = if input.workspaces.nonEmpty then Chunk("workspaces") else Chunk.empty
+    val (_, known) = kinds(input)
     ArtifactSources
-      .definitions(artifact, combined, fetcher, dependencies)
+      .sourcesJar(artifact, combined, fetcher)
       .map:
-        case Left(problem)      => ToolOutcome.error(problem)
-        case Right(definitions) => reply(indexes = Chunk.empty, DependencyMatches(definitions, pending = 0), input)
+        case Left(problem) => ToolOutcome.error(problem)
+        case Right(jar)    =>
+          Abort.recover[DependenciesUnavailable](problem => ToolOutcome.error(problem.message)):
+            dependencies
+              .awaitSearch(jar, input.query, known, input.limit)
+              .map(found => reply(indexes = Chunk.empty, DependencyMatches.Found(found, pending = 0), input))
 
   /** Searches `covered` and their sources jars, without waiting for jars still indexing. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using
@@ -80,7 +85,7 @@ private[server] object FindSymbol:
       val failedFiles = snapshots
         .flatMap((root, snapshot) => snapshot.failedFiles.map(file => file.copy(path = root / file.path)))
         .distinct
-      ToolOutcome.ok(McpContent.Text(render(input.query, hits, failedFiles, skipped, dependencies.pending)))
+      ToolOutcome.ok(McpContent.Text(render(input.query, hits, failedFiles, skipped ++ dependencies.notes)))
     end if
   end reply
 
@@ -99,8 +104,7 @@ private[server] object FindSymbol:
       query: String,
       hits: Chunk[Hit],
       failedFiles: Chunk[FailedFile],
-      skipped: Chunk[String],
-      pendingJars: Int
+      notes: Chunk[String]
   ): String =
     val hitLines =
       if hits.isEmpty then Chunk(s"""No symbols match "$query".""")
@@ -114,10 +118,7 @@ private[server] object FindSymbol:
       else
         "Failed to parse, searched by their last good symbols:" +:
           failedFiles.map(file => s"  ${file.path}: ${file.error.message}")
-    val pendingLines =
-      if pendingJars == 0 then Chunk.empty
-      else Chunk(s"$pendingJars ${if pendingJars == 1 then "jar" else "jars"} still indexing.")
-    (hitLines ++ failedLines ++ skipped ++ pendingLines).mkString("\n")
+    (hitLines ++ failedLines ++ notes).mkString("\n")
   end render
 
   def under(root: Path, location: Location): Location = location match

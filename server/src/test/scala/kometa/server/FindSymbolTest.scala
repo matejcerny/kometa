@@ -42,7 +42,7 @@ class FindSymbolTest extends Test[Any]:
     signature = Signature("sealed abstract class IO[+A]")
   )
   private val catsEffect = indexed("cats-effect", IndexSnapshot(Chunk(flatMap, io), failedFiles = Chunk.empty))
-  private val noDependencies = DependencyMatches(Chunk.empty, pending = 0)
+  private val noDependencies = DependencyMatches.Found(Chunk.empty, pending = 0)
 
   "each hit is a line with kind, name and absolute location, then the signature" in:
     val outcome = FindSymbol.reply(Chunk(catsEffect), noDependencies, FindSymbolInput("flatMap"))
@@ -52,7 +52,7 @@ class FindSymbolTest extends Test[Any]:
     assert(!outcome.isError && text(outcome) == expected, outcome.toString)
 
   "a dependency hit shows artifact, version and the file inside the jar" in:
-    val dependencies = DependencyMatches(Chunk(inJar(flatMap)), pending = 0)
+    val dependencies = DependencyMatches.Found(Chunk(inJar(flatMap)), pending = 0)
     val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap"))
     val expected =
       """method  cats.effect.IO.flatMap  cats-effect_3:3.7.1 cats/effect/IO.scala:120
@@ -61,7 +61,7 @@ class FindSymbolTest extends Test[Any]:
 
   "workspace hits come before dependency hits that match as well, then the limit applies" in:
     val ioApp = flatMap.copy(name = DefinitionName("cats.effect.IOApp"), kind = Kind.Trait)
-    val dependencies = DependencyMatches(Chunk(inJar(io), inJar(ioApp)), pending = 0)
+    val dependencies = DependencyMatches.Found(Chunk(inJar(io), inJar(ioApp)), pending = 0)
     val workspace =
       indexed("kyo", IndexSnapshot(Chunk(io.copy(name = DefinitionName("kyo.IO"))), failedFiles = Chunk.empty))
     val outcome = FindSymbol.reply(Chunk(workspace), dependencies, FindSymbolInput("io", limit = 2))
@@ -71,7 +71,7 @@ class FindSymbolTest extends Test[Any]:
   "a definition's copies in other jars join its line and count once toward the limit" in:
     val ioApp = flatMap.copy(name = DefinitionName("cats.effect.IOApp"), kind = Kind.Trait)
     val copies = Chunk(inJar(io), inJar(io, version = "3.6.0"), inJar(io, artifact = "cats-effect_2.13"))
-    val dependencies = DependencyMatches(copies :+ inJar(ioApp), pending = 0)
+    val dependencies = DependencyMatches.Found(copies :+ inJar(ioApp), pending = 0)
     val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("io", limit = 2))
     val hits = text(outcome).linesIterator.filterNot(_.startsWith(" ")).toList
     val expected = List(
@@ -82,7 +82,7 @@ class FindSymbolTest extends Test[Any]:
 
   "a dependency's overloads stay apart" in:
     val overload = flatMap.copy(signature = Signature("def flatMap[B](f: A => B): IO[B]"))
-    val dependencies = DependencyMatches(Chunk(inJar(flatMap), inJar(overload)), pending = 0)
+    val dependencies = DependencyMatches.Found(Chunk(inJar(flatMap), inJar(overload)), pending = 0)
     val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap"))
     val signatures = text(outcome).linesIterator.filter(_.startsWith(" ")).map(_.trim).toList
     assert(signatures == List(flatMap.signature, overload.signature), text(outcome))
@@ -90,7 +90,7 @@ class FindSymbolTest extends Test[Any]:
   "same-key definitions in one jar, as a class's and its companion's members, stay apart" in:
     val companions = Chunk(flatMap, flatMap.copy(line = SourceLine(300)))
     val copies = companions.map(inJar(_)) ++ companions.map(inJar(_, version = "3.6.0"))
-    val dependencies = DependencyMatches(copies, pending = 0)
+    val dependencies = DependencyMatches.Found(copies, pending = 0)
     val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap", limit = 2))
     val hits = text(outcome).linesIterator.filterNot(_.startsWith(" ")).toList
     val expected = List(
@@ -100,7 +100,7 @@ class FindSymbolTest extends Test[Any]:
     assert(hits == expected, text(outcome))
 
   "jars still indexing are counted last" in:
-    val dependencies = DependencyMatches(Chunk(inJar(flatMap)), pending = 12)
+    val dependencies = DependencyMatches.Found(Chunk(inJar(flatMap)), pending = 12)
     val outcome = FindSymbol.reply(Chunk(empty("cats-effect")), dependencies, FindSymbolInput("flatMap"))
     val lines = text(outcome).linesIterator.toList
     assert(lines.head.startsWith("method  ") && lines.last == "12 jars still indexing.", text(outcome))
@@ -265,6 +265,38 @@ class FindSymbolTest extends Test[Any]:
     val failed = FetchFailed("Resolution error: Error downloading no.such:thing:1.0")
     inArtifact("no.such:thing:1.0", Result.fail(failed), FindSymbolInput("Functor")).map: outcome =>
       assert(outcome.isError && text(outcome) == failed.message, text(outcome))
+
+  "with an unusable DB, a workspace search shows the workspace's hits, then that dependencies are unavailable" in:
+    for
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      workspace <- UnusableCache.workspace(
+        cache,
+        dependencies,
+        "src/Shapes.scala" -> "package shapes\n\nclass Circle\n"
+      )
+      outcome <- FindSymbol.search(Chunk(workspace), dependencies, FindSymbolInput("Circle"))
+      message <- UnusableCache.message(dependencies)
+    yield
+      val expected = s"class  shapes.Circle  ${workspace.path}/src/Shapes.scala:3\n        class Circle\n$message"
+      assert(!outcome.isError && text(outcome) == expected, text(outcome))
+
+  "with an unusable DB, an artifact search is an error saying dependencies are unavailable" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-artifact"))
+      jar = SourcesJar(folder / "cats-core_3-2.10.0-sources.jar", Artifact("cats-core_3"), Present(Version("2.10.0")))
+      _ <- TestJar.write(jar.path, "cats/Functor.scala" -> "package cats\n\ntrait Functor\n")
+      cache <- UnusableCache.init
+      dependencies <- DependencyIndex.init(cache)
+      fetcher = FakeFetcher(Result.succeed(Present(jar)))
+      outcome <- FindSymbol.inArtifact(
+        "org.typelevel::cats-core:2.10.0",
+        fetcher,
+        dependencies,
+        FindSymbolInput("Functor")
+      )
+      message <- UnusableCache.message(dependencies)
+    yield assert(outcome.isError && text(outcome) == message, text(outcome))
 
   private val stringsJava =
     """package com.google.common.base;

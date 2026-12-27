@@ -3,6 +3,7 @@ package kometa.server
 import kometa.domain.{
   Definition,
   DefinitionName,
+  JarEntry,
   Kind,
   Location,
   Module,
@@ -13,9 +14,10 @@ import kometa.domain.{
   Platform,
   ScalaSources,
   SourceEntry,
-  SourceLine
+  SourceLine,
+  SourcesJar
 }
-import kometa.server.domain.{ DependencyMatches, FetchFailed, Indexed, InspectInput as Input, Workspace }
+import kometa.server.domain.{ DependenciesUnavailable, FetchFailed, Indexed, InspectInput as Input, Workspace }
 import kometa.tasty.domain.{ CompiledFile, Inherited, Member, Modifier, OwnMembers, Owner }
 import kometa.tasty.{ Lookup, Members, Printer }
 import kyo.*
@@ -56,7 +58,14 @@ private[server] object Inspect:
     case WholeType(typeName: String)
     case OneMember(typeName: String, member: String)
 
-  /** The one type `query` names, its candidates, and every definition searched. */
+  /** The types whose full name is one of some names, among those of the workspaces and of the sources jars beside some
+    * roots.
+    */
+  private type Ancestors = (Set[String], Chunk[Path]) => Chunk[Definition] < (Async & Abort[DependenciesUnavailable])
+
+  /** The one type `query` names, its candidates, and the definitions searched: every one named, then those in the
+    * candidates' files.
+    */
   final private case class Found(
       query: Query,
       fullName: String,
@@ -121,31 +130,44 @@ private[server] object Inspect:
     val module =
       Module(ModuleId(artifact), ModuleName(artifact), artifact, Platform.Jvm, isSbtBuild = false, isTest = false)
     ArtifactSources
-      .pinned(artifact, combined, fetcher, dependencies)
+      .pinned(artifact, combined, fetcher)
       .map:
-        case Left(problem)                     => ToolOutcome.error(problem)
-        case Right((definitions, coordinates)) =>
-          lookedUp(definitions.map(Candidate(_, Chunk.empty)), notes = Chunk.empty, input) match
-            case Left(outcome) => outcome
-            case Right(found)  =>
-              val notFetched = (failed: FetchFailed) =>
-                fallback(found, Fallback.NotFetched(failed.message), notes = Chunk.empty, input)
-              Abort.recover[FetchFailed](notFetched)(
-                fetcher
-                  .jars(coordinates)
-                  .map: jars =>
-                    val classpath = ModuleClasspath(module, classFolder = Path(), jars)
-                    val held = found.copy(candidates = found.candidates.map(_.copy(modules = Chunk(classpath))))
-                    fromCompiled(
-                      held,
-                      Chunk(classpath),
-                      sources = Map.empty,
-                      Origin.Artifact,
-                      notes = Chunk.empty,
-                      input
+        case Left(problem)             => ToolOutcome.error(problem)
+        case Right((jar, coordinates)) =>
+          unavailable:
+            dependencies
+              .awaitNamed(jar, input.name)
+              .map(named => lookedUp(named.map(Candidate(_, Chunk.empty)), notes = Chunk.empty, input))
+              .map:
+                case Left(outcome) => outcome
+                case Right(named)  =>
+                  inFiles(named, workspace = Chunk.empty, dependencies).map: found =>
+                    val notFetched = (failed: FetchFailed) =>
+                      fallback(found, Fallback.NotFetched(failed.message), notes = Chunk.empty, input)
+                    Abort.recover[FetchFailed](notFetched)(
+                      fetcher
+                        .jars(coordinates)
+                        .map: jars =>
+                          val classpath = ModuleClasspath(module, classFolder = Path(), jars)
+                          val held =
+                            found.copy(candidates = found.candidates.map(_.copy(modules = Chunk(classpath))))
+                          fromCompiled(
+                            held,
+                            Chunk(classpath),
+                            sources = Map.empty,
+                            Origin.Artifact,
+                            (names, _) => dependencies.awaitTypes(jar, names),
+                            notes = Chunk.empty,
+                            input
+                          )
                     )
-              )
   end inArtifact
+
+  /** `outcome`, or the error when dependencies became unavailable while answering. */
+  private def unavailable(outcome: ToolOutcome < (Async & Abort[DependenciesUnavailable]))(using
+      Frame
+  ): ToolOutcome < Async =
+    Abort.recover[DependenciesUnavailable](problem => ToolOutcome.error(problem.message))(outcome)
 
   /** Inspects in `covered` and their sources jars, without waiting for jars still indexing. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using
@@ -158,17 +180,17 @@ private[server] object Inspect:
         workspace.buildSources.get.map(_.fold(workspace.savedSources)(_.modules))
       // Workspaces may list the same jars.
       jars <- Kyo.foreach(covered)(_.sourcesJars.get).map(_.flatten.distinct)
-      indexed <- dependencies.indexed(jars)
       searched = indexes
         .zip(classpaths.zip(sources))
         .map:
           case (index, (moduleClasspaths, moduleSources)) => Searched(index, moduleClasspaths, moduleSources)
-      outcome <- reply(searched, indexed, input)
+      outcome <- reply(searched, dependencies, jars, input)
     yield outcome
 
-  def reply(searched: Chunk[Searched], dependencies: DependencyMatches, input: Input)(using
+  /** Inspects in `searched` and `jars`, without waiting for jars still indexing. */
+  def reply(searched: Chunk[Searched], dependencies: DependencyIndex, jars: Chunk[SourcesJar], input: Input)(using
       Frame
-  ): ToolOutcome < Sync =
+  ): ToolOutcome < Async =
     val skipped = searched.collect:
       case Searched(Indexed(name, _, Left(failed)), _, _) => s"Skipped $name: ${failed.message}"
     if skipped.nonEmpty && skipped.size == searched.size then ToolOutcome.error(skipped.mkString("\n"))
@@ -179,25 +201,61 @@ private[server] object Inspect:
           snapshot.definitions.map: definition =>
             Candidate(definition.copy(location = FindSymbol.under(root, definition.location)), classpaths)
         case _ => Chunk.empty
-      val pool = workspaceCandidates ++ dependencies.definitions.map(Candidate(_, modules))
+      val workspace = workspaceCandidates.map(_.definition)
       val byModule = searched.flatMap(_.sources).map(listed => listed.module -> listed.entries).toMap
       val sources =
         modules.flatMap(classpath => byModule.get(classpath.module.id).map(classpath.classFolder -> _)).toMap
-      answer(pool, modules, sources, Origin.Modules, skipped ++ pendingLine(dependencies.pending), input)
+      val ancestors: Ancestors = (names, roots) =>
+        val inWorkspace = workspace.filter(definition =>
+          names.contains(definition.name.value) && inspectedKinds.contains(definition.kind)
+        )
+        dependencies
+          .types(jars.filter(jar => roots.exists(Lookup.isBinary(jar.path, _))), names)
+          .map(found => inWorkspace ++ found.definitions)
+      unavailable:
+        dependencies
+          .namedAt(jars, input.name)
+          .map: named =>
+            def resolved(
+                pool: Chunk[Candidate],
+                notes: Chunk[String]
+            ): ToolOutcome < (Async & Abort[DependenciesUnavailable]) =
+              lookedUp(pool, notes, input) match
+                case Left(outcome) => outcome
+                case Right(found)  =>
+                  val files = found.candidates.map(_.definition.location).distinct
+                  Kyo
+                    .foreach(jarEntries(files)): (jar, entries) =>
+                      dependencies.definitionsAt(jar, named.stamps(jar), entries).map(jar -> _)
+                    .map: read =>
+                      val changed = read.collect { case (jar, Absent) => jar }
+                      if changed.isEmpty then
+                        val definitions = workspace.filter(definition => files.contains(definition.location)) ++
+                          read.flatMap(_._2.toChunk).flatten
+                        fromCompiled(
+                          found.copy(definitions = definitions),
+                          modules,
+                          sources,
+                          Origin.Modules,
+                          ancestors,
+                          notes,
+                          input
+                        )
+                      else
+                        val remaining = pool.filterNot(_.definition.location match
+                          case file: Location.Dependency => changed.contains(sourceJar(file))
+                          case _: Location.Workspace     => false)
+                        resolved(
+                          remaining,
+                          notes ++ changed.map(jar => s"Skipped ${jar.path}: its index changed during inspect.")
+                        )
+                      end if
+            resolved(
+              workspaceCandidates ++ named.matches.definitions.map(Candidate(_, modules)),
+              skipped ++ named.matches.notes
+            )
+    end if
   end reply
-
-  /** `input` answered from `pool`, compiled in `modules` with `sources` as `origin` says, followed by `notes`. */
-  private def answer(
-      pool: Chunk[Candidate],
-      modules: Chunk[ModuleClasspath],
-      sources: SourcesByFolder,
-      origin: Origin,
-      notes: Chunk[String],
-      input: Input
-  )(using Frame): ToolOutcome < Sync =
-    lookedUp(pool, notes, input) match
-      case Left(outcome) => outcome
-      case Right(found)  => fromCompiled(found, modules, sources, origin, notes, input)
 
   /** The one type in `pool` that `input` names, else the error answer, followed by `notes`. */
   private def lookedUp(pool: Chunk[Candidate], notes: Chunk[String], input: Input): Either[ToolOutcome, Found] =
@@ -235,6 +293,22 @@ private[server] object Inspect:
     end if
   end lookedUp
 
+  /** `found` with the definitions in its candidates' files, `workspace`'s and those read from `dependencies`. */
+  private def inFiles(found: Found, workspace: Chunk[Definition], dependencies: DependencyIndex)(using
+      Frame
+  ): Found < (Async & Abort[DependenciesUnavailable]) =
+    val files = found.candidates.map(_.definition.location).distinct
+    val inWorkspace = workspace.filter(definition => files.contains(definition.location))
+    Kyo
+      .foreach(jarEntries(files))((jar, entries) => dependencies.await(jar, entries))
+      .map(read => found.copy(definitions = inWorkspace ++ read.flatten))
+
+  private def sourceJar(file: Location.Dependency): SourcesJar = SourcesJar(file.jar, file.artifact, file.version)
+
+  private def jarEntries(files: Chunk[Location]): Chunk[(SourcesJar, Set[JarEntry])] =
+    val inJars = files.collect { case file: Location.Dependency => sourceJar(file) -> file.entry }
+    inJars.map(_._1).distinct.map(jar => jar -> inJars.collect { case (`jar`, entry) => entry }.toSet)
+
   /** `found` read from its compiled file in `modules` with `sources` as `origin` says, else from sources, followed by
     * `notes`.
     */
@@ -243,9 +317,10 @@ private[server] object Inspect:
       modules: Chunk[ModuleClasspath],
       sources: SourcesByFolder,
       origin: Origin,
+      ancestors: Ancestors,
       notes: Chunk[String],
       input: Input
-  )(using Frame): ToolOutcome < Sync =
+  )(using Frame): ToolOutcome < (Async & Abort[DependenciesUnavailable]) =
     val Found(query, fullName, candidates, definitions) = found
     val limit = if found.includeHidden then Int.MaxValue else input.limit
     ordered(modules, input.module) match
@@ -258,12 +333,14 @@ private[server] object Inspect:
               case Origin.Artifact                                   => Fallback.NotInJar
               case Origin.Modules if candidates.head.modules.isEmpty => Fallback.NotLoaded
               case Origin.Modules                                    => Fallback.NotCompiled
-            maybeRead.fold[ToolOutcome < Sync](fallback(found, notRead, notes, input)): compiled =>
+            maybeRead.fold[ToolOutcome < (Async & Abort[DependenciesUnavailable])](
+              fallback(found, notRead, notes, input)
+            ): compiled =>
               val read = lined(compiled, fullName, definitions)
-              def shown(name: String, owners: Chunk[Listed]): ToolOutcome =
-                val located = parentLocations(owners.map(_._2), definitions, sources)
-                val lines = fromTasty(name, read, origin, owners, located)
-                ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
+              def shown(name: String, owners: Chunk[Listed]): ToolOutcome < (Async & Abort[DependenciesUnavailable]) =
+                parentLocations(owners.map(_._2), ancestors, sources).map: located =>
+                  val lines = fromTasty(name, read, origin, owners, located)
+                  ToolOutcome.ok(McpContent.Text((lines ++ notes).mkString("\n")))
               inherited(read, fullName, limit, found.includeHidden).map: groups =>
                 val owners = read.own.owners.zip(groups)
                 query match
@@ -429,43 +506,40 @@ private[server] object Inspect:
             current :+ substitution.min(previous(column + 1) + 1).min(current(column) + 1)
     last(to.length)
 
-  /** Where each read ancestor's source is, by name and root, from the index and `sources`. */
+  /** Where each read ancestor's source is, by name and root, from `ancestors` and `sources`. */
   private def parentLocations(
       groups: Chunk[Either[String, Chunk[Inherited]]],
-      definitions: Chunk[Definition],
+      ancestors: Ancestors,
       sources: SourcesByFolder
-  ): Map[(String, Path), String] =
+  )(using Frame): Map[(String, Path), String] < (Async & Abort[DependenciesUnavailable]) =
     val from = groups
       .flatMap(_.getOrElse(Chunk.empty))
       .collect:
         case Inherited.From(parent, root, sourcePath, _, _) => (parent, root, sourcePath)
-    val names = from.map(_._1).toSet
-    val indexed = definitions.filter(definition =>
-      names.contains(definition.name.value) && inspectedKinds.contains(definition.kind)
-    )
-    from
-      .map: (parent, root, sourcePath) =>
-        val binary = Lookup.jarName(root).filter(_.endsWith(".jar")).map(_.stripSuffix(".jar"))
-        val matching = indexed
-          .filter: definition =>
-            definition.name.value == parent && (definition.location match
-              case Location.Workspace(_)             => binary.isEmpty
-              case Location.Dependency(jar, _, _, _) => Lookup.isBinary(jar, root))
-          // The file it was compiled from, in its module's sources, then a class's or trait's line, not its companion's.
-          .sortBy(definition =>
-            (
-              !sameFile(definition.location, sourcePath),
-              !inSources(definition.location, root, sources),
-              definition.kind == Kind.Object
+    ancestors(from.map(_._1).toSet, from.map(_._2).distinct).map: indexed =>
+      from
+        .map: (parent, root, sourcePath) =>
+          val binary = Lookup.jarName(root).filter(_.endsWith(".jar")).map(_.stripSuffix(".jar"))
+          val matching = indexed
+            .filter: definition =>
+              definition.name.value == parent && (definition.location match
+                case Location.Workspace(_)             => binary.isEmpty
+                case Location.Dependency(jar, _, _, _) => Lookup.isBinary(jar, root))
+            // The file it was compiled from, in its module's sources, then a class's or trait's line, not its companion's.
+            .sortBy(definition =>
+              (
+                !sameFile(definition.location, sourcePath),
+                !inSources(definition.location, root, sources),
+                definition.kind == Kind.Object
+              )
             )
-          )
-        val shown = matching.headOption match
-          case Some(definition) => FindSymbol.place(definition.location, definition.line, copies = Chunk.empty)
-          case None             =>
-            val file = sourcePath.getOrElse("unknown source")
-            binary.fold(file)(jar => s"$jar.jar $file")
-        (parent, root) -> shown
-      .toMap
+          val shown = matching.headOption match
+            case Some(definition) => FindSymbol.place(definition.location, definition.line, copies = Chunk.empty)
+            case None             =>
+              val file = sourcePath.getOrElse("unknown source")
+              binary.fold(file)(jar => s"$jar.jar $file")
+          (parent, root) -> shown
+        .toMap
   end parentLocations
 
   private def fromTasty(
@@ -621,8 +695,4 @@ private[server] object Inspect:
       case Fallback.Unreadable(message) => s"its compiled file could not be read: $message. $missing"
       case Fallback.NotFetched(message) => s"its jars could not be fetched: $message. $missing"
   end because
-
-  def pendingLine(pendingJars: Int): Chunk[String] =
-    if pendingJars == 0 then Chunk.empty
-    else Chunk(s"$pendingJars ${if pendingJars == 1 then "jar" else "jars"} still indexing.")
 end Inspect
