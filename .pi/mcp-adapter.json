@@ -8,9 +8,6 @@
       },
       "directTools": true,
       "requestTimeoutMs": 120000
-    },
-    "metals-scala-mcp": {
-      "disabled": true
     }
   }
 }

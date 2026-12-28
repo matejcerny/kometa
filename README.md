@@ -15,33 +15,40 @@
 - **Source and types:** Indexes workspace Scala sources and dependency Scala and Java sources, and reads TASTy and Scala 2.13 class files for compiled type information.
 - **Scala Native:** The primary target, currently blocked by a Kyo issue. Kometa runs on the JVM for now.
 
-## Feature parity with Metals MCP
+## Build
 
-| Rank | Metals tool      | Purpose                                  | Kometa                          |
-|------|------------------|------------------------------------------|---------------------------------|
-| 1    | test             | Run a test suite or single test          | ✅ `test` (no single test by name) |
-| 2    | format-file      | Run Scalafmt                             | ✅ `format`                     |
-| 3    | compile-file     | Compile a file's module                  | ✅ `compile` (scope file)       |
-| 4    | compile-module   | Compile a module                         | ✅ `compile` (scope module)     |
-| 5    | inspect          | Members and signatures of a symbol       | ✅ `inspect`                    |
-| 6    | compile-full     | Compile the project                      | ✅ `compile` (scope all)        |
-| 7    | import-build     | Import the build                         | ✅ `import-build`               |
-| 8    | get-source       | Source of a symbol, including dependencies | ✅ `get-source`              |
-| 9    | list-modules     | List modules                             | ✅ `list-modules`               |
-| 10   | find-dep         | Find dependency coordinates and versions | ❌                              |
-| 11   | glob-search      | Symbol search, including dependencies    | ◐ `find-symbol` (name search)   |
-| 12   | get-docs         | Scaladoc of a symbol                     | ✅ `get-source` (`docs = true`)  |
-| 13   | typed-glob-search| Symbol search filtered by kind           | ◐ `find-symbol` (`kinds`, name search) |
-| 13   | get-usages       | References to a symbol                   | ❌                              |
-| 15   | run-scalafix-rule | Run a Scalafix rule                      | ❌                              |
-| 16   | list-scalafix-rules | List Scalafix rules                      | ❌                              |
-| 16   | generate-scalafix-rule | Generate a Scalafix rule                | ❌                              |
+Use JDK 25:
 
-## Published libraries
+```sh
+sbt server/stage
+```
 
-`find-symbol`, `inspect`, `get-source` and `search-text` take `artifact` to look up a published library that no workspace depends on, e.g. `org.typelevel::cats-core:2.10.0`. The version is optional. It needs Coursier's `cs` on `PATH`: <https://get-coursier.io/docs/cli-installation>.
+Add Kometa to your MCP config, replacing both paths:
 
-`find-symbol` and `get-source` also find Java definitions in sources jars, including Java-only libraries, e.g. `com.google.guava:guava`.
+```json
+{
+  "mcpServers": {
+    "kometa": {
+      "command": "/path/to/kometa/server/target/universal/stage/bin/kometa",
+      "args": ["--workspace", "/path/to/scala-project", "--lazy-sbt-start"],
+      "env": { "JAVA_HOME": "/path/to/jdk-25" }
+    }
+  }
+}
+```
+
+Omit `--lazy-sbt-start` to start sbt when Kometa launches.
+
+## Missing Metals MCP features
+
+| Metals tool | Missing feature |
+|-------------|-----------------|
+| test | Run a single test by name (`test` supports running test suites) |
+| find-dep | Find dependency coordinates and versions |
+| get-usages | Find references to a symbol |
+| run-scalafix-rule | Run a Scalafix rule |
+| list-scalafix-rules | List Scalafix rules |
+| generate-scalafix-rule | Generate a Scalafix rule |
 
 Kometa also has two tools with no direct Metals equivalent:
 
