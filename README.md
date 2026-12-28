@@ -17,7 +17,7 @@
 
 ## Install
 
-Supported platforms: macOS arm64, Linux x64, Linux arm64. Linux needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+, Amazon Linux 2023).
+Supported platforms: macOS arm64, Linux x64, Linux arm64. Linux needs glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+, Fedora 40+, RHEL 10+).
 
 With [Coursier](https://get-coursier.io) (once the recipe is merged into the contrib channel):
 

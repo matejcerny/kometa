@@ -72,19 +72,19 @@ jobs:
         timeout-minutes: 20
         run: sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
       # The oldest glibc the README supports.
-      - name: Smoke-test the binary on glibc 2.34
+      - name: Smoke-test the binary on glibc 2.39
         if: runner.os == 'Linux'
         timeout-minutes: 25
         run: |
-          docker build --tag glibc-2.34 - <<'EOF'
-          FROM almalinux:9
-          RUN dnf install -y git-core
+          docker build --tag glibc-2.39 - <<'EOF'
+          FROM ubuntu:24.04
+          RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates
           EOF
           # As the checkout's owner: git refuses repositories owned by another user.
           docker run --rm --user "$(id -u):$(id -g)" \
             --volume "$HOME:$HOME" --volume "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE" --workdir "$PWD" \
             --env HOME --env PATH --env JAVA_HOME --env KOMETA_BINARY --env _JAVA_OPTIONS \
-            glibc-2.34 sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
+            glibc-2.39 sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
       - run: gzip -9 -c "$KOMETA_BINARY" > 'kometa-${{ matrix.platform }}.gz'
       - uses: actions/upload-artifact@v7
         with:
