@@ -626,7 +626,13 @@ class InspectTest extends Test[Any]:
       cache <- UnusableCache.init
       dependencies <- DependencyIndex.init(cache)
       fetcher = FakeFetcher(Result.succeed(Present(sources)), _ => Result.succeed(Chunk.empty))
-      outcome <- Inspect.inArtifact("org.example::thing:1.0", fetcher, dependencies, InspectInput("Thing"))
+      outcome <- Inspect.inArtifact(
+        "org.example::thing:1.0",
+        fetcher,
+        FakeFinder(),
+        dependencies,
+        InspectInput("Thing")
+      )
       message <- UnusableCache.message(dependencies)
     yield assert(outcome.isError && text(outcome) == message, text(outcome))
 
@@ -641,13 +647,18 @@ class InspectTest extends Test[Any]:
         val expected = "artifact can't be combined with module or workspaces."
         assert(outcome.isError && text(outcome) == expected, text(outcome))
 
-  "an artifact without a version reads .tasty from jars at its sources jar's version" in:
+  "an artifact at latest.stable reads .tasty from jars at its sources jar's version" in:
     for
       (kyoData, sources) <- kyoDataSources()
       jars = (coordinates: Coordinates) =>
         if coordinates.value == "org.example::thing:1.0" then Result.succeed(Chunk(kyoData))
         else Result.fail(FetchFailed(s"Fetched ${coordinates.value}"))
-      outcome <- inArtifact(Result.succeed(Present(sources)), jars, InspectInput("kyo.Chunk"), "org.example::thing")
+      outcome <- inArtifact(
+        Result.succeed(Present(sources)),
+        jars,
+        InspectInput("kyo.Chunk"),
+        "org.example::thing:latest.stable"
+      )
     yield assert(!outcome.isError && text(outcome).startsWith("kyo.Chunk from .tasty.\n"), text(outcome))
 
   "an artifact's unmatched or ambiguous name fetches no jars" in:
@@ -740,7 +751,13 @@ class InspectTest extends Test[Any]:
       dependencies <- DependencyIndex.init(cache)
       recording <- RecordingIndex.init(dependencies)
       fetcher = FakeFetcher(Result.succeed(Present(sources)), _ => Result.succeed(Chunk(kyoData)))
-      outcome <- Inspect.inArtifact("org.example::thing:1.0", fetcher, recording, InspectInput("kyo.Chunk"))
+      outcome <- Inspect.inArtifact(
+        "org.example::thing:1.0",
+        fetcher,
+        FakeFinder(),
+        recording,
+        InspectInput("kyo.Chunk")
+      )
       requested <- recording.requested.get
     yield
       assert(!outcome.isError && text(outcome).startsWith("kyo.Chunk from .tasty"), text(outcome))
@@ -904,7 +921,7 @@ class InspectTest extends Test[Any]:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       dependencies <- DependencyIndex.init(cache)
-      outcome <- Inspect.inArtifact(artifact, FakeFetcher(sources, jars), dependencies, input)
+      outcome <- Inspect.inArtifact(artifact, FakeFetcher(sources, jars), FakeFinder(), dependencies, input)
     yield outcome
 
   private def fixture(using Frame): Chunk[Definition] < Abort[ParseError] = Scala3Language.outline(source, fixtureText)

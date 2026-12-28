@@ -379,7 +379,7 @@ class GetSourceTest extends Test[Any]:
       dependencies <- DependencyIndex.init(cache)
       fetcher = FakeFetcher(Result.succeed(Present(jar)))
       input = GetSourceInput("cats.effect.IO.flatMap")
-      outcome <- GetSource.inArtifact("org.typelevel::cats-effect:3.7.1", fetcher, dependencies, input)
+      outcome <- GetSource.inArtifact("org.typelevel::cats-effect:3.7.1", fetcher, FakeFinder(), dependencies, input)
       message <- UnusableCache.message(dependencies)
     yield assert(outcome.isError && text(outcome) == message, text(outcome))
 
@@ -413,7 +413,7 @@ class GetSourceTest extends Test[Any]:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       dependencies <- DependencyIndex.init(cache)
-      outcome <- GetSource.inArtifact(artifact, FakeFetcher(fetched), dependencies, input)
+      outcome <- GetSource.inArtifact(artifact, FakeFetcher(fetched), FakeFinder(), dependencies, input)
     yield outcome
 
   /** The source of `name` in `module`, with no workspace definitions and cats-effect_3's sources jar in each of

@@ -8,10 +8,11 @@ private[server] object Coordinates:
     "Accepted: org:name:version, org::name:version, org:::name:version; the version is optional."
   private val withoutVersion = Set(List(":"), List("::"), List(":::"))
   private val withVersion = Set(List(":", ":"), List("::", ":"), List(":::", ":"))
+  private val stable = "latest.stable"
   // Keeps out Coursier syntax, e.g. `{` starting an inline app descriptor.
-  private val part = "[A-Za-z0-9._+-]+".r
+  private[server] val part = "[A-Za-z0-9._+-]+".r
 
-  /** `value` in an accepted shape, with `latest.release` for a missing version. */
+  /** `value` in an accepted shape, with `latest.stable` for a missing version. */
   def parse(value: String): Either[String, Coordinates] =
     val separators = ":+".r.findAllIn(value).toList
     val parts = value.split(":+", -1)
@@ -23,7 +24,7 @@ private[server] object Coordinates:
     // Without `--scala-js` or `--native`, cs resolves `::version` to the JVM artifact.
     else if separators == List("::", "::") then
       rejected("For Scala.js or Native, give the full name, e.g. org.scala-js:scalajs-dom_sjs1_3:2.8.0.")
-    else if withoutVersion.contains(separators) then Right(s"$value:latest.release")
+    else if withoutVersion.contains(separators) then Right(s"$value:$stable")
     else if withVersion.contains(separators) then Right(value)
     else rejected("Its colons match no accepted shape.")
 

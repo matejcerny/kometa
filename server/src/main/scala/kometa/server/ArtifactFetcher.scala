@@ -1,6 +1,5 @@
 package kometa.server
 
-import java.nio.charset.StandardCharsets.UTF_8
 import kometa.domain.SourcesJar
 import kometa.sbt.SourcesJarPath
 import kometa.server.domain.{ Coordinates, FetchFailed }
@@ -27,32 +26,4 @@ private[server] object ArtifactFetcher:
 
     /** The paths `cs fetch` prints. */
     private def fetch(arguments: String*)(using Frame): Chunk[Path] < (Async & Abort[FetchFailed]) =
-      val argv = Chunk(program, "fetch", "-q") ++ arguments
-      Abort.recover[CommandException](error => Abort.fail(FetchFailed(notRun(error))))(
-        Scope.run:
-          for
-            // Empty stdin: cs must not read Kometa's stdin, the MCP channel.
-            process <- Command(argv*).stdin("").spawn
-            (stdout, stderr) <- Async.zip(Scope.run(process.stdout.run), Scope.run(process.stderr.run))
-            exitCode <- process.waitFor
-            printed <- Abort.get(
-              Either.cond(
-                exitCode.isSuccess,
-                lines(stdout),
-                FetchFailed(lines(stderr).headMaybe.getOrElse(s"`cs fetch` failed with exit code ${exitCode.toInt}."))
-              )
-            )
-          yield printed.map(Path(_))
-      )
-    end fetch
-
-    private def notRun(error: CommandException): String =
-      error match
-        case _: ProgramNotFoundException =>
-          s"Couldn't find `$program`. Install Coursier and put `cs` on PATH: https://get-coursier.io/docs/cli-installation"
-        case _ => s"Couldn't run `$program`: ${error.getMessage}"
-
-    private def lines(bytes: Chunk[Byte]): Chunk[String] =
-      Chunk.from(String(bytes.toArray, UTF_8).linesIterator.filter(_.nonEmpty).toSeq)
-  end Coursier
-end ArtifactFetcher
+      CoursierCommand.run(program, "fetch", "-q" +: arguments*).map(_.map(Path(_)))

@@ -26,14 +26,14 @@ class CoordinatesTest extends Test[Any]:
     val results = values.map(parsed)
     assert(results == values.map(Right(_)), results.mkString("\n"))
 
-  "a missing version becomes latest.release" in:
+  "a missing version becomes latest.stable" in:
     val results = Seq("org.typelevel:cats-core_3", "org.typelevel::cats-core", "org.scalameta:::semanticdb-scalac")
       .map(parsed)
     assert(
       results == Seq(
-        Right("org.typelevel:cats-core_3:latest.release"),
-        Right("org.typelevel::cats-core:latest.release"),
-        Right("org.scalameta:::semanticdb-scalac:latest.release")
+        Right("org.typelevel:cats-core_3:latest.stable"),
+        Right("org.typelevel::cats-core:latest.stable"),
+        Right("org.scalameta:::semanticdb-scalac:latest.stable")
       ),
       results.mkString("\n")
     )

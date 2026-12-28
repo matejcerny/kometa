@@ -157,8 +157,8 @@ class SearchTextTest extends Test[Any]:
     )
 
   "an artifact with no sources jar is an error naming its coordinates" in:
-    inArtifact("org.typelevel::cats-core", Result.succeed(Absent), SearchTextInput("IO")).map: outcome =>
-      val expected = "No sources jar is published for org.typelevel::cats-core:latest.release."
+    inArtifact("org.typelevel::cats-core:2.10.0", Result.succeed(Absent), SearchTextInput("IO")).map: outcome =>
+      val expected = "No sources jar is published for org.typelevel::cats-core:2.10.0."
       assert(outcome.isError && text(outcome) == expected, text(outcome))
 
   "an invalid pattern is an error saying which character to escape, before fetching" in:
@@ -312,6 +312,7 @@ class SearchTextTest extends Test[Any]:
       outcome <- SearchText.inArtifact(
         "org.typelevel::cats-core:2.10.0",
         fetcher,
+        FakeFinder(),
         recording,
         SearchTextInput("Functor")
       )
@@ -342,6 +343,7 @@ class SearchTextTest extends Test[Any]:
       outcome <- SearchText.inArtifact(
         "org.typelevel::cats-core:2.10.0",
         fetcher,
+        FakeFinder(),
         dependencies,
         SearchTextInput("Functor")
       )
@@ -366,7 +368,7 @@ class SearchTextTest extends Test[Any]:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       dependencies <- DependencyIndex.init(cache)
-      outcome <- SearchText.inArtifact(artifact, FakeFetcher(fetched), dependencies, input)
+      outcome <- SearchText.inArtifact(artifact, FakeFetcher(fetched), FakeFinder(), dependencies, input)
     yield outcome
 
   /** search-text's answer in a workspace whose last fetch saved `jars` and `classpaths` in `cache`. */

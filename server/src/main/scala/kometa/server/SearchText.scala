@@ -15,7 +15,12 @@ private[server] object SearchText:
   /** Characters whose escape may fix a pattern that doesn't compile. */
   private val special = "\\()[]{}*+?"
 
-  def handler(workspaces: Workspaces, dependencies: DependencyIndex, fetcher: ArtifactFetcher)(using
+  def handler(
+      workspaces: Workspaces,
+      dependencies: DependencyIndex,
+      fetcher: ArtifactFetcher,
+      finder: ArtifactFinder
+  )(using
       Frame
   ): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
@@ -25,7 +30,7 @@ private[server] object SearchText:
     ): input =>
       input.artifact match
         case Present(artifact) =>
-          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, dependencies, input))
+          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, finder, dependencies, input))
         case Absent =>
           Kyo
             .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
@@ -39,17 +44,24 @@ private[server] object SearchText:
                 )
 
   /** Searches only `artifact`'s sources jar, indexing it when it matches. */
-  def inArtifact(artifact: String, fetcher: ArtifactFetcher, dependencies: DependencyIndex, input: Input)(using
+  def inArtifact(
+      artifact: String,
+      fetcher: ArtifactFetcher,
+      finder: ArtifactFinder,
+      dependencies: DependencyIndex,
+      input: Input
+  )(using
       Frame
   ): ToolOutcome < Async =
     val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
       .collect { case (name, true) => name }
     withPattern(input): pattern =>
       ArtifactSources
-        .sourcesJar(artifact, combined, fetcher)
+        .sourcesJar(artifact, combined, fetcher, finder)
         .map:
           case Left(problem) => ToolOutcome.error(problem)
           case Right(jar)    => scan(Chunk(jar), pattern, input, dependencies.await(_, _))
+  end inArtifact
 
   /** Searches `covered`'s sources jars, only those on `input`'s module's classpath when it names one. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using

@@ -12,7 +12,7 @@ class ArtifactFetcherTest extends Test[Any]:
   "the sources jar is the one cs prints" in:
     val printed = s"$cache/org/typelevel/cats-core_3/2.10.0/cats-core_3-2.10.0-sources.jar"
     for
-      cs <- fakeCs(s"fetch -q --sources --intransitive $catsCore", answer = s"echo $printed")
+      cs <- FakeCs(s"fetch -q --sources --intransitive $catsCore", answer = s"echo $printed")
       coordinates <- Abort.get(Coordinates.parse(catsCore))
       found <- ArtifactFetcher.coursier(cs).sourcesJar(coordinates)
     yield
@@ -25,14 +25,14 @@ class ArtifactFetcherTest extends Test[Any]:
       s"$cache/org/typelevel/cats-kernel_3/2.10.0/cats-kernel_3-2.10.0.jar"
     )
     for
-      cs <- fakeCs(s"fetch -q $catsCore", answer = printed.map(path => s"echo $path").mkString("\n"))
+      cs <- FakeCs(s"fetch -q $catsCore", answer = printed.map(path => s"echo $path").mkString("\n"))
       coordinates <- Abort.get(Coordinates.parse(catsCore))
       found <- ArtifactFetcher.coursier(cs).jars(coordinates)
     yield assert(found == printed.map(Path(_)), found.toString)
 
   "no output means no sources jar is published" in:
     for
-      cs <- fakeCs(s"fetch -q --sources --intransitive $catsCore", answer = "exit 0")
+      cs <- FakeCs(s"fetch -q --sources --intransitive $catsCore", answer = "exit 0")
       coordinates <- Abort.get(Coordinates.parse(catsCore))
       found <- ArtifactFetcher.coursier(cs).sourcesJar(coordinates)
     yield assert(found == Absent, found.toString)
@@ -43,7 +43,7 @@ class ArtifactFetcherTest extends Test[Any]:
         |echo "  not found: https://repo1.maven.org/maven2/no/such/thing/1.0/thing-1.0.pom" >&2
         |exit 1""".stripMargin
     for
-      cs <- fakeCs("fetch -q no.such:thing:1.0", answer)
+      cs <- FakeCs("fetch -q no.such:thing:1.0", answer)
       coordinates <- Abort.get(Coordinates.parse("no.such:thing:1.0"))
       failed <- Abort.run[FetchFailed](ArtifactFetcher.coursier(cs).jars(coordinates))
     yield assert(
@@ -68,7 +68,7 @@ class ArtifactFetcherTest extends Test[Any]:
       folder <- Path.run(Path.tempDir("kometa-cs"))
       pidFile = folder / "pid"
       // Like the installed `cs`, a script that execs the real program.
-      cs <- fakeCs(s"fetch -q $catsCore", answer = s"echo $$$$ > $pidFile\nexec sleep 60")
+      cs <- FakeCs(s"fetch -q $catsCore", answer = s"echo $$$$ > $pidFile\nexec sleep 60")
       coordinates <- Abort.get(Coordinates.parse(catsCore))
       fetching <- Fiber.init(ArtifactFetcher.coursier(cs).jars(coordinates))
       pid <- poll(Path.runReadOnly(pidFile.exists.map(exists => if exists then pidFile.read else "")))(_.endsWith("\n"))
@@ -82,20 +82,4 @@ class ArtifactFetcherTest extends Test[Any]:
 
   private def running(pid: String)(using Frame): Boolean < (Async & Abort[Any]) =
     Command("kill", "-0", pid).stdin("").waitFor.map(_.isSuccess)
-
-  /** A `cs` that runs the shell code `answer` when called with `arguments`, and fails otherwise. */
-  private def fakeCs(arguments: String, answer: String)(using Frame): String < (Async & Scope & Abort[Any]) =
-    for
-      folder <- Path.run(Path.tempDir("kometa-cs"))
-      program = folder / "cs"
-      _ <- Path.run(
-        program.write(
-          s"""#!/bin/sh
-             |if [ "$$*" != "$arguments" ]; then echo "Unexpected arguments: $$*" >&2; exit 2; fi
-             |$answer
-             |""".stripMargin
-        )
-      )
-      _ <- Command("chmod", "+x", program.toString).stdin("").waitForSuccess
-    yield program.toString
 end ArtifactFetcherTest

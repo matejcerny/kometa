@@ -257,8 +257,8 @@ class FindSymbolTest extends Test[Any]:
       assert(outcome.isError && text(outcome).startsWith("Bad artifact: -x:y:1. It starts with `-`."), text(outcome))
 
   "an artifact with no sources jar is an error naming its coordinates" in:
-    inArtifact("org.typelevel::cats-core", Result.succeed(Absent), FindSymbolInput("Functor")).map: outcome =>
-      val expected = "No sources jar is published for org.typelevel::cats-core:latest.release."
+    inArtifact("org.typelevel::cats-core:2.10.0", Result.succeed(Absent), FindSymbolInput("Functor")).map: outcome =>
+      val expected = "No sources jar is published for org.typelevel::cats-core:2.10.0."
       assert(outcome.isError && text(outcome) == expected, text(outcome))
 
   "a failed fetch is an error with cs's message" in:
@@ -292,6 +292,7 @@ class FindSymbolTest extends Test[Any]:
       outcome <- FindSymbol.inArtifact(
         "org.typelevel::cats-core:2.10.0",
         fetcher,
+        FakeFinder(),
         dependencies,
         FindSymbolInput("Functor")
       )
@@ -315,7 +316,7 @@ class FindSymbolTest extends Test[Any]:
     for
       cache <- Path.run(Path.tempDir("kometa-cache"))
       dependencies <- DependencyIndex.init(cache)
-      outcome <- FindSymbol.inArtifact(artifact, FakeFetcher(fetched), dependencies, input)
+      outcome <- FindSymbol.inArtifact(artifact, FakeFetcher(fetched), FakeFinder(), dependencies, input)
     yield outcome
 
   /** Searches until `done` holds for the reply's text, for at most 5 seconds. */

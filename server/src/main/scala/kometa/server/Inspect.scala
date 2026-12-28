@@ -97,7 +97,12 @@ private[server] object Inspect:
     case Unreadable(message: String)
     case NotFetched(message: String)
 
-  def handler(workspaces: Workspaces, dependencies: DependencyIndex, fetcher: ArtifactFetcher)(using
+  def handler(
+      workspaces: Workspaces,
+      dependencies: DependencyIndex,
+      fetcher: ArtifactFetcher,
+      finder: ArtifactFinder
+  )(using
       Frame
   ): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
@@ -109,7 +114,7 @@ private[server] object Inspect:
     ): input =>
       input.artifact match
         case Present(artifact) =>
-          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, dependencies, input))
+          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, finder, dependencies, input))
         case Absent =>
           Kyo
             .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
@@ -121,7 +126,13 @@ private[server] object Inspect:
                 Progress.run(s"Inspecting ${input.name}")(_ => search(covered, dependencies, input))
 
   /** Inspects only `artifact`: its sources jar's definitions, compiled in its jar against its dependencies' jars. */
-  def inArtifact(artifact: String, fetcher: ArtifactFetcher, dependencies: DependencyIndex, input: Input)(using
+  def inArtifact(
+      artifact: String,
+      fetcher: ArtifactFetcher,
+      finder: ArtifactFinder,
+      dependencies: DependencyIndex,
+      input: Input
+  )(using
       Frame
   ): ToolOutcome < Async =
     val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
@@ -130,7 +141,7 @@ private[server] object Inspect:
     val module =
       Module(ModuleId(artifact), ModuleName(artifact), artifact, Platform.Jvm, isSbtBuild = false, isTest = false)
     ArtifactSources
-      .pinned(artifact, combined, fetcher)
+      .pinned(artifact, combined, fetcher, finder)
       .map:
         case Left(problem)             => ToolOutcome.error(problem)
         case Right((jar, coordinates)) =>
