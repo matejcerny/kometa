@@ -6,7 +6,7 @@ import kyo.*
 object KometaServer:
   // Kyo's MCP default closes the connection on an unknown notification.
   private val config = McpConfig.default
-    .withServerInfo(McpInfo(name = "kometa", version = "0.1.0"))
+    .withServerInfo(McpInfo(name = "kometa", version = BuildInfo.version))
     .withJsonRpc(McpConfig.defaultJsonRpcConfig.unknownMethod(JsonRpcUnknownMethodPolicy.minimal))
 
   /** Serves MCP over stdin and stdout until stdin closes, logging to a file of its own in `logFolder` and caching

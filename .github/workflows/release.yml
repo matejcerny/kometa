@@ -1,0 +1,142 @@
+name: Release
+
+# A `v*` tag releases; a manual run builds and tests the binaries only.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Fails fast, before the slow native builds.
+  version:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The version comes from git tags.
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
+      - name: Check the version matches the tag
+        timeout-minutes: 15
+        run: |
+          version="$(sbt --server -Dsbt.color=false 'print server/version' | tail -n 1)"
+          if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::Build version '$version' differs from tag '$GITHUB_REF_NAME'"
+            exit 1
+          fi
+
+  binary:
+    needs: version
+    # A manual run skips the version job, which would skip this one too.
+    if: ${{ !cancelled() && needs.version.result != 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: aarch64-apple-darwin
+          # Old glibc, so the binaries run on older Linux versions too.
+          - runner: ubuntu-22.04
+            platform: x86_64-pc-linux
+          - runner: ubuntu-22.04-arm
+            platform: aarch64-pc-linux
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The version comes from git tags.
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: graalvm-community
+          java-version: '25'
+      - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
+      - name: Build the binary
+        timeout-minutes: 30
+        run: |
+          sbt --server server/GraalVMNativeImage/packageBin server/thirdPartyNotices
+          echo "KOMETA_BINARY=$(echo "$PWD"/target/out/jvm/scala-*/kometa-server/graalvm-native-image/kometa)" >> "$GITHUB_ENV"
+          cp target/out/jvm/scala-*/kometa-server/THIRD-PARTY-NOTICES.txt .
+      - name: Smoke-test the binary
+        if: runner.os == 'macOS'
+        timeout-minutes: 20
+        run: sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
+      # The oldest glibc the README supports.
+      - name: Smoke-test the binary on glibc 2.34
+        if: runner.os == 'Linux'
+        timeout-minutes: 25
+        run: |
+          docker build --tag glibc-2.34 - <<'EOF'
+          FROM almalinux:9
+          RUN dnf install -y git-core
+          EOF
+          # As the checkout's owner: git refuses repositories owned by another user.
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --volume "$HOME:$HOME" --volume "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE" --workdir "$PWD" \
+            --env HOME --env PATH --env JAVA_HOME --env KOMETA_BINARY --env _JAVA_OPTIONS \
+            glibc-2.34 sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
+      - run: gzip -9 -c "$KOMETA_BINARY" > 'kometa-${{ matrix.platform }}.gz'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kometa-${{ matrix.platform }}
+          path: kometa-${{ matrix.platform }}.gz
+          if-no-files-found: error
+      # The notices are the same on every platform.
+      - if: matrix.platform == 'x86_64-pc-linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kometa-notices
+          path: |
+            LICENSE
+            THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+
+  release:
+    needs: binary
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kometa-*
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" kometa-*.gz LICENSE THIRD-PARTY-NOTICES.txt --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+  # Last: a Central release can't be undone, so it must not go out without its binaries.
+  publish:
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
+      - name: Publish to Maven Central
+        timeout-minutes: 30
+        env:
+          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+          PGP_SECRET: ${{ secrets.PGP_SECRET }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+        run: sbt --server ci-release

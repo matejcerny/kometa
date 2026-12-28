@@ -2,7 +2,14 @@ import Dependencies.*
 import Versions.scala3
 
 ThisBuild / organization := "io.github.matejcerny"
-ThisBuild / version := "0.1.0-SNAPSHOT"
+ThisBuild / homepage := Some(url("https://github.com/matejcerny/kometa"))
+ThisBuild / licenses := List(License.MIT)
+ThisBuild / scmInfo := Some(
+  ScmInfo(url("https://github.com/matejcerny/kometa"), "scm:git:https://github.com/matejcerny/kometa.git")
+)
+ThisBuild / developers := List(
+  Developer("matejcerny", "Matej Cerny", "cerny.matej@gmail.com", url("https://github.com/matejcerny"))
+)
 ThisBuild / scalaVersion := scala3
 ThisBuild / scalacOptions ++= Seq(
   "-deprecation",
@@ -23,6 +30,8 @@ lazy val jvmSettings = Seq(
 
 lazy val nativeSettings = Seq(
   testFrameworks += new TestFramework("kyo.test.runner.NativeFramework"),
+  // Coursier resolves Kometa from the JVM artifacts only.
+  publish / skip := true,
   // kyo-net's bundled C calls OpenSSL.
   nativeConfig ~= (config => config.withLinkingOptions(config.linkingOptions ++ Seq("-lssl", "-lcrypto")))
 )
@@ -35,6 +44,8 @@ lazy val nativeSqliteSettings = Seq(
 )
 
 Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
+
+lazy val thirdPartyNotices = taskKey[File]("Writes the license texts of the libraries in the binary.")
 
 addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll")
 addCommandAlias("testAll", "test; buildSbtIt/test; testEachSuite buildSbtItNative")
@@ -208,6 +219,11 @@ lazy val server = (projectMatrix in file("server"))
   .settings(
     name := "kometa-server",
     Compile / mainClass := Some("kometa.server.Main"),
+    Compile / sourceGenerators += Def.task {
+      val file = (Compile / sourceManaged).value / "BuildInfo.scala"
+      IO.write(file, s"package kometa.server\n\nobject BuildInfo:\n  val version: String = \"${version.value}\"\n")
+      Seq(file)
+    }.taskValue,
     libraryDependencies ++= Seq(kyoMcp, kyoSql, kyoSqlSqlite, scalaXml, kyoTestApi, kyoTestRunner),
     // The inspect tests read TASTy files from the test classes and from kyo-data's jar, and Scala 2.13 class files.
     Test / envVars ++= Def.uncached(
@@ -222,6 +238,20 @@ lazy val server = (projectMatrix in file("server"))
   .jvmPlatform(
     scalaVersions = Seq(scala3),
     axisValues = Nil,
-    configure = _.enablePlugins(JavaAppPackaging).settings(jvmSettings, executableScriptName := "kometa")
+    configure = _.enablePlugins(JavaAppPackaging, GraalVMNativeImagePlugin)
+      .settings(
+        jvmSettings,
+        executableScriptName := "kometa",
+        GraalVMNativeImage / name := "kometa",
+        // GraalVM's default CPU targets exclude older x64 and arm64 machines.
+        graalVMNativeImageOptions += "-march=compatibility",
+        thirdPartyNotices := Def.uncached(
+          ThirdPartyNotices.write(
+            update.value,
+            (ThisBuild / baseDirectory).value / "project" / "notices",
+            target.value / "THIRD-PARTY-NOTICES.txt"
+          )
+        )
+      )
   )
   .nativePlatform(scalaVersions = Seq(scala3), settings = nativeSettings ++ nativeSqliteSettings)

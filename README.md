@@ -13,25 +13,41 @@
 - **Direct sbt:** Build and test through each workspace’s sbt server, without Bloop, a BSP session, or an integration plugin.
 - **Focused tools:** Find symbols, inspect a member, retrieve a definition’s source instead of the whole file, or search dependency sources by regex.
 - **Source and types:** Indexes workspace Scala sources and dependency Scala and Java sources, and reads TASTy and Scala 2.13 class files for compiled type information.
-- **Scala Native:** The primary target, currently blocked by a Kyo issue. Kometa runs on the JVM for now.
+- **Scala Native:** The primary target, currently blocked by a Kyo issue. Kometa ships as a GraalVM native binary for now.
 
-## Build
+## Install
 
-Use JDK 25:
+Supported platforms: macOS arm64, Linux x64, Linux arm64. Linux needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+, Amazon Linux 2023).
+
+With [Coursier](https://get-coursier.io) (once the recipe is merged into the contrib channel):
 
 ```sh
-sbt server/stage
+cs install --contrib kometa
 ```
 
-Add Kometa to your MCP config, replacing both paths:
+Or download a release asset:
+
+| Platform | Asset |
+|----------|-------|
+| macOS arm64 | `kometa-aarch64-apple-darwin.gz` |
+| Linux x64 | `kometa-x86_64-pc-linux.gz` |
+| Linux arm64 | `kometa-aarch64-pc-linux.gz` |
+
+```sh
+curl -fsSL https://github.com/matejcerny/kometa/releases/latest/download/kometa-aarch64-apple-darwin.gz | gunzip > kometa
+chmod +x kometa
+```
+
+## Configure
+
+Add Kometa to your MCP config:
 
 ```json
 {
   "mcpServers": {
     "kometa": {
-      "command": "/path/to/kometa/server/target/universal/stage/bin/kometa",
-      "args": ["--workspace", "/path/to/scala-project", "--lazy-sbt-start"],
-      "env": { "JAVA_HOME": "/path/to/jdk-25" }
+      "command": "kometa",
+      "args": ["--workspace", "/path/to/scala-project", "--lazy-sbt-start"]
     }
   }
 }
@@ -39,7 +55,25 @@ Add Kometa to your MCP config, replacing both paths:
 
 Omit `--lazy-sbt-start` to start sbt when Kometa launches.
 
-Private repositories go in `COURSIER_REPOSITORIES` in `env`, with `central` listed too.
+MCP apps may not use your shell `PATH`. If `kometa` isn't found, set `command` to its absolute path. The `PATH` Kometa runs with must contain `sbt` and `git`.
+
+The workspace must be a Git repository.
+
+## Build from source
+
+Use JDK 25:
+
+```sh
+sbt server/stage
+```
+
+Point `command` in the MCP config at the staged script, `server/target/universal/stage/bin/kometa` (with sbt 2, under `target/out/jvm/scala-3.10.1/kometa-server/universal/stage/bin`).
+
+To build the native binary, run sbt on a GraalVM JDK 25:
+
+```sh
+sbt server/GraalVMNativeImage/packageBin
+```
 
 ## Missing Metals MCP features
 
