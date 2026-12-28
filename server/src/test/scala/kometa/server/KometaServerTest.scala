@@ -26,7 +26,8 @@ class KometaServerTest extends Test[Any]:
       )
     yield
       val lines = output.stdOut.linesIterator.toList
-      assert(lines.size == 1 && lines.head.contains(""""name":"kometa""""), output.toString)
+      val serverInfo = s""""serverInfo":{"name":"kometa","version":"${BuildInfo.version}"}"""
+      assert(lines.size == 1 && lines.head.contains(serverInfo), output.toString)
 
   "with a lazy sbt start, starts no sbt at launch and stops none at exit" in:
     for

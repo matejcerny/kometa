@@ -142,3 +142,28 @@ jobs:
           for pid in $(pgrep java); do jstack "$pid" || true; done
       - uses: ./.github/actions/deps-cache-save
         if: ${{ !cancelled() }}
+
+  test-binary:
+    needs: scalafmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: graalvm-community
+          java-version: '25'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sbt/setup-sbt@v1
+      - uses: ./.github/actions/deps-cache
+      - name: Build the binary
+        timeout-minutes: 20
+        run: sbt --server server/GraalVMNativeImage/packageBin
+      - name: Smoke test
+        timeout-minutes: 15
+        env:
+          KOMETA_BINARY: ${{ github.workspace }}/target/out/jvm/scala-3.10.1/kometa-server/graalvm-native-image/kometa
+        run: |
+          test -x "$KOMETA_BINARY"
+          sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
+      - uses: ./.github/actions/deps-cache-save
+        if: ${{ !cancelled() }}
