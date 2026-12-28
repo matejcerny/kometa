@@ -39,12 +39,13 @@ Add Kometa to your MCP config, replacing both paths:
 
 Omit `--lazy-sbt-start` to start sbt when Kometa launches.
 
+Private repositories go in `COURSIER_REPOSITORIES` in `env`, with `central` listed too.
+
 ## Missing Metals MCP features
 
 | Metals tool | Missing feature |
 |-------------|-----------------|
 | test | Run a single test by name (`test` supports running test suites) |
-| find-dep | Find dependency coordinates and versions |
 | get-usages | Find references to a symbol |
 | run-scalafix-rule | Run a Scalafix rule |
 | list-scalafix-rules | List Scalafix rules |

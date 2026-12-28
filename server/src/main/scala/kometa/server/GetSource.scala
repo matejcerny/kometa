@@ -18,7 +18,12 @@ private[server] object GetSource:
   /** Definitions to show, and the other jars holding copies of them. */
   final private case class Chosen(definitions: Chunk[Definition], copies: Chunk[Location.Dependency])
 
-  def handler(workspaces: Workspaces, dependencies: DependencyIndex, fetcher: ArtifactFetcher)(using
+  def handler(
+      workspaces: Workspaces,
+      dependencies: DependencyIndex,
+      fetcher: ArtifactFetcher,
+      finder: ArtifactFinder
+  )(using
       Frame
   ): McpHandler[Input, ToolOutcome, Nothing] =
     McpHandler.toolRaw[Input](
@@ -28,7 +33,7 @@ private[server] object GetSource:
     ): input =>
       input.artifact match
         case Present(artifact) =>
-          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, dependencies, input))
+          Progress.run(s"Fetching $artifact")(_ => inArtifact(artifact, fetcher, finder, dependencies, input))
         case Absent =>
           Kyo
             .foreach(input.workspaces)(nameOrPath => workspaces.find(nameOrPath).map(_.toRight(nameOrPath)))
@@ -40,18 +45,25 @@ private[server] object GetSource:
                 Progress.run(s"Reading ${input.name}")(_ => search(covered, dependencies, input))
 
   /** Reads only from `artifact`'s sources jar, waiting for its index. */
-  def inArtifact(artifact: String, fetcher: ArtifactFetcher, dependencies: DependencyIndex, input: Input)(using
+  def inArtifact(
+      artifact: String,
+      fetcher: ArtifactFetcher,
+      finder: ArtifactFinder,
+      dependencies: DependencyIndex,
+      input: Input
+  )(using
       Frame
   ): ToolOutcome < Async =
     val combined = Chunk("module" -> input.module.nonEmpty, "workspaces" -> input.workspaces.nonEmpty)
       .collect { case (name, true) => name }
     ArtifactSources
-      .named(artifact, combined, fetcher, dependencies, input.name)
+      .named(artifact, combined, fetcher, finder, dependencies, input.name)
       .map:
         case Left(problem)      => ToolOutcome.error(problem)
         case Right(definitions) =>
           val found = DependencyMatches.Found(definitions, pending = 0)
           reply(indexes = Chunk.empty, classpaths = Chunk.empty, found, input)
+  end inArtifact
 
   /** Reads from `covered` and their sources jars, without waiting for jars still indexing. */
   def search(covered: Chunk[Workspace], dependencies: DependencyIndex, input: Input)(using

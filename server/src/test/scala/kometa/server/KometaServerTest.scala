@@ -57,7 +57,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(input)(serve(Chunk(repository))))
     yield assert(output.stdOut.linesIterator.exists(_.contains(""""id":2""")), output.toString)
 
-  "lists the tools with their arguments, find-symbol, inspect, get-source, search-text and list-modules as read-only" in:
+  "lists the tools with their arguments, find-symbol, inspect, get-source, search-text, find-artifact and list-modules as read-only" in:
     val input = Chunk(initialize, initialized, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
     for
       repository <- gitRepository
@@ -122,6 +122,14 @@ class KometaServerTest extends Test[Any]:
               "artifact" -> optionalString
             ),
             required = Chunk("pattern")
+          ),
+          annotations = Annotations(readOnlyHint = true)
+        ),
+        ListedTool(
+          name = "find-artifact",
+          inputSchema = InputSchema(
+            Map("query" -> Property("string"), "module" -> optionalString, "workspace" -> optionalString),
+            required = Chunk("query")
           ),
           annotations = Annotations(readOnlyHint = true)
         ),
@@ -294,6 +302,21 @@ class KometaServerTest extends Test[Any]:
       val expected =
         ToolResult(Chunk(TextContent("text", "artifact can't be combined with workspaces.")), isError = true)
       assert(results.forall(_ == Result.succeed(expected)), results.toString)
+
+  "find-artifact answers a rejected query with an error" in:
+    for
+      repository <- gitRepository
+      (output, _) <- Console.withOut(
+        Console.withIn(toolCall("find-artifact", """{"query":"org.typelevel:::cats-core"}"""))(serve(Chunk(repository)))
+      )
+    yield
+      val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
+      assert(
+        result.exists(reply =>
+          reply.isError && reply.content.exists(_.text.startsWith("Bad query: org.typelevel:::cats-core."))
+        ),
+        s"$result\n$output"
+      )
 
   "find-symbol searches every workspace by default" in:
     for
