@@ -69,6 +69,12 @@ object DependencyIndex:
   /** Copies of one definition in several jars, as in two versions of one artifact, share a key. */
   def copyKey(definition: Definition): CopyKey = (definition.name, definition.kind, definition.signature)
 
+  /** `found` ranked like `Search`, keeping the best `limit` definitions with all their copies. */
+  private[server] def best(found: Chunk[Definition], query: String, kinds: Set[Kind], limit: Int): Chunk[Definition] =
+    val ranked = Search(found, query, kinds, limit = Int.MaxValue)
+    val kept = ranked.map(copyKey).distinct.take(limit).toSet
+    ranked.filter(definition => kept.contains(copyKey(definition)))
+
   /** How indexing a jar ended. */
   private enum Outcome derives CanEqual:
     /** The store has its index, unless the jar changed meanwhile. */
@@ -79,6 +85,16 @@ object DependencyIndex:
 
     /** The DB couldn't check or store its index. */
     case Unstored(problem: DependenciesUnavailable)
+
+  /** A jar's state before reading the store. */
+  private enum Status:
+    /** It can't be read, so it has no definitions. */
+    case Unreadable
+
+    case Indexing(done: Fiber.Promise[Outcome, Any])
+
+    /** The store may have its index at `stamp`. If not, the lookup fails with `problem`, or starts indexing. */
+    case Readable(stamp: PathStat, problem: Maybe[DependenciesUnavailable])
 
   /** Some of a jar's definitions, Absent unless the store has its index at the stamp. */
   private type Read = (SourcesJar, PathStat) => Maybe[Chunk[Definition]] < (Async & Abort[SqlException])
@@ -175,16 +191,25 @@ object DependencyIndex:
     ): DependencyMatches < Async =
       available:
         Kyo
-          .foreach(jars): jar =>
-            lookup(jar, failed = Chunk.empty)(store.matching(jar, _, query, kinds)).map(_.fold(_ => Absent, Present(_)))
-          .map(found =>
-            DependencyMatches.Found(best(found.flatten.flatten, query, kinds, limit), found.count(_.isEmpty))
-          )
+          .foreach(jars)(status)
+          .map: statuses =>
+            val readable = jars.zip(statuses).collect { case (jar, status: Status.Readable) => (jar, status) }
+            val indexing = statuses.count:
+              case Status.Indexing(_) => true
+              case _                  => false
+            usable(store.search(readable.map((jar, status) => (jar, status.stamp)), query, kinds, limit))
+              .map(reads =>
+                Kyo.foreach(readable.zip(reads)) { case ((jar, status), read) => stored(jar, status)(read) }
+              )
+              .map: results =>
+                val found = results.collect { case Right(definitions) => definitions }.flatten
+                DependencyMatches.Found(best(found, query, kinds, limit), indexing + results.count(_.isLeft))
 
     def awaitSearch(jar: SourcesJar, query: String, kinds: Set[Kind], limit: Int)(using
         Frame
     ): Chunk[Definition] < (Async & Abort[DependenciesUnavailable]) =
-      awaited(jar)(store.matching(_, _, query, kinds)).map(best(_, query, kinds, limit))
+      awaited(jar)((jar, stamp) => store.search(Chunk((jar, stamp)), query, kinds, limit).map(_.headMaybe.flatten))
+        .map(best(_, query, kinds, limit))
 
     def namedAt(jars: Chunk[SourcesJar], name: String)(using Frame): Named < Async =
       Abort.recover[DependenciesUnavailable](problem =>
@@ -255,12 +280,6 @@ object DependencyIndex:
     ): DependencyMatches < Async =
       Abort.recover[DependenciesUnavailable](DependencyMatches.Unavailable(_))(found)
 
-    /** `found` ranked like `Search`, keeping the best `limit` definitions with all their copies. */
-    private def best(found: Chunk[Definition], query: String, kinds: Set[Kind], limit: Int): Chunk[Definition] =
-      val ranked = Search(found, query, kinds, limit = Int.MaxValue)
-      val kept = ranked.map(copyKey).distinct.take(limit).toSet
-      ranked.filter(definition => kept.contains(copyKey(definition)))
-
     private def namedIn(jar: SourcesJar, stamp: PathStat, name: String)(using
         Frame
     ): Maybe[Chunk[Definition]] < (Async & Abort[SqlException]) =
@@ -273,35 +292,46 @@ object DependencyIndex:
     private def lookup[A](jar: SourcesJar, failed: A)(
         read: PathStat => Maybe[A] < (Async & Abort[SqlException])
     )(using Frame): Either[Fiber.Promise[Outcome, Any], A] < (Async & Abort[DependenciesUnavailable]) =
+      status(jar).map:
+        case Status.Unreadable       => Right(failed)
+        case Status.Indexing(done)   => Left(done)
+        case status: Status.Readable => usable(read(status.stamp)).map(stored(jar, status))
+
+    /** `jar`'s current stamp and indexing state. */
+    private def status(jar: SourcesJar)(using Frame): Status < Async =
       Abort.recover[FileSystemException](error =>
-        Log.warn(s"Could not read ${jar.path}: ${error.getMessage}").andThen(Right(failed))
+        Log.warn(s"Could not read ${jar.path}: ${error.getMessage}").andThen(Status.Unreadable)
       ):
         Path
           .runReadOnly(jar.path.stat)
           .map: stamp =>
-            def stored(
-                missing: => Either[Fiber.Promise[Outcome, Any], A] < (Async & Abort[DependenciesUnavailable])
-            ): Either[Fiber.Promise[Outcome, Any], A] < (Async & Abort[DependenciesUnavailable]) =
-              usable(read(stamp)).map:
-                case Present(found) => Right(found)
-                case Absent         => missing
-            def indexing: Either[Fiber.Promise[Outcome, Any], A] < (Async & Abort[DependenciesUnavailable]) =
-              // Cancellation before linking the promise would leave it pending forever.
-              stored(Async.uninterruptible(start(jar, stamp)).map(entry => Left(entry.done)))
             entries.get
               .map(entry(_, jar, stamp))
               .map:
-                case None        => indexing
+                case None        => Status.Readable(stamp, problem = Absent)
                 case Some(found) =>
                   found.done.done.map: finished =>
-                    if !finished then Left(found.done)
+                    if !finished then Status.Indexing(found.done)
                     else
                       found.done.get.map:
-                        case Outcome.Failed                                                  => Right(failed)
+                        case Outcome.Failed                                                  => Status.Unreadable
                         case Outcome.Unstored(problem) if problem.recovery != Recovery.Retry =>
-                          stored(Abort.fail(problem))
-                        case _ => indexing
-    end lookup
+                          Status.Readable(stamp, Present(problem))
+                        case _ => Status.Readable(stamp, problem = Absent)
+
+    /** `found`, read from the store for `jar` at `status`. When Absent, Left with the indexing that stores it, started
+      * unless running, or `status.problem`.
+      */
+    private def stored[A](jar: SourcesJar, status: Status.Readable)(found: Maybe[A])(using
+        Frame
+    ): Either[Fiber.Promise[Outcome, Any], A] < (Async & Abort[DependenciesUnavailable]) =
+      found match
+        case Present(found) => Right(found)
+        case Absent         =>
+          status.problem match
+            case Present(problem) => Abort.fail(problem)
+            // Cancellation before linking the promise would leave it pending forever.
+            case Absent => Async.uninterruptible(start(jar, status.stamp)).map(entry => Left(entry.done))
 
     /** Starts indexing `jar` unless another call started it first. */
     private def start(jar: SourcesJar, stamp: PathStat)(using Frame): Entry < Sync =
