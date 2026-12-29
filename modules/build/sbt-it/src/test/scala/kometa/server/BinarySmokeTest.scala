@@ -65,8 +65,9 @@ class BinarySmokeTest extends Test[Any]:
       tools <- client.listTools()
       compiled <- call(client, "compile", BuildToolInput(scope = "all"))
       found <- call(client, "find-symbol", FindSymbolInput("Greeter"))
-      inspected <- call(client, "inspect", InspectInput("smoke.Greeter"))
       functor <- Async.timeout(5.minutes)(untilFound(client, FindSymbolInput("Functor", kinds = Chunk("trait"))))
+      // After Functor: the background fetch sets the classpaths inspect needs before it indexes the jars.
+      inspected <- call(client, "inspect", InspectInput("smoke.Greeter"))
       searched <- call(client, "search-text", SearchTextInput("trait Functor\\["))
     yield
       val greeter = workspace / "src" / "main" / "scala" / "Greeter.scala"
