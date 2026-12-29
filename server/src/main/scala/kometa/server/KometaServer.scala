@@ -57,7 +57,7 @@ object KometaServer:
         ListModules.handler(workspaces),
         Compile.handler(workspaces),
         Test.handler(workspaces),
-        ImportBuild.handler(workspaces),
+        ReloadBuild.handler(workspaces),
         RunCommand.handler(workspaces),
         Format.handler(workspaces)
       )

@@ -195,7 +195,7 @@ class FindArtifactTest extends Test[Any]:
       outcome <- inRepository(repository, input, finder, Chunk.empty, Chunk.empty, start = _ => Kyo.unit)
     yield assert(!outcome.isError && text(outcome) == "org.typelevel:cats-core_2.13:2.13.0", text(outcome))
 
-  "a module sbt lists but the loaded build sources lack suggests import-build".ignoredOnNativeMac in:
+  "a module sbt lists but the loaded build sources lack suggests reload-build".ignoredOnNativeMac in:
     def target(name: String): String =
       s"""{"id":{"uri":"file:/work/#$name/Compile"},"displayName":"$name","tags":[],"languageIds":["scala"],
          |"dependencies":[],"capabilities":{},"dataKind":"scala",
@@ -210,7 +210,7 @@ class FindArtifactTest extends Test[Any]:
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       _ <- FakeSbtServer.init(repository, commands)
       outcome <- inRepository(repository, input, FakeFinder(), Chunk.empty, Chunk.empty, start = _ => Kyo.unit)
-    yield assert(outcome.isError && text(outcome).contains("import-build"), text(outcome))
+    yield assert(outcome.isError && text(outcome).contains("reload-build"), text(outcome))
 
   "a name answers the versions the modules use, in any suffix variant, without starting sbt" in:
     val classpaths = Chunk(

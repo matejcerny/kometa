@@ -1,0 +1,205 @@
+/* Terminal demo in the speed section. */
+
+.terminal-demo {
+  max-width: 64rem;
+  margin: clamp(2.5rem, 5vw, 3.5rem) auto 0;
+}
+
+.terminal {
+  overflow: hidden;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.4),
+    0 24px 80px -32px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.terminal__bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 0.375rem 0 1rem;
+  border-bottom: 1px solid var(--border);
+  background: rgb(255 255 255 / 0.03);
+}
+
+.terminal__lights {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.terminal__lights span {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.14);
+}
+
+.terminal__title {
+  color: var(--code-muted);
+  font: 500 0.8125rem/1 var(--font-sans);
+}
+
+.terminal__replay {
+  display: inline-flex;
+  justify-self: end;
+  align-items: center;
+  gap: 0.4rem;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 0.25rem);
+  background: rgb(255 255 255 / 0.05);
+  color: var(--text-soft);
+  font: 500 0.8125rem/1 var(--font-sans);
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, background-color 0.2s;
+}
+
+.terminal__replay[hidden] {
+  display: none;
+}
+
+.terminal__replay:hover {
+  border-color: var(--border-strong);
+  background: rgb(255 255 255 / 0.09);
+  color: var(--text);
+}
+
+.terminal__replay-icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.terminal__screen {
+  display: grid;
+  gap: 1.75rem;
+  padding: clamp(1rem, 3vw, 1.5rem) clamp(1rem, 3vw, 1.75rem) clamp(1.25rem, 3vw, 1.75rem);
+  color: var(--code-text);
+  font-family: var(--font-mono);
+  font-size: clamp(0.75rem, 0.7rem + 0.2vw, 0.8125rem);
+  line-height: 1.65;
+}
+
+.terminal__exchange {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.terminal__prompt,
+.terminal__call {
+  display: flex;
+  gap: 0.75ch;
+}
+
+.terminal__prompt {
+  margin-inline: -0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: calc(var(--radius) - 0.25rem);
+  background: rgb(255 255 255 / 0.045);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.terminal__glyph {
+  color: var(--accent);
+}
+
+.terminal__status {
+  flex-shrink: 0;
+  width: 1ch;
+  color: var(--accent);
+}
+
+.terminal__call.is-working .terminal__status {
+  color: var(--accent-hot);
+}
+
+.terminal__server {
+  color: var(--accent-hot);
+}
+
+.terminal__tool {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.terminal__output {
+  margin: -0.25rem 0 0 0.45ch;
+  padding: 0.125rem 0 0.125rem calc(1.3ch - 1px);
+  overflow-x: auto;
+  border-left: 1px solid var(--border-strong);
+  font: inherit;
+  scrollbar-width: thin;
+}
+
+.terminal__output code {
+  font: inherit;
+}
+
+.terminal__dim {
+  color: var(--code-muted);
+}
+
+.terminal__answer {
+  max-width: 84ch;
+  padding-left: 1.75ch;
+  color: var(--text-soft);
+}
+
+.terminal__answer code {
+  color: var(--text);
+  font: inherit;
+}
+
+.terminal__nowrap {
+  white-space: nowrap;
+}
+
+.terminal-demo__caption {
+  margin-top: 1rem;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  text-align: center;
+}
+
+.terminal-demo__caption code {
+  color: var(--text-soft);
+}
+
+/* Player states, set only by terminal.js. */
+
+.terminal [data-step].is-pending {
+  opacity: 0;
+}
+
+.terminal__untyped {
+  color: transparent;
+}
+
+.terminal__caret {
+  display: none;
+}
+
+.is-typing .terminal__caret {
+  display: inline-block;
+  width: 0.6em;
+  height: 1.2em;
+  margin-right: -0.6em;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: terminal-blink 1s steps(1) infinite;
+}
+
+@keyframes terminal-blink {
+  50% {
+    opacity: 0;
+  }
+}

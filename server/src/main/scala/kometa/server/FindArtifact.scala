@@ -105,7 +105,7 @@ private[server] object FindArtifact:
               build
                 .flatMap(sources => Maybe.fromOption(sources.modules.find(_.module == module.id)))
                 .map(found => suffixOf(module, found.scalaVersion, jars))
-                .toRight(s"The build Kometa loaded lacks $name. Run import-build, then try again.")
+                .toRight(s"The build Kometa loaded lacks $name. Run reload-build, then try again.")
 
   /** sbt 2 plugins end with `_sbt2_3`, sbt 1 plugins with `_2.12_1.0`. */
   private def sbtPlugin(workspace: Path)(using Frame): Suffix < Sync =

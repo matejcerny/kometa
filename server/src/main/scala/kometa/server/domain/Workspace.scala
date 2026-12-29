@@ -5,7 +5,7 @@ import kometa.{ CommandRunning, Compilation, Formatting, ModuleListing, Reloadin
 import kyo.*
 
 /** `name` is the folder name, unique among the workspaces. `listing` answers list-modules, `compilation` the compile
-  * tool, `testing` the test tool, `reloading` import-build, `commandRunning` run-command, `formatting` format.
+  * tool, `testing` the test tool, `reloading` reload-build, `commandRunning` run-command, `formatting` format.
   * `sourcesJars` and `classpaths` are the build's, as last saved until sbt lists them. `buildSources` are its modules'
   * sources, once sbt lists them. `savedSources` are those its last load saved, for inspect only.
   */

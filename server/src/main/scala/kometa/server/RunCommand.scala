@@ -48,6 +48,6 @@ private[server] object RunCommand:
       case name if name.startsWith("~")            => Present(s"$command: watch mode never finishes.")
       case name @ ("exit" | "shutdown" | "reboot") => Present(s"$name would stop the workspace's sbt.")
       case name @ ("set" | "session") => Present(s"$name would change the sbt session, which the user shares.")
-      case "reload"                   => Present("reload: use import-build instead.")
+      case "reload"                   => Present("reload: use reload-build instead.")
       case _                          => Absent
 end RunCommand

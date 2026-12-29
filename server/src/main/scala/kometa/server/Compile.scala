@@ -126,7 +126,7 @@ private[server] object Compile:
     val compilable = modules.flatMap: selected =>
       selected
         .find(_.isSbtBuild)
-        .map(build => s"${build.name} is the sbt build; import-build compiles it.")
+        .map(build => s"${build.name} is the sbt build; reload-build compiles it.")
         .toLeft(selected)
     compilable match
       case Right(selected) =>
