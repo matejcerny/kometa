@@ -18,25 +18,93 @@ import kyo.Path.PathStat
 
 /** Jars' complete indexes in a SQLite file every Kometa process shares, one per jar path and outline version. */
 final class IndexStore private (client: SqlClient, outlineVersion: OutlineVersion, writing: Meter):
-  import IndexStore.{ IndexedRow, Row }
+  import IndexStore.{ Found, IndexedRow, Requested, Row }
 
   /** Whether `jar` is indexed at `stamp`, even with no definitions. */
   def has(jar: Path, stamp: PathStat)(using Frame): Boolean < (Async & Abort[SqlException]) =
     DB.run(client)(indexed(jar, stamp))
 
-  /** `jar`'s definitions in outline order that `Search` matches on `query` and `kinds`. Absent unless `jar` is indexed
-    * at `stamp`.
+  /** Each of `jars`' definitions in outline order that `DependencyIndex.best` keeps for `query`, `kinds` and `limit`,
+    * in `jars` order. Absent for a jar unless it's indexed at its stamp.
     */
-  def matching(jar: SourcesJar, stamp: PathStat, query: String, kinds: Set[Kind])(using
+  def search(jars: Chunk[(SourcesJar, PathStat)], query: String, kinds: Set[Kind], limit: Int)(using
       Frame
-  ): Maybe[Chunk[Definition]] < (Async & Abort[SqlException]) =
+  ): Chunk[Maybe[Chunk[Definition]]] < (Async & Abort[SqlException]) =
+    val requested =
+      Json.encode(jars.map((jar, stamp) => Requested(jar.path.toString, stamp.sizeBytes, stamp.lastModifiedMs)))
+    // SQLite reads a negative limit as none.
+    val nonNegativeLimit = limit.max(0)
+    val matched = matches(query, kinds)
+    val ranked = rank(query)
+    val copies = rows(sql"(name, kind, signature) IN kept")
+    // One JSON value, since the driver reads each column value slowly. `json` nests the rows instead of quoting them.
+    // A jar's best rows hold its best copy keys unless they repeat one. Grouping every jar's matches is slower.
+    val selected = DB.run(client):
+      sql"""WITH indexed AS MATERIALIZED (
+              SELECT requested.key AS position, jar.id AS id
+              FROM json_each($requested) AS requested
+              JOIN jar ON jar.path = requested.value ->> 'path' AND jar.outline_version = ${outlineVersion.value}
+              AND jar.size_bytes = requested.value ->> 'sizeBytes'
+              AND jar.modified_ms = requested.value ->> 'modifiedMs'
+            ),
+            best_rows AS MATERIALIZED (
+              SELECT indexed.position, indexed.id AS jar, name, kind, signature, ordinal, $ranked AS rank
+              FROM indexed CROSS JOIN definition ON definition.jar = indexed.id AND ordinal IN (
+                SELECT ordinal FROM definition WHERE jar = indexed.id AND $matched
+                ORDER BY $ranked, ordinal LIMIT $nonNegativeLimit
+              )
+            ),
+            repeating AS (
+              SELECT DISTINCT position, jar FROM best_rows GROUP BY jar, name, kind, signature HAVING count(*) > 1
+            ),
+            first_copies AS (
+              SELECT repeating.position, repeating.jar, name, kind, signature, ordinal, $ranked AS rank
+              FROM repeating CROSS JOIN definition ON definition.jar = repeating.jar AND ordinal IN (
+                SELECT min(ordinal) FROM definition WHERE jar = repeating.jar AND $matched
+                GROUP BY name, kind, signature ORDER BY min($ranked), min(ordinal) LIMIT $nonNegativeLimit
+              )
+            ),
+            kept AS (
+              SELECT name, kind, signature FROM (SELECT * FROM best_rows UNION ALL SELECT * FROM first_copies)
+              GROUP BY name, kind, signature ORDER BY min(rank), min((position << 32) | ordinal) LIMIT $nonNegativeLimit
+            )
+            SELECT json_group_array(json_object('position', jar.position, 'rows', json(($copies))))
+            FROM indexed AS jar"""
+        .as[String]
+        .run
+    selected
+      .map(texts => decoded[Chunk[Found]](texts.headMaybe.getOrElse("[]")))
+      .map: found =>
+        val byPosition = found.map(indexed => indexed.position -> indexed.rows).toMap
+        jars.zipWithIndex.map:
+          case ((jar, _), position) => Maybe.fromOption(byPosition.get(position)).map(_.map(definition(jar, _)))
+  end search
+
+  /** `Search`'s order of the dependency definitions that `matches` keeps for `query`, best first. */
+  private def rank(query: String): Sql.Fragment[Any] =
     val needle = query.toLowerCase(Locale.ROOT)
-    filtered(
-      jar,
-      stamp,
-      sql"""(instr(lower_simple_name, $needle) > 0 OR instr(lower_name, $needle) = 1)
-            AND ${ofKinds(if kinds.isEmpty then Kind.values.toSet else kinds)}"""
-    )
+    // Lowercasing changes the length of `İ` only.
+    val simpleName =
+      sql"""CASE WHEN instr(name, 'İ') = 0 THEN substr(name, length(name) - length(lower_simple_name) + 1)
+            ELSE substr(name, length(rtrim(name, replace(name, '.', ''))) + 1) END"""
+    val caseRank =
+      sql"""CASE WHEN $simpleName = $query OR name = $query THEN 0
+            WHEN instr($simpleName, $query) = 1 OR instr(name, $query) = 1 THEN 1
+            WHEN instr($simpleName, $query) > 0 THEN 2 END"""
+    // Matching case means the same rank as ignoring it, as in `Search`.
+    sql"""CASE
+            WHEN lower_simple_name = $needle OR lower_name = $needle THEN CASE $caseRank WHEN 0 THEN 0 ELSE 1 END
+            WHEN instr(lower_simple_name, $needle) = 1 OR instr(lower_name, $needle) = 1 THEN
+              CASE $caseRank WHEN 1 THEN 2 ELSE 3 END
+            ELSE CASE $caseRank WHEN 2 THEN 4 ELSE 5 END
+          END"""
+  end rank
+
+  /** Definitions that `Search` matches on `query` and `kinds`. */
+  private def matches(query: String, kinds: Set[Kind]): Sql.Fragment[Any] =
+    val needle = query.toLowerCase(Locale.ROOT)
+    sql"""(instr(lower_simple_name, $needle) > 0 OR instr(lower_name, $needle) = 1)
+          AND ${ofKinds(if kinds.isEmpty then Kind.values.toSet else kinds)}"""
 
   /** `jar`'s definitions in outline order that are in `entries`, so no other entry's rows are read. Absent unless `jar`
     * is indexed at `stamp`.
@@ -80,13 +148,7 @@ final class IndexStore private (client: SqlClient, outlineVersion: OutlineVersio
   ): Maybe[Chunk[Definition]] < (Async & Abort[SqlException]) =
     // One JSON value per jar, since the driver reads each column value slowly.
     val selected = DB.run(client):
-      sql"""SELECT (
-              SELECT json_group_array(json_object(
-                'name', name, 'kind', kind, 'entry', entry, 'line', line, 'firstLine', first_line,
-                'lastLine', last_line, 'signature', signature
-              ) ORDER BY ordinal)
-              FROM definition WHERE definition.jar = jar.id AND $filter
-            )
+      sql"""SELECT (${rows(filter)})
             FROM jar WHERE path = ${jar.path.toString} AND outline_version = ${outlineVersion.value}
             AND size_bytes = ${stamp.sizeBytes} AND modified_ms = ${stamp.lastModifiedMs}"""
         .as[String]
@@ -95,14 +157,24 @@ final class IndexStore private (client: SqlClient, outlineVersion: OutlineVersio
       .map(_.headMaybe)
       .map:
         case Absent        => Absent
-        case Present(text) =>
-          Json
-            .decode[Chunk[Row]](text, maxCollectionSize = Int.MaxValue)
-            .foldError(
-              rows => Present(rows.map(definition(jar, _))),
-              error => Abort.fail(SqlDecodeJsonException(text.take(100), error.failureOrPanic))
-            )
+        case Present(text) => decoded[Chunk[Row]](text).map(rows => Present(rows.map(definition(jar, _))))
   end filtered
+
+  /** A JSON array of the `Row`s of `jar.id` that `filter` keeps, in outline order. */
+  private def rows(filter: Sql.Fragment[Any]): Sql.Fragment[Any] =
+    sql"""SELECT json_group_array(json_object(
+            'name', name, 'kind', kind, 'entry', entry, 'line', line, 'firstLine', first_line,
+            'lastLine', last_line, 'signature', signature
+          ) ORDER BY ordinal)
+          FROM definition WHERE definition.jar = jar.id AND $filter"""
+
+  private def decoded[A: Schema](text: String)(using Frame): A < Abort[SqlException] =
+    Json
+      .decode[A](text, maxCollectionSize = Int.MaxValue)
+      .foldError(
+        Kyo.lift(_),
+        error => Abort.fail(SqlDecodeJsonException(text.take(100), error.failureOrPanic))
+      )
 
   /** Stores `definitions`, outlined from `jar` at `stamp`, as its complete index. Skipped when `jar` is indexed at
     * `stamp` already, or is no longer at `stamp`, so an older outline never replaces a newer one.
@@ -192,6 +264,12 @@ object IndexStore:
   ) derives Schema
 
   final private case class IndexedRow(row: Row, lowerName: String, lowerSimpleName: String)
+
+  /** A jar to search at its stamp. */
+  final private case class Requested(path: String, sizeBytes: Long, modifiedMs: Long) derives Schema
+
+  /** The rows found in the requested jar at `position`, which is indexed at its stamp. */
+  final private case class Found(position: Int, rows: Chunk[Row]) derives Schema
 
   private val schema = Chunk(
     """CREATE TABLE IF NOT EXISTS jar (
