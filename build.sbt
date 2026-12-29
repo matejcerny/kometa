@@ -1,14 +1,16 @@
 import Dependencies.*
 import Versions.scala3
 
+import scala.util.Properties
+
 ThisBuild / organization := "io.github.matejcerny"
-ThisBuild / homepage := Some(url("https://github.com/matejcerny/kometa"))
+ThisBuild / homepage := Some(uri("https://github.com/matejcerny/kometa"))
 ThisBuild / licenses := List(License.MIT)
 ThisBuild / scmInfo := Some(
-  ScmInfo(url("https://github.com/matejcerny/kometa"), "scm:git:https://github.com/matejcerny/kometa.git")
+  ScmInfo(uri("https://github.com/matejcerny/kometa"), "scm:git:https://github.com/matejcerny/kometa.git")
 )
 ThisBuild / developers := List(
-  Developer("matejcerny", "Matej Cerny", "cerny.matej@gmail.com", url("https://github.com/matejcerny"))
+  Developer("matejcerny", "Matej Cerny", "cerny.matej@gmail.com", uri("https://github.com/matejcerny"))
 )
 ThisBuild / scalaVersion := scala3
 ThisBuild / scalacOptions ++= Seq(
@@ -245,6 +247,9 @@ lazy val server = (projectMatrix in file("server"))
         GraalVMNativeImage / name := "kometa",
         // GraalVM's default CPU targets exclude older x64 and arm64 machines.
         graalVMNativeImageOptions += "-march=compatibility",
+        // kyo's libkyo_sqlite.so uses libm without linking it, so its dlopen needs libm loaded.
+        graalVMNativeImageOptions ++= Seq("-H:NativeLinkerOption=-Wl,--push-state,--no-as-needed,-lm,--pop-state")
+          .filter(_ => Properties.isLinux),
         thirdPartyNotices := Def.uncached(
           ThirdPartyNotices.write(
             update.value,

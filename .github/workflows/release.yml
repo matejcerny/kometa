@@ -71,10 +71,6 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 20
         run: sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
-      - name: Diagnose, smoke-test the binary on the host
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        run: sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
       # The oldest glibc the README supports.
       - name: Smoke-test the binary on glibc 2.34
         if: runner.os == 'Linux'
@@ -85,20 +81,10 @@ jobs:
           RUN dnf install -y git-core
           EOF
           # As the checkout's owner: git refuses repositories owned by another user.
-          mkdir -p "$RUNNER_TEMP/kyo-ffi"
           docker run --rm --user "$(id -u):$(id -g)" \
-            --volume "$RUNNER_TEMP/kyo-ffi:/tmp/kyo-ffi" --volume "$HOME:$HOME" --volume "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE" --workdir "$PWD" \
+            --volume "$HOME:$HOME" --volume "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE" --workdir "$PWD" \
             --env HOME --env PATH --env JAVA_HOME --env KOMETA_BINARY --env _JAVA_OPTIONS \
             glibc-2.34 sbt --server 'buildSbtIt/testOnly kometa.server.BinarySmokeTest'
-      - name: Diagnose the failed library load
-        if: failure() && runner.os == 'Linux'
-        run: |
-          for library in "$RUNNER_TEMP"/kyo-ffi/*.so; do
-            ls -l "$library"
-            ldd "$library" || true
-            objdump -T "$library" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
-            python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$library" || true
-          done
       - run: gzip -9 -c "$KOMETA_BINARY" > 'kometa-${{ matrix.platform }}.gz'
       - uses: actions/upload-artifact@v7
         with:
