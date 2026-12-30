@@ -30,6 +30,31 @@ class IndexStoreTest extends Test[Any]:
       bySecond <- allDefinitions(second, jar, stamp)
     yield assert(byFirst == Present(definitions) && bySecond == Present(definitions), s"$byFirst $bySecond")
 
+  "a published jar's quotes, parameter markers and control characters read back unchanged" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-store"))
+      store <- IndexStore.init(folder / "index.db", version)
+      jar <- write("cats/effect/IO.scala" -> "class IO\n")
+      stamp <- stat(jar)
+      signature = Signature("def it's(char: Char = '\\'', text: String = \"''\", any: Option[?] = ?1 :a $a @a\u0000)")
+      definitions = outline(jar, names = "cats.effect.IO's").map(_.copy(signature = signature))
+      _ <- store.publish(jar.path, stamp, definitions)
+      found <- allDefinitions(store, jar, stamp)
+    yield assert(found == Present(definitions), s"$found")
+
+  "a failed publish of a big jar reports only the start of its SQL" in:
+    for
+      folder <- Path.run(Path.tempDir("kometa-store"))
+      store <- IndexStore.init(folder / "index.db", version)
+      other <- SqlClient.init(s"sqlite://${folder / "index.db"}")
+      _ <- DB.run(other)(DB.executeRaw("DROP TABLE definition"))
+      jar <- write("big/Big.scala" -> "class Big\n")
+      stamp <- stat(jar)
+      result <- Abort.run[SqlException](store.publish(jar.path, stamp, outline(jar, names = bigNames*)))
+    yield
+      val message = result.failure.fold("")(_.getMessage)
+      assert(message.contains("no such table") && message.length < 2_000, message.take(2_000))
+
   "a jar with no definitions is indexed once published" in:
     for
       folder <- Path.run(Path.tempDir("kometa-store"))
