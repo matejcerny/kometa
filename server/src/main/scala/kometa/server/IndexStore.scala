@@ -213,19 +213,44 @@ final class IndexStore private (client: SqlClient, outlineVersion: OutlineVersio
   private def replace(jar: Path, stamp: PathStat, rows: String)(using Frame): Unit < (DB & Abort[SqlException]) =
     val path = jar.toString
     val version = outlineVersion.value
+    // Inlined, since the driver copies a bound value byte by byte, and SQL text in bulk.
+    val insertDefinitions =
+      sql"""INSERT INTO definition (jar, ordinal, name, lower_name, lower_simple_name, kind, entry, line,
+              first_line, last_line, signature)
+            SELECT jar.id, key, value ->> '$$.row.name', value ->> 'lowerName', value ->> 'lowerSimpleName',
+              value ->> '$$.row.kind', value ->> '$$.row.entry', value ->> '$$.row.line',
+              value ->> '$$.row.firstLine', value ->> '$$.row.lastLine', value ->> '$$.row.signature'
+            FROM jar, json_each(${literal(rows)})
+            WHERE jar.path = $path AND jar.outline_version = $version""".execute
     for
       _ <- sql"DELETE FROM jar WHERE path = $path AND outline_version = $version".execute
       _ <- sql"""INSERT INTO jar (path, outline_version, size_bytes, modified_ms)
                  VALUES ($path, $version, ${stamp.sizeBytes}, ${stamp.lastModifiedMs})""".execute
-      // One bound value per jar, since the driver binds each value slowly.
-      _ <- sql"""INSERT INTO definition (jar, ordinal, name, lower_name, lower_simple_name, kind, entry, line,
-                   first_line, last_line, signature)
-                 SELECT jar.id, key, value ->> '$$.row.name', value ->> 'lowerName', value ->> 'lowerSimpleName',
-                   value ->> '$$.row.kind', value ->> '$$.row.entry', value ->> '$$.row.line',
-                   value ->> '$$.row.firstLine', value ->> '$$.row.lastLine', value ->> '$$.row.signature'
-                 FROM jar, json_each($rows) WHERE jar.path = $path AND jar.outline_version = $version""".execute
+      _ <- Abort.recover[SqlException](error => Abort.fail(withShortSql(error)))(insertDefinitions)
     yield ()
   end replace
+
+  /** `error` with only the start of its SQL, which may inline megabytes of rows. */
+  private def withShortSql(error: SqlException)(using Frame): SqlException =
+    error match
+      case server: SqlServerException =>
+        SqlServerException(
+          server.sqlState,
+          server.severity,
+          server.serverMessage,
+          server.detail,
+          server.hint,
+          server.position,
+          server.extra,
+          server.sqlText.map(_.take(KyoException.maxMessageLength)),
+          server.paramCount,
+          server.connectionId
+        )
+      case other => other
+
+  /** `text` as an SQL string literal. */
+  private def literal(text: String): Sql.Fragment[Any] =
+    Sql.Fragment.lit(s"'${text.replace("'", "''")}'")
 
   private def definition(jar: SourcesJar, row: Row): Definition =
     val location = Location.Dependency(jar.path, jar.artifact, jar.version, JarEntry(row.entry))
