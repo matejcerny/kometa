@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Kometa social preview</title>
+    <style>
+      :root {
+        --bg: #07060a;
+        --text: #f4f1ec;
+        --muted: #8f8a97;
+        --accent: #ff7a1f;
+        --accent-hot: #ffcf4d;
+        --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      }
+      * { box-sizing: border-box; margin: 0; }
+      html, body { width: 1200px; height: 630px; overflow: hidden; }
+      body {
+        display: flex;
+        align-items: center;
+        gap: 48px;
+        padding: 0 64px;
+        background:
+          radial-gradient(ellipse 600px 420px at 18% 50%, rgb(255 122 31 / 0.18), transparent 70%),
+          var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+      }
+      img { width: 320px; height: 320px; flex: none; }
+      h1 { font-size: 50px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; }
+      .muted { display: block; color: var(--muted); }
+      .accent {
+        display: block;
+        background: linear-gradient(90deg, var(--accent) 10%, var(--accent-hot) 95%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      p { margin-top: 28px; font-size: 28px; color: var(--text); opacity: 0.85; }
+      .name { font-size: 34px; font-weight: 700; color: var(--accent); margin-bottom: 20px; letter-spacing: 0.01em; }
+    </style>
+  </head>
+  <body>
+    <img src="images/logo.png" alt="">
+    <div>
+      <div class="name">Kometa</div>
+      <h1>
+        <span class="muted">More than a source index.</span>
+        <span class="muted">Less than an IDE.</span>
+        <span class="accent">Exactly what your agent needs.</span>
+      </h1>
+      <p>An MCP server for Scala and sbt.</p>
+    </div>
+  </body>
+</html>

@@ -20,9 +20,9 @@ class BinarySmokeTest extends Test[Any]:
     "find-symbol",
     "format",
     "get-source",
-    "import-build",
     "inspect",
     "list-modules",
+    "reload-build",
     "run-command",
     "search-text",
     "test"

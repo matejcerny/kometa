@@ -76,7 +76,7 @@ trait Formatting:
   /** Formats every module's sources and the build's `*.sbt` and `project/` files. */
   def formatAll(onProgress: String => Unit < Sync)(using Frame): Formatted < (Async & Abort[BuildFailure])
 
-/** What import-build asks a workspace's build. */
+/** What reload-build asks a workspace's build. */
 trait Reloading:
 
   /** Reloads the build definition; starts sbt instead when none is running. */

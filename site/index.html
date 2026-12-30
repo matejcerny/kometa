@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kometa: an MCP server for Scala and sbt</title>
+    <meta name="description" content="An MCP server for Scala and sbt. Search, inspect, build and test across all your repos.">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#07060a">
+    <link rel="canonical" href="https://matejcerny.github.io/kometa/">
+    <link rel="icon" type="image/png" sizes="32x32" href="images/favicon-32.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="images/apple-touch-icon.png">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Kometa">
+    <meta property="og:title" content="Kometa: an MCP server for Scala and sbt">
+    <meta property="og:description" content="An MCP server for Scala and sbt. Search, inspect, build and test across all your repos.">
+    <meta property="og:url" content="https://matejcerny.github.io/kometa/">
+    <meta property="og:image" content="https://matejcerny.github.io/kometa/images/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Kometa logo with the headline: More than a source index. Less than an IDE. Exactly what your agent needs.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Kometa: an MCP server for Scala and sbt">
+    <meta name="twitter:description" content="An MCP server for Scala and sbt. Search, inspect, build and test across all your repos.">
+    <meta name="twitter:image" content="https://matejcerny.github.io/kometa/images/og-image.png">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="terminal.css">
+    <script src="main.js" defer></script>
+    <script src="terminal.js" defer></script>
+  </head>
+  <body>
+    <header class="hero" id="top">
+      <div class="container hero__inner">
+        <picture class="hero__logo">
+          <source srcset="images/logo.png" media="(prefers-reduced-motion: reduce)">
+          <img src="images/kometa-burning-optimized.webp" width="320" height="320" alt="Kometa logo" fetchpriority="high">
+        </picture>
+
+        <h1 class="hero__title">
+          <span class="hero__line hero__line--muted">More than a source index.</span>
+          <span class="hero__line hero__line--muted">Less than an IDE.</span>
+          <span class="hero__line hero__line--accent text-gradient">Exactly what your agent needs.</span>
+        </h1>
+
+        <p class="hero__lead">
+          <span class="hero__sentence">An MCP server for Scala and sbt.</span>
+          <span class="hero__sentence">Search, inspect, build and test across all your repos.</span>
+        </p>
+
+        <div class="hero__actions">
+          <div class="command">
+            <span class="command__prompt" aria-hidden="true">$</span>
+            <code class="command__text" id="install-command">cs install --contrib kometa</code>
+            <button class="copy-button" type="button" data-copy-target="install-command" hidden>
+              <svg class="copy-button__icon copy-button__icon--copy" viewBox="0 0 16 16" aria-hidden="true">
+                <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75"/>
+                <path d="M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6a1.25 1.25 0 0 0 1.25 1.25h1.75"/>
+              </svg>
+              <svg class="copy-button__icon copy-button__icon--done" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 8.5 6.5 12 13 4.5"/>
+              </svg>
+              <span class="copy-button__label" data-copy-label aria-live="polite">Copy</span>
+            </button>
+          </div>
+
+          <a class="button" href="https://github.com/matejcerny/kometa">
+            <svg class="button__icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>
+            </svg>
+            View on GitHub
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="name-strip" id="name" aria-label="The name">
+        <div class="container name-strip__inner">
+          <p class="wordmark" role="img" aria-label="Kometa">
+            <span class="wordmark__part wordmark__part--key">
+              <span class="wordmark__letters text-gradient">K</span>
+              <span class="wordmark__label">Kyo</span>
+            </span>
+            <span class="wordmark__part">
+              <span class="wordmark__letters">o</span>
+            </span>
+            <span class="wordmark__part wordmark__part--key">
+              <span class="wordmark__letters text-gradient">meta</span>
+              <span class="wordmark__label">Scalameta</span>
+            </span>
+          </p>
+          <p class="name-strip__text">
+            <span class="name-strip__sentence"><strong>K</strong> for Kyo, <strong>meta</strong> for Scalameta.</span>
+            <span class="name-strip__sentence"><em lang="cs">Kometa</em> is also Czech for comet.</span>
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="workspaces" aria-labelledby="workspaces-title">
+        <div class="container split">
+          <div class="split__text reveal">
+            <h2 class="section__title" id="workspaces-title">Every worktree. One connection.</h2>
+            <p class="section__lead">Point Kometa at all your repos and worktrees. Each keeps its own code index and its own sbt. Libraries are indexed once and shared.</p>
+          </div>
+
+          <figure class="flow reveal" role="img" aria-label="Your agent connects once to Kometa. Kometa serves three workspaces, main, feature-a and lib, each with its own code index and sbt. All three share one library index in ~/.cache/kometa/dependencies.db, where cats, kyo and other libraries are indexed once.">
+            <div class="flow__node">
+              <span class="flow__name">Your agent</span>
+              <span class="flow__note">any MCP client</span>
+            </div>
+            <div class="flow__link"><span class="flow__link-label">one connection</span></div>
+            <div class="flow__node flow__node--kometa">
+              <span class="flow__name text-gradient">Kometa</span>
+            </div>
+            <ul class="flow__workspaces">
+              <li class="flow__workspace">
+                <code class="flow__branch">main</code>
+                <span class="flow__chip">code index</span>
+                <span class="flow__chip">sbt</span>
+              </li>
+              <li class="flow__workspace">
+                <code class="flow__branch">feature-a</code>
+                <span class="flow__chip">code index</span>
+                <span class="flow__chip">sbt</span>
+              </li>
+              <li class="flow__workspace">
+                <code class="flow__branch">lib</code>
+                <span class="flow__chip">code index</span>
+                <span class="flow__chip">sbt</span>
+              </li>
+            </ul>
+            <div class="db">
+              <svg class="db__icon" viewBox="0 0 24 24" aria-hidden="true">
+                <ellipse cx="12" cy="5.5" rx="7.5" ry="2.75"/>
+                <path d="M4.5 5.5v13c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75v-13"/>
+                <path d="M4.5 12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75"/>
+              </svg>
+              <code class="db__name">~/.cache/kometa/dependencies.db</code>
+              <span class="db__note">cats, kyo, … indexed once</span>
+            </div>
+          </figure>
+        </div>
+      </section>
+
+      <section class="section" id="speed" aria-labelledby="speed-title">
+        <div class="container">
+          <div class="section__header section__header--center reveal">
+            <h2 class="section__title" id="speed-title">Indexed once. Ready everywhere.</h2>
+            <p class="section__lead">Open a new worktree and its libraries are already indexed. Only your own code is new.</p>
+          </div>
+
+          <!-- Real Kometa output; home directory shortened to ~. -->
+          <figure class="terminal-demo">
+            <div class="terminal" data-terminal>
+              <div class="terminal__bar">
+                <span class="terminal__lights" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="terminal__title">agent session</span>
+                <button class="terminal__replay" type="button" data-terminal-replay hidden>
+                  <svg class="terminal__replay-icon" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M2.75 8a5.25 5.25 0 1 0 1.6-3.77"/>
+                    <path d="M2.5 2.25v3h3"/>
+                  </svg>
+                  Replay
+                </button>
+              </div>
+
+              <div class="terminal__screen">
+                <div class="terminal__exchange">
+                  <p class="terminal__prompt" data-step="type">
+                    <span class="terminal__glyph" aria-hidden="true">›</span>
+                    <span data-type>Show me how kyo's Chunk.map is implemented.</span>
+                  </p>
+                  <p class="terminal__call" data-step="work">
+                    <span class="terminal__status" data-status aria-hidden="true">●</span>
+                    <span><span class="terminal__server">kometa</span> · <span class="terminal__tool">get-source</span> kyo.Chunk.map</span>
+                  </p>
+                  <pre class="terminal__output" data-step="show"><code><span class="terminal__dim">kyo-data_3:1.0.0-RC7 kyo/Chunk.scala:355-359</span>
+override def map[B](f: A =&gt; B): Chunk[B] =
+    val builder = ChunkBuilder.initTransform[A, B]((b, v) =&gt; b.addOne(f(v)))
+    foreach(builder)
+    builder.result()
+end map</code></pre>
+                  <p class="terminal__answer" data-step="show">
+                    It runs one <code>foreach</code> that adds <code>f(v)</code> to a <code>ChunkBuilder</code>, then returns
+                    <code>builder.result()</code>. That's kyo-data <span class="terminal__nowrap">1.0.0-RC7</span>, the version this build uses.
+                  </p>
+                </div>
+
+                <div class="terminal__exchange">
+                  <p class="terminal__prompt" data-step="type">
+                    <span class="terminal__glyph" aria-hidden="true">›</span>
+                    <span data-type>Does my kyo checkout have the same ChunkBuilder?</span>
+                  </p>
+                  <p class="terminal__call" data-step="work">
+                    <span class="terminal__status" data-status aria-hidden="true">●</span>
+                    <span><span class="terminal__server">kometa</span> · <span class="terminal__tool">find-symbol</span> ChunkBuilder</span>
+                  </p>
+                  <pre class="terminal__output" data-step="show"><code><span class="terminal__dim">class</span>  kyo.ChunkBuilder  <span class="terminal__dim">~/dev/oss/kyo/kyo-data/shared/src/main/scala/kyo/ChunkBuilder.scala:18</span>
+        sealed class ChunkBuilder[A] extends ReusableBuilder[A, Chunk.Indexed[A]] with Serializable
+<span class="terminal__dim">object</span>  kyo.ChunkBuilder  <span class="terminal__dim">~/dev/oss/kyo/kyo-data/shared/src/main/scala/kyo/ChunkBuilder.scala:63</span>
+        object ChunkBuilder
+<span class="terminal__dim">class</span>  kyo.ChunkBuilder  <span class="terminal__dim">kyo-data_3:1.0.0-RC7 kyo/ChunkBuilder.scala:18 (also kyo-data_native0.5_3:1.0.0-RC7)</span>
+        sealed class ChunkBuilder[A] extends ReusableBuilder[A, Chunk.Indexed[A]] with Serializable
+<span class="terminal__dim">object</span>  kyo.ChunkBuilder  <span class="terminal__dim">kyo-data_3:1.0.0-RC7 kyo/ChunkBuilder.scala:63 (also kyo-data_native0.5_3:1.0.0-RC7)</span>
+        object ChunkBuilder</code></pre>
+                  <p class="terminal__answer" data-step="show">
+                    Yes. Your checkout and kyo-data <span class="terminal__nowrap">1.0.0-RC7</span> have the same signatures, with the class at line 18 and the
+                    object at line 63.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <figcaption class="terminal-demo__caption">Ask for <code>Chunk.map</code>, get <code>Chunk.map</code>.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="section" id="memory" aria-labelledby="memory-title">
+        <div class="container split split--reverse">
+          <div class="split__text reveal">
+            <h2 class="section__title" id="memory-title">Libraries live on disk, not in memory.</h2>
+            <p class="section__lead">Dependency definitions sit in one SQLite file, shared by every repo and every Kometa process on your machine. Ten worktrees on the same stack still mean one library index.</p>
+          </div>
+
+          <figure class="disk reveal" role="img" aria-label="Ten worktrees share one library index in dependencies.db.">
+            <p class="disk__label">10 worktrees</p>
+            <ul class="disk__worktrees">
+              <li></li><li></li><li></li><li></li><li></li>
+              <li></li><li></li><li></li><li></li><li></li>
+            </ul>
+            <svg class="disk__funnel" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M10 0C10 55 50 45 50 100"/>
+              <path d="M30 0C30 55 50 45 50 100"/>
+              <path d="M50 0V100"/>
+              <path d="M70 0C70 55 50 45 50 100"/>
+              <path d="M90 0C90 55 50 45 50 100"/>
+            </svg>
+            <div class="db">
+              <svg class="db__icon" viewBox="0 0 24 24" aria-hidden="true">
+                <ellipse cx="12" cy="5.5" rx="7.5" ry="2.75"/>
+                <path d="M4.5 5.5v13c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75v-13"/>
+                <path d="M4.5 12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75"/>
+              </svg>
+              <code class="db__name">dependencies.db</code>
+              <span class="db__note">1 library index</span>
+            </div>
+          </figure>
+        </div>
+      </section>
+
+      <section class="section" id="tools" aria-labelledby="tools-title">
+        <div class="container">
+          <div class="section__header reveal">
+            <h2 class="section__title" id="tools-title">Search, inspect, build and test.</h2>
+          </div>
+
+          <div class="tool-groups">
+            <div class="tool-group reveal">
+              <h3 class="tool-group__title">Search and read</h3>
+              <ul class="tool-list">
+                <li class="tool"><code class="tool__name">find-symbol</code><span class="tool__text">Find definitions by name, in your code and libraries</span></li>
+                <li class="tool"><code class="tool__name">inspect</code><span class="tool__text">Signatures and members, inherited ones included</span></li>
+                <li class="tool"><code class="tool__name">get-source</code><span class="tool__text">One definition’s source, not the whole file</span></li>
+                <li class="tool"><code class="tool__name">search-text</code><span class="tool__text">Regex search across library sources</span></li>
+                <li class="tool"><code class="tool__name">find-artifact</code><span class="tool__text">Library names and latest versions</span></li>
+                <li class="tool"><code class="tool__name">list-modules</code><span class="tool__text">Modules and their platforms</span></li>
+              </ul>
+            </div>
+
+            <div class="tool-group reveal">
+              <h3 class="tool-group__title">Build and run</h3>
+              <ul class="tool-list">
+                <li class="tool"><code class="tool__name">compile</code><span class="tool__text">A file, a module, or everything</span></li>
+                <li class="tool"><code class="tool__name">test</code><span class="tool__text">Run test suites</span></li>
+                <li class="tool"><code class="tool__name">format</code><span class="tool__text">Scalafmt</span></li>
+                <li class="tool"><code class="tool__name">reload-build</code><span class="tool__text">Reload the sbt build</span></li>
+                <li class="tool"><code class="tool__name">run-command</code><span class="tool__text">Any sbt command</span></li>
+              </ul>
+            </div>
+          </div>
+
+          <p class="scope-strip reveal">
+            <span class="scope-strip__group">Scala 3<span class="scope-strip__dot"> · </span>Scala 2.13<span class="scope-strip__dot"> · </span>sbt</span><span class="scope-strip__dot scope-strip__dot--join"> · </span><span class="scope-strip__group">macOS arm64<span class="scope-strip__dot"> · </span>Linux x64<span class="scope-strip__dot"> · </span>Linux arm64</span>
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="install" aria-labelledby="install-title">
+        <div class="container">
+          <div class="section__header reveal">
+            <h2 class="section__title" id="install-title">Install and configure</h2>
+          </div>
+
+          <div class="setup">
+            <div class="setup__row reveal">
+              <div class="setup__aside">
+                <h3 class="setup__title">Install</h3>
+                <ul class="setup__facts">
+                  <li>macOS arm64, Linux x64, Linux arm64</li>
+                  <li>Linux needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+, Amazon Linux 2023)</li>
+                </ul>
+              </div>
+
+              <div class="setup__body">
+                <p class="setup__text">With <a href="https://get-coursier.io">Coursier</a>:</p>
+                <div class="command">
+                  <span class="command__prompt" aria-hidden="true">$</span>
+                  <code class="command__text" id="coursier-command">cs install --contrib kometa</code>
+                  <button class="copy-button" type="button" data-copy-target="coursier-command" hidden>
+                    <svg class="copy-button__icon copy-button__icon--copy" viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75"/>
+                      <path d="M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6a1.25 1.25 0 0 0 1.25 1.25h1.75"/>
+                    </svg>
+                    <svg class="copy-button__icon copy-button__icon--done" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M3 8.5 6.5 12 13 4.5"/>
+                    </svg>
+                    <span class="copy-button__label" data-copy-label aria-live="polite">Copy</span>
+                  </button>
+                </div>
+
+                <p class="setup__text">Or download a <a href="https://github.com/matejcerny/kometa/releases/latest">release asset</a>:</p>
+                <table class="assets">
+                  <thead>
+                    <tr><th scope="col">Platform</th><th scope="col">Asset</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>macOS arm64</td><td><a href="https://github.com/matejcerny/kometa/releases/latest/download/kometa-aarch64-apple-darwin.gz"><code>kometa-aarch64-apple-darwin.gz</code></a></td></tr>
+                    <tr><td>Linux x64</td><td><a href="https://github.com/matejcerny/kometa/releases/latest/download/kometa-x86_64-pc-linux.gz"><code>kometa-x86_64-pc-linux.gz</code></a></td></tr>
+                    <tr><td>Linux arm64</td><td><a href="https://github.com/matejcerny/kometa/releases/latest/download/kometa-aarch64-pc-linux.gz"><code>kometa-aarch64-pc-linux.gz</code></a></td></tr>
+                  </tbody>
+                </table>
+
+                <div class="code-block">
+                  <div class="code-block__bar">
+                    <span class="code-block__label">Shell</span>
+                    <button class="copy-button" type="button" data-copy-target="download-command" hidden>
+                      <svg class="copy-button__icon copy-button__icon--copy" viewBox="0 0 16 16" aria-hidden="true">
+                        <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75"/>
+                        <path d="M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6a1.25 1.25 0 0 0 1.25 1.25h1.75"/>
+                      </svg>
+                      <svg class="copy-button__icon copy-button__icon--done" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M3 8.5 6.5 12 13 4.5"/>
+                      </svg>
+                      <span class="copy-button__label" data-copy-label aria-live="polite">Copy</span>
+                    </button>
+                  </div>
+                  <pre class="code-block__body"><code id="download-command"><span class="code-command">curl</span> -fsSL https://github.com/matejcerny/kometa/releases/latest/download/kometa-aarch64-apple-darwin.gz | <span class="code-command">gunzip</span> &gt; kometa
+<span class="code-command">chmod</span> +x kometa</code></pre>
+                </div>
+                <p class="setup__note">On Linux, swap in your platform’s asset.</p>
+              </div>
+            </div>
+
+            <div class="setup__row reveal">
+              <div class="setup__aside">
+                <h3 class="setup__title">Configure</h3>
+                <ul class="setup__facts">
+                  <li>The <code>PATH</code> Kometa runs with must contain <code>sbt</code> and <code>git</code></li>
+                  <li>The workspace must be a Git repository</li>
+                </ul>
+              </div>
+
+              <div class="setup__body">
+                <p class="setup__text">Add Kometa to your MCP config:</p>
+                <div class="code-block">
+                  <div class="code-block__bar">
+                    <span class="code-block__label">JSON</span>
+                    <button class="copy-button" type="button" data-copy-target="mcp-config" hidden>
+                      <svg class="copy-button__icon copy-button__icon--copy" viewBox="0 0 16 16" aria-hidden="true">
+                        <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75"/>
+                        <path d="M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6a1.25 1.25 0 0 0 1.25 1.25h1.75"/>
+                      </svg>
+                      <svg class="copy-button__icon copy-button__icon--done" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M3 8.5 6.5 12 13 4.5"/>
+                      </svg>
+                      <span class="copy-button__label" data-copy-label aria-live="polite">Copy</span>
+                    </button>
+                  </div>
+                  <pre class="code-block__body"><code id="mcp-config">{
+  <span class="code-key">"mcpServers"</span>: {
+    <span class="code-key">"kometa"</span>: {
+      <span class="code-key">"command"</span>: <span class="code-string">"kometa"</span>,
+      <span class="code-key">"args"</span>: [<span class="code-string">"--workspace"</span>, <span class="code-string">"/path/to/scala-project"</span>, <span class="code-string">"--lazy-sbt-start"</span>]
+    }
+  }
+}</code></pre>
+                </div>
+                <ul class="setup__notes">
+                  <li>Repeat <code>--workspace</code> for each repo or worktree.</li>
+                  <li>Omit <code>--lazy-sbt-start</code> to start sbt when Kometa launches.</li>
+                  <li>MCP apps may not use your shell <code>PATH</code>. If <code>kometa</code> isn’t found, set <code>command</code> to its absolute path.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="faq" aria-labelledby="faq-title">
+        <div class="container faq">
+          <h2 class="section__title reveal" id="faq-title">FAQ</h2>
+
+          <div class="faq__list">
+            <div class="faq__item reveal">
+              <h3 class="faq__question">How does Kometa relate to Metals and Scalex?</h3>
+              <p class="faq__answer">Metals is a full language server for editors, with MCP on top. Scalex indexes source without needing a build. Kometa sits in between: no editor features, but it works through your sbt, so agents can compile, test and see compiler types.</p>
+            </div>
+            <div class="faq__item reveal">
+              <h3 class="faq__question">Does it need an sbt plugin or build changes?</h3>
+              <p class="faq__answer">No. Kometa talks to your sbt server directly.</p>
+            </div>
+            <div class="faq__item reveal">
+              <h3 class="faq__question">Why a GraalVM binary?</h3>
+              <p class="faq__answer">Scala Native is the goal; it’s blocked by a Kyo issue, so Kometa ships as a GraalVM native binary for now.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer" id="footer">
+      <div class="container site-footer__inner">
+        <div class="site-footer__brand">
+          <a class="site-footer__name text-gradient" href="#top">Kometa</a>
+          <p class="site-footer__tagline">An MCP server for Scala and sbt.</p>
+        </div>
+        <nav class="site-footer__nav" aria-label="Footer">
+          <ul>
+            <li><a href="https://github.com/matejcerny/kometa">GitHub</a></li>
+            <li><a href="https://github.com/matejcerny/kometa/releases">Releases</a></li>
+            <li><a href="https://github.com/matejcerny/kometa/issues">Issues</a></li>
+            <li><a href="https://github.com/matejcerny/kometa/blob/main/LICENSE">MIT License</a></li>
+          </ul>
+        </nav>
+        <p class="site-footer__legal">© 2026 Matej Cerny</p>
+      </div>
+    </footer>
+  </body>
+</html>

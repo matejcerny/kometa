@@ -193,7 +193,7 @@ object Workspaces:
     else
       val other = folders.minBy(_.parts.size)
       val message = s"The running sbt serves $other, not $path. " +
-        s"Delete $path/project/target/active.json, which points at it, then run import-build."
+        s"Delete $path/project/target/active.json, which points at it, then run reload-build."
       Abort.fail(ConnectionFailed(message))
 
   /** The start-up meter closes only with the workspaces' scope. */

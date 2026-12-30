@@ -28,9 +28,9 @@ class RunCommandTest extends Test[Any]:
       Chunk("set", "session").map(name => Present(s"$name would change the sbt session, which the user shares."))
     assert(refused == expected, refused.toString)
 
-  "refuses reload, pointing at import-build" in:
+  "refuses reload, pointing at reload-build" in:
     val refused = Chunk("reload", "reload plugins").map(RunCommand.refusal)
-    assert(refused == Chunk.fill(2)(Present("reload: use import-build instead.")), refused.toString)
+    assert(refused == Chunk.fill(2)(Present("reload: use reload-build instead.")), refused.toString)
 
   "refuses watch mode, with or without a space after the tilde" in:
     val refused = Chunk("~compile", "~ lib/test").map(RunCommand.refusal)

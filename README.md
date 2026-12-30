@@ -6,7 +6,8 @@
 
 <p align="center">
   An MCP server for Scala projects.<br>
-  <sub>Scala 3, Scala 2.13, and sbt only</sub>
+  <sub>Scala 3, Scala 2.13, and sbt only</sub><br>
+  <a href="https://matejcerny.github.io/kometa/">Website</a>
 </p>
 
 - **Multiple workspaces:** Search and work across repositories and Git worktrees through one MCP connection.
@@ -19,7 +20,7 @@
 
 Supported platforms: macOS arm64, Linux x64, Linux arm64. Linux needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+, Amazon Linux 2023).
 
-With [Coursier](https://get-coursier.io) (once the recipe is merged into the contrib channel):
+With [Coursier](https://get-coursier.io):
 
 ```sh
 cs install --contrib kometa

@@ -226,9 +226,9 @@ class WorkspacesTest extends Test[Any]:
       assert(signatures == Chunk(expected(scala3), expected("def given(enum: Int): Int")), signatures.mkString("\n"))
     end for
 
-  "the index adds the build's sources on the first listing, or on an import-build".ignoredOnNativeMac in:
+  "the index adds the build's sources on the first listing, or on an reload-build".ignoredOnNativeMac in:
     for
-      repositories <- Kyo.foreach(Chunk("listing", "import-build"))(_ =>
+      repositories <- Kyo.foreach(Chunk("listing", "reload-build"))(_ =>
         gitRepository.map(path => Path.runReadOnly(path.realPath))
       )
       _ <- Kyo.foreachDiscard(repositories): repository =>
@@ -261,9 +261,9 @@ class WorkspacesTest extends Test[Any]:
       val loaded = Chunk("Alpha", "Gamma")
       assert(names == Chunk(gitOnly, gitOnly, loaded, loaded), names.toString)
 
-  "the index adds the build's sources on the listing after a failed load or import-build".ignoredOnNativeMac in:
+  "the index adds the build's sources on the listing after a failed load or reload-build".ignoredOnNativeMac in:
     for
-      repositories <- Kyo.foreach(Chunk("listing", "import-build"))(_ =>
+      repositories <- Kyo.foreach(Chunk("listing", "reload-build"))(_ =>
         gitRepository.map(path => Path.runReadOnly(path.realPath))
       )
       _ <- Kyo.foreachDiscard(repositories): repository =>
@@ -289,9 +289,9 @@ class WorkspacesTest extends Test[Any]:
       assert(reloaded.isFailure, reloaded.toString)
       assert(names == Chunk.fill(2)(Chunk("Alpha", "Gamma")), names.toString)
 
-  "the index adds the build's sources on the listing after a cancelled load or import-build".ignoredOnNativeMac in:
+  "the index adds the build's sources on the listing after a cancelled load or reload-build".ignoredOnNativeMac in:
     for
-      repositories <- Kyo.foreach(Chunk("listing", "import-build"))(_ =>
+      repositories <- Kyo.foreach(Chunk("listing", "reload-build"))(_ =>
         gitRepository.map(path => Path.runReadOnly(path.realPath))
       )
       _ <- Kyo.foreachDiscard(repositories): repository =>
@@ -320,7 +320,7 @@ class WorkspacesTest extends Test[Any]:
       assert(listed.isFailure && reloaded.isFailure, s"$listed $reloaded")
       assert(names == Chunk.fill(2)(Chunk("Alpha", "Gamma")), names.toString)
 
-  "the workspace fetches the classpaths and sources jars once sbt loads the build, and again on each import-build".ignoredOnNativeMac in:
+  "the workspace fetches the classpaths and sources jars once sbt loads the build, and again on each reload-build".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       _ <- FakeSbtServer.init(repository, withCatsEffect(repository, version = "3.7.1"))
@@ -387,7 +387,7 @@ class WorkspacesTest extends Test[Any]:
       retried <- polled(asked.get)(_ > settled)
     yield assert(settled == 1 && retried == 2, s"$settled $retried")
 
-  "fetches run one at a time, so the last import-build's jars win".ignoredOnNativeMac in:
+  "fetches run one at a time, so the last reload-build's jars win".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(path => Path.runReadOnly(path.realPath))
       events <- AtomicRef.init(Chunk.empty[String])

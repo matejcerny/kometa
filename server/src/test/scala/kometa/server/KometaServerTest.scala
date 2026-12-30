@@ -142,7 +142,7 @@ class KometaServerTest extends Test[Any]:
         ListedTool(name = "compile", inputSchema = scopedSchema, annotations = compileAnnotations),
         ListedTool(name = "test", inputSchema = scopedSchema, annotations = compileAnnotations),
         ListedTool(
-          name = "import-build",
+          name = "reload-build",
           inputSchema = InputSchema(Map("workspace" -> optionalString), required = Chunk.empty),
           annotations = compileAnnotations
         ),
@@ -180,7 +180,7 @@ class KometaServerTest extends Test[Any]:
 
   private val callsWithoutWorkspace = Chunk(
     ("list-modules", "{}"),
-    ("import-build", "{}"),
+    ("reload-build", "{}"),
     ("run-command", """{"command":"help"}"""),
     ("compile", """{"scope":"module","module":"core"}"""),
     ("compile", """{"scope":"all"}"""),
@@ -581,7 +581,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", "Compiled: 0 errors, 0 warnings")), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "compile answers the sbt build with import-build, compiling nothing".ignoredOnNativeMac in:
+  "compile answers the sbt build with reload-build, compiling nothing".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(real)
       sbtBuild = """{"id":{"uri":"file:/work/#work-build"},"displayName":"work-build","tags":[],"languageIds":["scala"],
@@ -592,7 +592,7 @@ class KometaServerTest extends Test[Any]:
       (output, _) <- Console.withOut(Console.withIn(toolCall("compile", arguments))(serve(Chunk(repository))))
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val message = "work-build is the sbt build; import-build compiles it."
+      val message = "work-build is the sbt build; reload-build compiles it."
       val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
@@ -873,7 +873,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", "Tests passed")), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "import-build on a workspace whose sbt isn't running only starts it".ignoredOnNativeMac in:
+  "reload-build on a workspace whose sbt isn't running only starts it".ignoredOnNativeMac in:
     for
       repository <- gitRepository.map(real)
       socket = repository / "sock"
@@ -883,7 +883,7 @@ class KometaServerTest extends Test[Any]:
       start: Workspaces.Start = path => starts.incrementAndGet.andThen(booting(socket)(path))
       arguments = s"""{"workspace":"${repository.name.getOrElse("")}"}"""
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("import-build", arguments))(serve(Chunk(repository), start))
+        Console.withIn(toolCall("reload-build", arguments))(serve(Chunk(repository), start))
       )
       startCount <- starts.get
     yield
@@ -892,11 +892,11 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
       assert(result == Result.succeed(expected) && startCount == 1, s"$result\n$startCount\n$output")
 
-  "import-build answers sbt's error when the build fails to load" in:
+  "reload-build answers sbt's error when the build fails to load" in:
     for
       repository <- gitRepository.map(real)
       (output, _) <- Console.withOut(
-        Console.withIn(toolCall("import-build", s"""{"workspace":"$repository"}"""))(
+        Console.withIn(toolCall("reload-build", s"""{"workspace":"$repository"}"""))(
           serve(Chunk(repository), failingStart)
         )
       )
@@ -923,7 +923,7 @@ class KometaServerTest extends Test[Any]:
       val expected = ToolResult(Chunk(TextContent("text", text)), isError = false)
       assert(result == Result.succeed(expected), s"$result\n$output")
 
-  "run-command refuses reload, pointing at import-build, without starting sbt" in:
+  "run-command refuses reload, pointing at reload-build, without starting sbt" in:
     for
       repository <- gitRepository.map(real)
       starts <- AtomicInt.init
@@ -935,7 +935,7 @@ class KometaServerTest extends Test[Any]:
       startCount <- starts.get
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
-      val expected = ToolResult(Chunk(TextContent("text", "reload: use import-build instead.")), isError = true)
+      val expected = ToolResult(Chunk(TextContent("text", "reload: use reload-build instead.")), isError = true)
       assert(result == Result.succeed(expected) && startCount == 0, s"$result\n$startCount\n$output")
 
   "run-command cancelled by the client cancels the command in sbt before the server returns".ignoredOnNativeMac in:
@@ -1138,7 +1138,7 @@ class KometaServerTest extends Test[Any]:
     yield
       val result = Json.decode[ToolReply](secondReply(output)).map(_.result)
       val message = s"The running sbt serves $original, not $repository. " +
-        s"Delete $repository/project/target/active.json, which points at it, then run import-build."
+        s"Delete $repository/project/target/active.json, which points at it, then run reload-build."
       val expected = ToolResult(Chunk(TextContent("text", message)), isError = true)
       assert(result == Result.succeed(expected) && stoppedIn.isEmpty, s"$result\n$stoppedIn\n$output")
 
