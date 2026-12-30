@@ -10,34 +10,26 @@
   <a href="https://matejcerny.github.io/kometa/">Website</a>
 </p>
 
-- **Multiple workspaces:** Search and work across repositories and Git worktrees through one MCP connection.
-- **Direct sbt:** Build and test through each workspace’s sbt server, without Bloop, a BSP session, or an integration plugin.
-- **Focused tools:** Find symbols, inspect a member, retrieve a definition’s source instead of the whole file, or search dependency sources by regex.
-- **Source and types:** Indexes workspace Scala sources and dependency Scala and Java sources, and reads TASTy and Scala 2.13 class files for compiled type information.
-- **Scala Native:** The primary target, currently blocked by a Kyo issue. Kometa ships as a GraalVM native binary for now.
+- **Multiple workspaces:** Work across repos and Git worktrees through one MCP connection.
+- **Direct sbt:** Build and test through each workspace's own sbt server. No Bloop, no BSP session, no plugin.
+- **Focused tools:** Find symbols, inspect a member, get one definition's source instead of the whole file, or search dependency sources by regex.
+- **Source and types:** Indexes Scala sources, plus Scala and Java sources of dependencies, and reads compiled types from TASTy and Scala 2.13 class files.
+- **Native binary:** Ships as a GraalVM native binary. A Scala Native build is in the making.
 
 ## Install
 
-Supported platforms: macOS arm64, Linux x64, Linux arm64. Linux needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+, Amazon Linux 2023).
+Runs on macOS arm64, Linux x64 and Linux arm64. Linux needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+, Amazon Linux 2023).
 
-With [Coursier](https://get-coursier.io):
-
-```sh
-cs install --contrib kometa
-```
-
-Or download a release asset:
-
-| Platform | Asset |
-|----------|-------|
-| macOS arm64 | `kometa-aarch64-apple-darwin.gz` |
-| Linux x64 | `kometa-x86_64-pc-linux.gz` |
-| Linux arm64 | `kometa-aarch64-pc-linux.gz` |
+- **Let your agent do it:** Ask it to follow https://matejcerny.github.io/kometa/install.md.
+- **With [Coursier](https://get-coursier.io):** `cs install --contrib kometa`
+- **Or download a [release asset](https://github.com/matejcerny/kometa/releases/latest):** `kometa-aarch64-apple-darwin.gz`, `kometa-x86_64-pc-linux.gz` or `kometa-aarch64-pc-linux.gz`
 
 ```sh
 curl -fsSL https://github.com/matejcerny/kometa/releases/latest/download/kometa-aarch64-apple-darwin.gz | gunzip > kometa
 chmod +x kometa
 ```
+
+On Linux, swap in your platform's asset.
 
 ## Configure
 
@@ -54,11 +46,11 @@ Add Kometa to your MCP config:
 }
 ```
 
-Omit `--lazy-sbt-start` to start sbt when Kometa launches.
-
-MCP apps may not use your shell `PATH`. If `kometa` isn't found, set `command` to its absolute path. The `PATH` Kometa runs with must contain `sbt` and `git`.
-
-The workspace must be a Git repository.
+- Each workspace must be a Git repository.
+- Repeat `--workspace` for each repo or worktree.
+- Omit `--lazy-sbt-start` to start sbt when Kometa launches.
+- The `PATH` Kometa runs with must contain `sbt` and `git`.
+- MCP apps may not use your shell `PATH`. If `kometa` isn't found, set `command` to its absolute path.
 
 ## Build from source
 
@@ -68,27 +60,10 @@ Use JDK 25:
 sbt server/stage
 ```
 
-Point `command` in the MCP config at the staged script, `server/target/universal/stage/bin/kometa` (with sbt 2, under `target/out/jvm/scala-3.10.1/kometa-server/universal/stage/bin`).
+Point `command` at `server/target/universal/stage/bin/kometa` (with sbt 2, `target/out/jvm/scala-3.10.1/kometa-server/universal/stage/bin/kometa`).
 
-To build the native binary, run sbt on a GraalVM JDK 25:
+For the native binary, run sbt on a GraalVM JDK 25:
 
 ```sh
 sbt server/GraalVMNativeImage/packageBin
 ```
-
-## Missing Metals MCP features
-
-| Metals tool | Missing feature |
-|-------------|-----------------|
-| test | Run a single test by name (`test` supports running test suites) |
-| get-usages | Find references to a symbol |
-| run-scalafix-rule | Run a Scalafix rule |
-| list-scalafix-rules | List Scalafix rules |
-| generate-scalafix-rule | Generate a Scalafix rule |
-
-Kometa also has two tools with no direct Metals equivalent:
-
-| Tool | Purpose |
-|------|---------|
-| `search-text` | Lines matching a `java.util.regex` pattern in dependency sources (`.scala` and `.java`); `(?i)` ignores case |
-| `run-command` | Run an sbt command |

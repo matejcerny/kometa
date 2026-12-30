@@ -320,8 +320,95 @@ p {
   text-wrap: balance;
 }
 
-.hero__line {
+.hero__slide {
   display: block;
+}
+
+/* main.js adds .is-rotating only when motion is allowed. */
+.hero__title:not(.is-rotating) .hero__slide:not(:first-child) {
+  display: none;
+}
+
+/* Stacked slides keep the title as tall as the tallest one. */
+.hero__title.is-rotating {
+  display: grid;
+}
+
+.is-rotating .hero__slide {
+  grid-area: 1 / 1;
+}
+
+/* Opacity, not visibility, keeps the first slide readable by screen readers. */
+.is-rotating .hero__slide:not(.is-active, .is-leaving) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hero__slide.is-entering .hero__line {
+  animation: hero-line-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation-delay: calc(0.3s + var(--line-index) * 0.08s);
+}
+
+.hero__slide.is-leaving .hero__line {
+  animation: hero-line-out 0.35s ease-in both;
+  animation-delay: calc(var(--line-index) * 0.06s);
+}
+
+@keyframes hero-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.4em);
+  }
+}
+
+@keyframes hero-line-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.4em);
+  }
+}
+
+/* main.js swaps slides when the underline finishes. */
+.hero__underline {
+  background: var(--gradient-accent) no-repeat 0 100% / 0 0.05em;
+}
+
+.is-rotating .is-active .hero__underline {
+  animation: hero-underline 5.5s linear both;
+}
+
+.is-rotating .is-entering .hero__underline {
+  animation-delay: 0.9s;
+}
+
+.is-leaving .hero__underline {
+  background-size: 100% 0.05em;
+}
+
+/* Touch screens keep :hover after a tap, so pause only with a pointer. */
+@media (hover: hover) {
+  .hero__title.is-rotating:hover .hero__underline {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes hero-underline {
+  to {
+    background-size: 100% 0.05em;
+  }
+}
+
+.hero__line {
+  --line-index: 0;
+  display: block;
+}
+
+.hero__line:nth-child(2) {
+  --line-index: 1;
+}
+
+.hero__line:nth-child(3) {
+  --line-index: 2;
 }
 
 .hero__line--muted {
@@ -352,6 +439,30 @@ p {
   justify-content: center;
   gap: 0.75rem;
   margin-top: clamp(2rem, 4vw, 2.5rem);
+}
+
+.hero__agent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: 100%;
+  margin-top: 1.5rem;
+}
+
+.hero__agent-label {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+.command--agent {
+  box-shadow: none;
+  font-size: 0.875rem;
+}
+
+/* Wraps on phones instead of hiding the URL. */
+.command--agent .command__text {
+  white-space: normal;
 }
 
 /* Name strip */
@@ -491,11 +602,43 @@ p {
   }
 }
 
+/* WebKit breaks flags like --lazy-sbt-start between the hyphens. */
+.split__text code {
+  white-space: nowrap;
+}
+
+.cases {
+  display: grid;
+  gap: 1rem;
+  max-width: 40rem;
+  margin: 1.5rem 0 0;
+  padding: 0;
+  color: var(--text-soft);
+  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
+  line-height: 1.6;
+  list-style: none;
+  text-wrap: pretty;
+}
+
+.cases strong {
+  display: block;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.cases__note {
+  max-width: 40rem;
+  margin-top: 1.5rem;
+  color: var(--muted);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
 figure {
   margin: 0;
 }
 
-/* Library index card, used in two diagrams */
+/* Library index card */
 
 .db {
   display: inline-grid;
@@ -538,9 +681,9 @@ figure {
   --flow-line: color-mix(in srgb, var(--accent) 45%, transparent);
   --flow-gap: clamp(0.5rem, 2vw, 1rem);
   --flow-half: 1.25rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--flow-gap);
   width: 100%;
   max-width: 34rem;
   margin-inline: auto;
@@ -551,11 +694,17 @@ figure {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-self: center;
   gap: 0.15rem;
-  padding: 0.8rem 1.5rem;
+  padding: 0.8rem clamp(0.75rem, 3vw, 1.5rem);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg-raised);
+}
+
+/* Spans the two workspaces of the first agent. */
+.flow__pair {
+  grid-column: span 2;
 }
 
 .flow__name {
@@ -571,68 +720,81 @@ figure {
 }
 
 .flow__node--kometa {
-  padding-inline: 2rem;
+  padding-inline: clamp(0.75rem, 4vw, 2rem);
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 8%, transparent), 0 16px 48px -20px var(--accent);
 }
 
 .flow__node--kometa .flow__name {
-  font-size: 1.375rem;
+  font-size: clamp(1.125rem, 1rem + 1vw, 1.375rem);
   font-weight: 800;
   letter-spacing: -0.02em;
 }
 
 .flow__link {
-  position: relative;
+  justify-self: center;
   width: 1px;
-  height: 3rem;
+  height: calc(2 * var(--flow-half));
   background: var(--flow-line);
 }
 
-.flow__link-label {
-  position: absolute;
-  top: 50%;
-  left: 0.75rem;
-  transform: translateY(-50%);
-  color: var(--muted);
-  font: 500 0.75rem/1 var(--font-mono);
-  white-space: nowrap;
-}
-
-.flow__workspaces {
+/* Fork from the first Kometa to its two workspaces, and merge from all workspaces to the library index. */
+.flow__fork,
+.flow__merge {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--flow-gap);
-  width: 100%;
-  margin: 0;
-  padding: calc(2 * var(--flow-half)) 0;
-  list-style: none;
+  height: calc(2 * var(--flow-half));
 }
 
-/* Fan-out and fan-in lines between Kometa, the workspaces and the library index. */
-.flow__workspaces::before,
-.flow__workspaces::after {
+.flow__merge {
+  grid-column: 1 / -1;
+}
+
+.flow__fork::before,
+.flow__merge::before,
+.flow__fork::after,
+.flow__merge::after {
   content: "";
   position: absolute;
-  left: calc((100% - 2 * var(--flow-gap)) / 6);
-  right: calc((100% - 2 * var(--flow-gap)) / 6);
+}
+
+.flow__fork::before,
+.flow__merge::after {
+  left: calc(50% - 0.5px);
+  width: 1px;
   height: var(--flow-half);
+  background: var(--flow-line);
+}
+
+.flow__fork::before {
+  top: 0;
+}
+
+.flow__merge::after {
+  bottom: 0;
+}
+
+.flow__fork::after,
+.flow__merge::before {
+  height: var(--flow-half);
+  border: 1px solid var(--flow-line);
+}
+
+.flow__fork::after {
+  bottom: 0;
+  left: calc((100% - var(--flow-gap)) / 4 - 0.5px);
+  right: calc((100% - var(--flow-gap)) / 4 - 0.5px);
+  border-bottom: 0;
+}
+
+.flow__merge::before {
+  top: 0;
+  left: calc((100% - 2 * var(--flow-gap)) / 6 - 0.5px);
+  right: calc((100% - 2 * var(--flow-gap)) / 6 - 0.5px);
+  border-top: 0;
   background: linear-gradient(var(--flow-line), var(--flow-line)) center / 1px 100% no-repeat;
 }
 
-.flow__workspaces::before {
-  top: 0;
-  border-bottom: 1px solid var(--flow-line);
-}
-
-.flow__workspaces::after {
-  bottom: 0;
-  border-top: 1px solid var(--flow-line);
-}
-
 .flow__workspace {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -641,24 +803,6 @@ figure {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg-raised);
-}
-
-.flow__workspace::before,
-.flow__workspace::after {
-  content: "";
-  position: absolute;
-  left: calc(50% - 0.5px);
-  width: 1px;
-  height: var(--flow-half);
-  background: var(--flow-line);
-}
-
-.flow__workspace::before {
-  bottom: calc(100% + 1px);
-}
-
-.flow__workspace::after {
-  top: calc(100% + 1px);
 }
 
 .flow__branch {
@@ -679,72 +823,41 @@ figure {
 }
 
 .flow .db {
+  grid-column: 1 / -1;
   display: grid;
   justify-content: center;
   width: 100%;
 }
 
-/* Memory diagram */
+/* sbt diagram */
 
-.disk {
-  width: 100%;
-  max-width: 30rem;
-  margin-inline: auto;
-  padding: clamp(1.5rem, 4vw, 2.25rem);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) * 1.5);
-  background:
-    radial-gradient(70% 45% at 50% 100%, color-mix(in srgb, var(--secondary) 12%, transparent), transparent),
-    rgb(255 255 255 / 0.02);
-  text-align: center;
+.flow--sbt {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 26rem;
 }
 
-.disk__label {
-  color: var(--muted);
-  font: 500 0.75rem/1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.flow--sbt .flow__merge::before {
+  left: calc((100% - var(--flow-gap)) / 4 - 0.5px);
+  right: calc((100% - var(--flow-gap)) / 4 - 0.5px);
+  border-right-style: dashed;
+  background: none;
 }
 
-.disk__worktrees {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0.5rem;
-  margin: 1rem 0 0;
-  padding: 0;
-  list-style: none;
+.flow__node--optional {
+  border-style: dashed;
+  color: var(--text-soft);
 }
 
-.disk__worktrees li {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 1.5;
-  border: 1px solid var(--border-strong);
-  border-radius: 0.5rem;
-  background: var(--bg-raised);
+.flow__link--optional {
+  width: 0;
+  background: none;
+  border-left: 1px dashed var(--flow-line);
 }
 
-/* Branch icon */
-.disk__worktrees li::before {
-  content: "";
-  width: 1rem;
-  height: 1rem;
-  background: var(--muted);
-  -webkit-mask: var(--icon-branch) center / contain no-repeat;
-  mask: var(--icon-branch) center / contain no-repeat;
-  --icon-branch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round'%3E%3Ccircle cx='5' cy='3.5' r='1.6'/%3E%3Ccircle cx='5' cy='12.5' r='1.6'/%3E%3Ccircle cx='11' cy='5' r='1.6'/%3E%3Cpath d='M5 5.1v5.8M11 6.6c0 2.6-6 1.8-6 4.3'/%3E%3C/svg%3E");
-}
-
-.disk__funnel {
-  width: 100%;
-  height: 3.5rem;
-  fill: none;
-  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
-  stroke-width: 1;
-}
-
-.disk__funnel path {
-  vector-effect: non-scaling-stroke;
+.flow__server {
+  grid-column: 1 / -1;
+  border-color: color-mix(in srgb, var(--secondary) 50%, transparent);
+  box-shadow: 0 16px 48px -24px var(--secondary);
 }
 
 /* Tools */

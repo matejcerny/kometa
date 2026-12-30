@@ -86,4 +86,24 @@
   };
 
   initReveal();
+
+  const initHeroRotation = () => {
+    const title = document.querySelector(".hero__title");
+    const slides = title ? [...title.querySelectorAll(".hero__slide")] : [];
+    const motionAllowed = window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+    if (slides.length < 2 || !motionAllowed) return;
+
+    let current = 0;
+    title.addEventListener("animationend", (event) => {
+      if (event.animationName !== "hero-underline") return;
+      const next = (current + 1) % slides.length;
+      slides.forEach((slide) => slide.classList.remove("is-active", "is-entering", "is-leaving"));
+      slides[current].classList.add("is-leaving");
+      slides[next].classList.add("is-active", "is-entering");
+      current = next;
+    });
+    title.classList.add("is-rotating");
+  };
+
+  initHeroRotation();
 })();

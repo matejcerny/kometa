@@ -18,15 +18,13 @@
     <meta property="og:image" content="https://matejcerny.github.io/kometa/images/og-image.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Kometa logo with the headline: More than a source index. Less than an IDE. Exactly what your agent needs.">
+    <meta property="og:image:alt" content="Kometa logo with the headline: One agent per worktree. Spin up as many as you like. Simultaneously.">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Kometa: an MCP server for Scala and sbt">
     <meta name="twitter:description" content="An MCP server for Scala and sbt. Search, inspect, build and test across all your repos.">
     <meta name="twitter:image" content="https://matejcerny.github.io/kometa/images/og-image.png">
     <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="terminal.css">
     <script src="main.js" defer></script>
-    <script src="terminal.js" defer></script>
   </head>
   <body>
     <header class="hero" id="top">
@@ -37,9 +35,21 @@
         </picture>
 
         <h1 class="hero__title">
-          <span class="hero__line hero__line--muted">More than a source index.</span>
-          <span class="hero__line hero__line--muted">Less than an IDE.</span>
-          <span class="hero__line hero__line--accent text-gradient">Exactly what your agent needs.</span>
+          <span class="hero__slide is-active">
+            <span class="hero__line hero__line--muted">More than a source index.</span>
+            <span class="hero__line hero__line--muted">Less than an IDE.</span>
+            <span class="hero__line hero__line--accent text-gradient"><span class="hero__underline">Exactly what your agent needs.</span></span>
+          </span>
+          <span class="hero__slide" aria-hidden="true">
+            <span class="hero__line hero__line--muted">One agent per worktree.</span>
+            <span class="hero__line hero__line--muted">Spin up as many as you like.</span>
+            <span class="hero__line hero__line--accent text-gradient"><span class="hero__underline">Simultaneously.</span></span>
+          </span>
+          <span class="hero__slide" aria-hidden="true">
+            <span class="hero__line hero__line--muted">Blazingly fast.</span>
+            <span class="hero__line hero__line--muted">Memory efficient.</span>
+            <span class="hero__line hero__line--accent text-gradient"><span class="hero__underline">Trust me, bro.</span></span>
+          </span>
         </h1>
 
         <p class="hero__lead">
@@ -70,6 +80,24 @@
             View on GitHub
           </a>
         </div>
+
+        <div class="hero__agent">
+          <p class="hero__agent-label">or point your agent here</p>
+          <div class="command command--agent">
+            <span class="command__prompt" aria-hidden="true">›</span>
+            <code class="command__text" id="agent-prompt">Follow https://<wbr>matejcerny.github.io/<wbr>kometa/install.md</code>
+            <button class="copy-button" type="button" data-copy-target="agent-prompt" hidden>
+              <svg class="copy-button__icon copy-button__icon--copy" viewBox="0 0 16 16" aria-hidden="true">
+                <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75"/>
+                <path d="M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6a1.25 1.25 0 0 0 1.25 1.25h1.75"/>
+              </svg>
+              <svg class="copy-button__icon copy-button__icon--done" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 8.5 6.5 12 13 4.5"/>
+              </svg>
+              <span class="copy-button__label" data-copy-label aria-live="polite">Copy</span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -99,36 +127,49 @@
       <section class="section" id="workspaces" aria-labelledby="workspaces-title">
         <div class="container split">
           <div class="split__text reveal">
-            <h2 class="section__title" id="workspaces-title">Every worktree. One connection.</h2>
-            <p class="section__lead">Point Kometa at all your repos and worktrees. Each keeps its own code index and its own sbt. Libraries are indexed once and shared.</p>
+            <h2 class="section__title" id="workspaces-title">Several repos. Parallel agents.</h2>
+            <ul class="cases">
+              <li><strong>Several repos, one agent.</strong> Change your app and the library it uses in one session. One Kometa serves both.</li>
+              <li><strong>Parallel agents, one worktree each.</strong> Orchestrating agents? Each one starts its own Kometa in its own worktree.</li>
+            </ul>
+            <p class="cases__note">Every workspace gets its own code index and sbt. Libraries are indexed once and shared.</p>
           </div>
 
-          <figure class="flow reveal" role="img" aria-label="Your agent connects once to Kometa. Kometa serves three workspaces, main, feature-a and lib, each with its own code index and sbt. All three share one library index in ~/.cache/kometa/dependencies.db, where cats, kyo and other libraries are indexed once.">
-            <div class="flow__node">
-              <span class="flow__name">Your agent</span>
-              <span class="flow__note">any MCP client</span>
+          <figure class="flow reveal" role="img" aria-label="Two agents, each with its own Kometa. The first agent's Kometa serves two repos, app and lib. The second agent's Kometa serves one worktree, feature-a. Each workspace has its own code index and sbt. All three share one library index in ~/.cache/kometa/dependencies.db, where the Scala library, cats, kyo, munit and other libraries are indexed once per version.">
+            <div class="flow__node flow__pair">
+              <span class="flow__name">Agent</span>
+              <span class="flow__note">two repos</span>
             </div>
-            <div class="flow__link"><span class="flow__link-label">one connection</span></div>
+            <div class="flow__node">
+              <span class="flow__name">Agent</span>
+              <span class="flow__note">a worktree</span>
+            </div>
+            <div class="flow__link flow__pair"></div>
+            <div class="flow__link"></div>
+            <div class="flow__node flow__node--kometa flow__pair">
+              <span class="flow__name text-gradient">Kometa</span>
+            </div>
             <div class="flow__node flow__node--kometa">
               <span class="flow__name text-gradient">Kometa</span>
             </div>
-            <ul class="flow__workspaces">
-              <li class="flow__workspace">
-                <code class="flow__branch">main</code>
-                <span class="flow__chip">code index</span>
-                <span class="flow__chip">sbt</span>
-              </li>
-              <li class="flow__workspace">
-                <code class="flow__branch">feature-a</code>
-                <span class="flow__chip">code index</span>
-                <span class="flow__chip">sbt</span>
-              </li>
-              <li class="flow__workspace">
-                <code class="flow__branch">lib</code>
-                <span class="flow__chip">code index</span>
-                <span class="flow__chip">sbt</span>
-              </li>
-            </ul>
+            <div class="flow__fork flow__pair"></div>
+            <div class="flow__link"></div>
+            <div class="flow__workspace">
+              <code class="flow__branch">app</code>
+              <span class="flow__chip">code index</span>
+              <span class="flow__chip">sbt</span>
+            </div>
+            <div class="flow__workspace">
+              <code class="flow__branch">lib</code>
+              <span class="flow__chip">code index</span>
+              <span class="flow__chip">sbt</span>
+            </div>
+            <div class="flow__workspace">
+              <code class="flow__branch">feature-a</code>
+              <span class="flow__chip">code index</span>
+              <span class="flow__chip">sbt</span>
+            </div>
+            <div class="flow__merge"></div>
             <div class="db">
               <svg class="db__icon" viewBox="0 0 24 24" aria-hidden="true">
                 <ellipse cx="12" cy="5.5" rx="7.5" ry="2.75"/>
@@ -136,113 +177,45 @@
                 <path d="M4.5 12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75"/>
               </svg>
               <code class="db__name">~/.cache/kometa/dependencies.db</code>
-              <span class="db__note">cats, kyo, … indexed once</span>
+              <span class="db__note">Scala library, cats, kyo, munit, … indexed once per version</span>
             </div>
           </figure>
         </div>
       </section>
 
-      <section class="section" id="speed" aria-labelledby="speed-title">
-        <div class="container">
-          <div class="section__header section__header--center reveal">
-            <h2 class="section__title" id="speed-title">Indexed once. Ready everywhere.</h2>
-            <p class="section__lead">Open a new worktree and its libraries are already indexed. Only your own code is new.</p>
-          </div>
-
-          <!-- Real Kometa output; home directory shortened to ~. -->
-          <figure class="terminal-demo">
-            <div class="terminal" data-terminal>
-              <div class="terminal__bar">
-                <span class="terminal__lights" aria-hidden="true"><span></span><span></span><span></span></span>
-                <span class="terminal__title">agent session</span>
-                <button class="terminal__replay" type="button" data-terminal-replay hidden>
-                  <svg class="terminal__replay-icon" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2.75 8a5.25 5.25 0 1 0 1.6-3.77"/>
-                    <path d="M2.5 2.25v3h3"/>
-                  </svg>
-                  Replay
-                </button>
-              </div>
-
-              <div class="terminal__screen">
-                <div class="terminal__exchange">
-                  <p class="terminal__prompt" data-step="type">
-                    <span class="terminal__glyph" aria-hidden="true">›</span>
-                    <span data-type>Show me how kyo's Chunk.map is implemented.</span>
-                  </p>
-                  <p class="terminal__call" data-step="work">
-                    <span class="terminal__status" data-status aria-hidden="true">●</span>
-                    <span><span class="terminal__server">kometa</span> · <span class="terminal__tool">get-source</span> kyo.Chunk.map</span>
-                  </p>
-                  <pre class="terminal__output" data-step="show"><code><span class="terminal__dim">kyo-data_3:1.0.0-RC7 kyo/Chunk.scala:355-359</span>
-override def map[B](f: A =&gt; B): Chunk[B] =
-    val builder = ChunkBuilder.initTransform[A, B]((b, v) =&gt; b.addOne(f(v)))
-    foreach(builder)
-    builder.result()
-end map</code></pre>
-                  <p class="terminal__answer" data-step="show">
-                    It runs one <code>foreach</code> that adds <code>f(v)</code> to a <code>ChunkBuilder</code>, then returns
-                    <code>builder.result()</code>. That's kyo-data <span class="terminal__nowrap">1.0.0-RC7</span>, the version this build uses.
-                  </p>
-                </div>
-
-                <div class="terminal__exchange">
-                  <p class="terminal__prompt" data-step="type">
-                    <span class="terminal__glyph" aria-hidden="true">›</span>
-                    <span data-type>Does my kyo checkout have the same ChunkBuilder?</span>
-                  </p>
-                  <p class="terminal__call" data-step="work">
-                    <span class="terminal__status" data-status aria-hidden="true">●</span>
-                    <span><span class="terminal__server">kometa</span> · <span class="terminal__tool">find-symbol</span> ChunkBuilder</span>
-                  </p>
-                  <pre class="terminal__output" data-step="show"><code><span class="terminal__dim">class</span>  kyo.ChunkBuilder  <span class="terminal__dim">~/dev/oss/kyo/kyo-data/shared/src/main/scala/kyo/ChunkBuilder.scala:18</span>
-        sealed class ChunkBuilder[A] extends ReusableBuilder[A, Chunk.Indexed[A]] with Serializable
-<span class="terminal__dim">object</span>  kyo.ChunkBuilder  <span class="terminal__dim">~/dev/oss/kyo/kyo-data/shared/src/main/scala/kyo/ChunkBuilder.scala:63</span>
-        object ChunkBuilder
-<span class="terminal__dim">class</span>  kyo.ChunkBuilder  <span class="terminal__dim">kyo-data_3:1.0.0-RC7 kyo/ChunkBuilder.scala:18 (also kyo-data_native0.5_3:1.0.0-RC7)</span>
-        sealed class ChunkBuilder[A] extends ReusableBuilder[A, Chunk.Indexed[A]] with Serializable
-<span class="terminal__dim">object</span>  kyo.ChunkBuilder  <span class="terminal__dim">kyo-data_3:1.0.0-RC7 kyo/ChunkBuilder.scala:63 (also kyo-data_native0.5_3:1.0.0-RC7)</span>
-        object ChunkBuilder</code></pre>
-                  <p class="terminal__answer" data-step="show">
-                    Yes. Your checkout and kyo-data <span class="terminal__nowrap">1.0.0-RC7</span> have the same signatures, with the class at line 18 and the
-                    object at line 63.
-                  </p>
-                </div>
-              </div>
-            </div>
-            <figcaption class="terminal-demo__caption">Ask for <code>Chunk.map</code>, get <code>Chunk.map</code>.</figcaption>
-          </figure>
-        </div>
-      </section>
-
-      <section class="section" id="memory" aria-labelledby="memory-title">
+      <section class="section" id="sbt" aria-labelledby="sbt-title">
         <div class="container split split--reverse">
           <div class="split__text reveal">
-            <h2 class="section__title" id="memory-title">Libraries live on disk, not in memory.</h2>
-            <p class="section__lead">Dependency definitions sit in one SQLite file, shared by every repo and every Kometa process on your machine. Ten worktrees on the same stack still mean one library index.</p>
+            <h2 class="section__title" id="sbt-title">Your sbt, over its own socket.</h2>
+            <p class="section__lead">Kometa talks to sbt through the same socket <code>sbtn</code> uses. No Bloop, no BSP session, no plugin.</p>
+            <ul class="cases">
+              <li><strong>Joins yours, or starts one.</strong> If sbt already runs in the workspace, Kometa connects to it, so you and the agent share one warm sbt. If not, Kometa starts one.</li>
+              <li><strong>Starts only when needed.</strong> With <code>--lazy-sbt-start</code>, sbt waits until a tool needs it.</li>
+              <li><strong>Cleans up after itself.</strong> On exit, Kometa stops the sbt it started, once no other Kometa uses it. An sbt you started keeps running.</li>
+              <li><strong>Failures, not logs.</strong> Compile errors come with file and line from sbt's diagnostics, failed tests by name from its test reports.</li>
+            </ul>
           </div>
 
-          <figure class="disk reveal" role="img" aria-label="Ten worktrees share one library index in dependencies.db.">
-            <p class="disk__label">10 worktrees</p>
-            <ul class="disk__worktrees">
-              <li></li><li></li><li></li><li></li><li></li>
-              <li></li><li></li><li></li><li></li><li></li>
-            </ul>
-            <svg class="disk__funnel" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-              <path d="M10 0C10 55 50 45 50 100"/>
-              <path d="M30 0C30 55 50 45 50 100"/>
-              <path d="M50 0V100"/>
-              <path d="M70 0C70 55 50 45 50 100"/>
-              <path d="M90 0C90 55 50 45 50 100"/>
-            </svg>
-            <div class="db">
-              <svg class="db__icon" viewBox="0 0 24 24" aria-hidden="true">
-                <ellipse cx="12" cy="5.5" rx="7.5" ry="2.75"/>
-                <path d="M4.5 5.5v13c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75v-13"/>
-                <path d="M4.5 12c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75"/>
-              </svg>
-              <code class="db__name">dependencies.db</code>
-              <span class="db__note">1 library index</span>
+          <figure class="flow flow--sbt reveal" role="img" aria-label="The agent uses Kometa and you can use sbtn. Both connect to one sbt server: yours, or one Kometa starts.">
+            <div class="flow__node">
+              <span class="flow__name">Agent</span>
+            </div>
+            <div class="flow__node flow__node--optional">
+              <span class="flow__name">You</span>
+            </div>
+            <div class="flow__link"></div>
+            <div class="flow__link flow__link--optional"></div>
+            <div class="flow__node flow__node--kometa">
+              <span class="flow__name text-gradient">Kometa</span>
+            </div>
+            <div class="flow__node flow__node--optional">
+              <code class="flow__name">sbtn</code>
+              <span class="flow__note">optional</span>
+            </div>
+            <div class="flow__merge"></div>
+            <div class="flow__node flow__server">
+              <span class="flow__name">sbt server</span>
+              <span class="flow__note">yours, or started by Kometa</span>
             </div>
           </figure>
         </div>
@@ -411,7 +384,7 @@ end map</code></pre>
             </div>
             <div class="faq__item reveal">
               <h3 class="faq__question">Why a GraalVM binary?</h3>
-              <p class="faq__answer">Scala Native is the goal; it’s blocked by a Kyo issue, so Kometa ships as a GraalVM native binary for now.</p>
+              <p class="faq__answer">A Scala Native build is in the making. Until it lands, Kometa ships as a GraalVM native binary.</p>
             </div>
           </div>
         </div>
